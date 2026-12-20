@@ -12,12 +12,20 @@ homepage = "https://github.com/moxml/moxml-ruby"
 default = ["wasm-bindings"]
 # Standalone JS bindings are optional when this crate is embedded in another WASM library.
 wasm-bindings = ["dep:wasm-bindgen", "dep:js-sys"]
+# The leptris engine backend (the primary XML engine, opt-in until the
+# default switch lands). Requires libleptris at link time (set
+# LEPTRIS_LIB_PATH or install libleptris).
+leptris-engine = ["dep:leptris"]
 
 [dependencies]
 regex = "1"
 quick-xml = "0.36"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+# The primary XML engine. Pinned to the leptris-rs branch carrying the
+# native faces (leptris/leptris-rs#99); the version field is the
+# crates.io release once that lands.
+leptris = { version = "1.10.0", git = "https://github.com/leptris/leptris-rs", branch = "feat/98-native-node-faces", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "0.2", optional = true }

@@ -24,10 +24,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod error;
+#[cfg(feature = "leptris-engine")]
+mod leptris_engine;
 mod parse;
 mod write;
 
 pub use error::{Error, Result};
+#[cfg(feature = "leptris-engine")]
+pub use leptris_engine::LeptrisEngine;
 pub use write::SerializeOptions;
 
 /// The XML namespace bound to the reserved `xml` prefix.

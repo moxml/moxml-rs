@@ -76,3 +76,20 @@ publishes those as safe native APIs, a `LeptrisEngine: Engine` slots in
 behind the same `Document` and the same tests. Parsing policy for that
 backend also needs an engine-side entity-expansion option; until then the
 default policy ("reject DOCTYPE") is the guard.
+
+## The leptris engine backend
+
+The `leptris-engine` feature adds `LeptrisEngine` — an `Engine`
+implementation over libleptris through the `leptris` crate (pinned to
+`leptris/leptris-rs#99`, the native safe faces, until that crate
+release lands). It parses through libleptris's DOM (parse options,
+node kinds, namespaces, attribute snapshot) and serializes by building
+a libleptris document from the arena.
+
+It requires libleptris at link time (`LEPTRIS_LIB_PATH` or a system
+install). `ReferenceEngine` remains the default until the remaining
+parity gaps close: error-taxonomy classification (the engine's parse
+message vs `UnboundPrefix`/`DuplicateAttribute`/`EntityLimit`), the
+configurable entity-expansion cap and reject-DOCTYPE parse flag
+(leptris/leptris#2386), prolog comments (leptris/leptris#2387), and
+the >255-attribute count wrap (leptris/leptris#2394).
