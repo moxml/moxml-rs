@@ -11,10 +11,12 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | batch read (primary) | `Document::element_rows() -> Vec<ElementRow>`: one row per element, document order; name (prefix/local/URI), namespace declarations, attributes (with namespace), and the ordered `content` run (`Text`, `CData`, `Comment`, `ProcessingInstruction`, `Element(ordinal)`) |
 | batch write (primary) | `ElementSpec` (fluent, owned) -> `Document::build` |
 | serialize | `Document::to_xml`, `to_xml_with(&SerializeOptions)` |
+| HTML parse (`leptris-engine`) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
+| HTML serialize (`leptris-engine`) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
 | canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml}` |
 | canonical digest | `Document::canonical_digest`, `canonical_digest_with(&CanonicalizeOptions)`; `moxml::c14n::{canonical_digest, canonical_digest_xml}` |
 | handle layer (convenience) | `NodeId`: `root`, `name`, `attributes`, `children`, `text`, `parent`, `append_element/text/cdata`, `set_attribute`, `declare_namespace` |
-| backend seam | `trait Engine { parse, serialize }`; `ReferenceEngine` is the only backend |
+| backend seam | `trait Engine { parse, serialize }`; `ReferenceEngine` (XML, dependency-free) and, behind `leptris-engine`, `LeptrisEngine` (XML + HTML) |
 
 Row contract: rows are in pre-order; `ordinal` is the row index (root 0);
 `ElementRow.content` keeps child order, with text and CDATA distinct;
@@ -80,8 +82,8 @@ default policy ("reject DOCTYPE") is the guard.
 ## The leptris engine backend
 
 The `leptris-engine` feature adds `LeptrisEngine` — an `Engine`
-implementation over libleptris through the `leptris` 1.11.0 crate (the
-native safe faces landed in leptris/leptris-rs#99). It parses through
+implementation over libleptris through the `leptris` 1.10.2 crate (the
+native safe faces ride the 1.10.x patch line). It parses through
 libleptris's DOM (parse options, node kinds, namespaces, attribute
 snapshot) and serializes by building a libleptris document from the
 arena.
@@ -96,3 +98,47 @@ engine-side reject-DOCTYPE flag and entity-expansion cap
 engine; not yet exposed by the crate), and the >255-attribute count wrap
 (leptris/leptris#2394; `attribute_rows` falls back to the handle walk
 past the wrap).
+
+## HTML processing-model face (moxml-rs#37)
+
+The `leptris-engine` feature adds the HTML face over the same harmonized
+arena:
+
+- `Document::parse_html(html)` — leptris's WHATWG-conformant lane;
+  malformed input degrades to text and the document always carries the
+  `<html><head/><body>` shape.
+- `Document::parse_html4(html)` — the libxml2/Nokogiri compatibility
+  lane (no synthesized `<head>`, leading `script`/`style` stay in
+  `body`, no implied `<tbody>`).
+- `Document::parse_html_with(html, &HtmlParseOptions)` — explicit lane
+  selection (`HtmlParseMode::Whatwg` default, `HtmlParseMode::Html4`).
+- `Document::to_html()` / `to_html_with(&HtmlSerializeOptions)` — HTML
+  method serialization: void elements unclosed (`<br>`), raw
+  `script`/`style` text, no XML declaration. It works on HTML-parsed,
+  built and XML documents alike (the method is a serialization
+  choice, not a property of the parse lane). `HtmlSerializeOptions`
+  carries the `indent` knob.
+- `LeptrisEngine::parse_html` / `serialize_html` expose the same engine
+  calls directly.
+
+The HTML tree is the same arena representation as XML (elements,
+attributes, text, comments, PIs), so `element_rows`, node handles, row
+writes and canonicalization work unchanged. The engine's HTML parse
+lane does not carry a DOCTYPE node in the arena; serialization is over
+the arena content.
+
+## Feature combinations (native and wasm32)
+
+| Build | Features | Contents |
+|---|---|---|
+| Default | `default` (= `wasm-bindings`, `strict-admission`) | model + document (ReferenceEngine XML) + strict wildcard admission; standalone JS faces on wasm32 |
+| Embedded WASM library | `default-features = false` | model + document XML; no `wasm-bindgen`/`js-sys`, no quick-xml |
+| Embedded native engine | `default-features = false, features = ["leptris-engine"]` | leptris XML + HTML face; **no quick-xml**, no `wasm-bindgen`/`js-sys` |
+| Embedded native engine + strict admission | `default-features = false, features = ["leptris-engine", "strict-admission"]` | adds the quick-xml strict-admission face |
+| Standalone JS model faces | `wasm-bindings` (wasm32) | `wasm-bindgen`/`js-sys` + strict-admission |
+
+`leptris-engine` links libleptris at build time (`LEPTRIS_LIB_PATH` or a
+system install) and is a native backend; wasm32 embedded builds use
+`default-features = false`. `wasm-bindings` implies `strict-admission`
+because the wasm face exports the strict-admission rows; a
+`leptris-engine`-only build has no quick-xml in its dependency graph.

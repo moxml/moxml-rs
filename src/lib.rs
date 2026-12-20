@@ -16,6 +16,7 @@ pub mod c14n;
 pub mod document;
 pub mod entity_registry;
 pub mod lexical;
+#[cfg(feature = "strict-admission")]
 pub mod strict_admission;
 pub mod wildcard;
 pub mod xsd_regex;
