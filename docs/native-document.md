@@ -80,16 +80,19 @@ default policy ("reject DOCTYPE") is the guard.
 ## The leptris engine backend
 
 The `leptris-engine` feature adds `LeptrisEngine` — an `Engine`
-implementation over libleptris through the `leptris` crate (pinned to
-`leptris/leptris-rs#99`, the native safe faces, until that crate
-release lands). It parses through libleptris's DOM (parse options,
-node kinds, namespaces, attribute snapshot) and serializes by building
-a libleptris document from the arena.
+implementation over libleptris through the `leptris` 1.11.0 crate (the
+native safe faces landed in leptris/leptris-rs#99). It parses through
+libleptris's DOM (parse options, node kinds, namespaces, attribute
+snapshot) and serializes by building a libleptris document from the
+arena.
 
 It requires libleptris at link time (`LEPTRIS_LIB_PATH` or a system
 install). `ReferenceEngine` remains the default until the remaining
 parity gaps close: error-taxonomy classification (the engine's parse
-message vs `UnboundPrefix`/`DuplicateAttribute`/`EntityLimit`), the
-configurable entity-expansion cap and reject-DOCTYPE parse flag
-(leptris/leptris#2386), prolog comments (leptris/leptris#2387), and
-the >255-attribute count wrap (leptris/leptris#2394).
+message vs `UnboundPrefix`/`DuplicateAttribute`/`EntityLimit`), plus the
+engine-side reject-DOCTYPE flag and entity-expansion cap
+(leptris/leptris#2386, fixed in the engine; not yet exposed by the
+`leptris` crate), prolog comments (leptris/leptris#2387, fixed in the
+engine; not yet exposed by the crate), and the >255-attribute count wrap
+(leptris/leptris#2394; `attribute_rows` falls back to the handle walk
+past the wrap).
