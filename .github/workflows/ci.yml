@@ -23,6 +23,50 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo fmt --check
 
+  leptris-engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout engine repository
+        uses: actions/checkout@v4
+        with:
+          repository: leptris/leptris
+          ref: main
+          path: engine
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install utf8proc
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            brew install utf8proc
+          else
+            sudo apt-get update
+            sudo apt-get install -y libutf8proc-dev
+          fi
+      - name: Build libleptris shared library
+        shell: bash
+        run: |
+          cmake -B engine/build-shared -S engine \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLEPTRIS_BUILD_SHARED=ON -DLEPTRIS_BUILD_STATIC=OFF \
+            -DBUILD_TESTING=OFF -DLEPTRIS_BUILD_CLI=OFF \
+            -DLEPTRIS_BUILD_BENCHMARKS=OFF \
+            -DLEPTRIS_ENABLE_UTF8PROC=ON
+          cmake --build engine/build-shared --config Release
+          LIBDIR=$(dirname "$(find engine/build-shared -type f -o -type l 2>/dev/null | grep -iE '(lib)?leptris\.(dylib|so)$' | head -1)")
+          ABS=$(cd "$LIBDIR" && pwd)
+          echo "LEPTRIS_LIB_PATH=$ABS" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$ABS" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$ABS" >> "$GITHUB_ENV"
+      - name: Test with the leptris engine
+        run: cargo test --features leptris-engine --all-targets
+      - run: cargo clippy --features leptris-engine --all-targets -- -D warnings
+      - run: cargo fmt --check
+
   wasm:
     runs-on: ubuntu-latest
     steps:
