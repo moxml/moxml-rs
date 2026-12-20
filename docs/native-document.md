@@ -82,8 +82,8 @@ default policy ("reject DOCTYPE") is the guard.
 ## The leptris engine backend
 
 The `leptris-engine` feature adds `LeptrisEngine` — an `Engine`
-implementation over libleptris through the `leptris` 1.11.0 crate (the
-native safe faces landed in leptris/leptris-rs#99). It parses through
+implementation over libleptris through the `leptris` 1.10.2 crate (the
+native safe faces ride the 1.10.x patch line). It parses through
 libleptris's DOM (parse options, node kinds, namespaces, attribute
 snapshot) and serializes by building a libleptris document from the
 arena.
