@@ -50,12 +50,12 @@ fn to_html_uses_the_html_method() {
     );
 
     let raw = Document::parse_html(
-        b"<html><head><title>t</title></head><body><script>if (a < b) x()</script></body></html>",
+        b"<html><body><div id=\"a\"><script>if (a < b) x()</script></div></body></html>",
     )
     .unwrap();
     assert_eq!(
         raw.to_html().unwrap(),
-        "<html><head><title>t</title>\n<script>if (a < b) x()</script></head><body></body></html>"
+        "<html><head></head><body><div id=\"a\"><script>if (a < b) x()</script></div></body></html>"
     );
 }
 
