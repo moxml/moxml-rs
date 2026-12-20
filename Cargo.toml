@@ -9,17 +9,19 @@ repository = "https://github.com/moxml/moxml-rs"
 homepage = "https://github.com/moxml/moxml-ruby"
 
 [features]
-default = ["wasm-bindings"]
+default = ["wasm-bindings", "strict-admission"]
 # Standalone JS bindings are optional when this crate is embedded in another WASM library.
-wasm-bindings = ["dep:wasm-bindgen", "dep:js-sys"]
-# The leptris engine backend (the primary XML engine, opt-in until the
-# default switch lands). Requires libleptris at link time (set
-# LEPTRIS_LIB_PATH or install libleptris).
+wasm-bindings = ["dep:wasm-bindgen", "dep:js-sys", "strict-admission"]
+# The strict wildcard admission face (#17) parses schema sources with quick-xml.
+# Enable only when that face is needed; embedded engines without it carry no quick-xml.
+strict-admission = ["dep:quick-xml"]
+# The leptris engine backend (HTML/XML faces; requires libleptris at link time:
+# set LEPTRIS_LIB_PATH or install libleptris).
 leptris-engine = ["dep:leptris"]
 
 [dependencies]
 regex = "1"
-quick-xml = "0.36"
+quick-xml = { version = "0.36", optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 # The primary XML engine (the native safe faces landed in leptris 1.11.0:

@@ -12,24 +12,26 @@
 //! path.
 //!
 //! Engine: parsing and serialization go through the [`Engine`] trait.
-//! The only backend today is [`ReferenceEngine`], a dependency-free
-//! XML 1.0 reader/writer. The leptris backend is blocked on engine
-//! reach, not on this API: the `leptris` crate's safe surface exposes no
-//! namespace URI/prefix, text/CDATA node, or mutation faces (they exist
-//! only behind its private `ffi` module and its wasm32 `wasmface`), and
-//! it links a system `libleptris` that a plain `cargo test` here cannot
-//! assume. See `docs/native-document.md`.
+//! [`ReferenceEngine`] is the dependency-free XML 1.0 reader/writer;
+//! with the `leptris-engine` feature, [`LeptrisEngine`] provides the
+//! primary leptris XML backend and the HTML processing-model face
+//! ([`Document::parse_html`], [`Document::parse_html4`],
+//! [`Document::to_html`]). See `docs/native-document.md`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 mod error;
 #[cfg(feature = "leptris-engine")]
+mod html;
+#[cfg(feature = "leptris-engine")]
 mod leptris_engine;
 mod parse;
 mod write;
 
 pub use error::{Error, Result};
+#[cfg(feature = "leptris-engine")]
+pub use html::{HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions};
 #[cfg(feature = "leptris-engine")]
 pub use leptris_engine::LeptrisEngine;
 pub use write::SerializeOptions;

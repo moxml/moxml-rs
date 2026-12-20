@@ -12,13 +12,26 @@ use leptris::{NodeKind, ParseOptions};
 
 use super::Engine;
 use super::{
-    check_decl, Attribute, Document, ElementData, Error, Node, NodeId, ParserPolicy, QName, Result,
-    SerializeOptions, XML_NS,
+    check_decl, Attribute, Document, ElementData, Error, HtmlParseMode, HtmlParseOptions,
+    HtmlSerializeOptions, Node, NodeId, ParserPolicy, QName, Result, SerializeOptions, XML_NS,
 };
 
-/// The leptris (libleptris) backend — the primary XML engine.
+/// The leptris (libleptris) backend — the primary XML and HTML engine.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LeptrisEngine;
+
+impl LeptrisEngine {
+    /// Parse HTML through leptris (WHATWG lane by default; see
+    /// [`HtmlParseOptions`]).
+    pub fn parse_html(&self, html: &[u8], options: &HtmlParseOptions) -> Result<Document> {
+        parse_html(html, options)
+    }
+
+    /// Serialize a document with the HTML method...
+    pub fn serialize_html(&self, doc: &Document, options: &HtmlSerializeOptions) -> Result<String> {
+        serialize_html(doc, options)
+    }
+}
 
 impl Engine for LeptrisEngine {
     fn parse(&self, xml: &[u8], policy: &ParserPolicy) -> Result<Document> {
@@ -55,6 +68,11 @@ fn parse(xml: &[u8], policy: &ParserPolicy) -> Result<Document> {
         return Err(Error::DoctypeForbidden);
     }
 
+    convert_document(&ldoc, policy.max_depth)
+}
+
+/// Converts a libleptris document tree into the moxml arena.
+fn convert_document(ldoc: &leptris::Document, max_levels: usize) -> Result<Document> {
     let mut out = Document {
         nodes: Vec::new(),
         root: NodeId(0),
@@ -66,7 +84,7 @@ fn parse(xml: &[u8], policy: &ParserPolicy) -> Result<Document> {
         match node.kind() {
             NodeKind::Element => {
                 let elem = node.element().ok_or(Error::InvalidNode)?;
-                let id = convert_element(&mut out, &elem, 1, policy.max_depth)?;
+                let id = convert_element(&mut out, &elem, 1, max_levels)?;
                 root = Some(id);
             }
             NodeKind::Comment => {
@@ -102,6 +120,19 @@ fn parse(xml: &[u8], policy: &ParserPolicy) -> Result<Document> {
         message: "document has no root element".into(),
     })?;
     Ok(out)
+}
+
+/// HTML parse through leptris (moxml-rs#37): WHATWG or HTML4 lane.
+pub(super) fn parse_html(html: &[u8], options: &HtmlParseOptions) -> Result<Document> {
+    if std::str::from_utf8(html).is_err() {
+        return Err(Error::Encoding);
+    }
+    let ldoc = match options.mode {
+        HtmlParseMode::Whatwg => leptris::Document::parse_html(html),
+        HtmlParseMode::Html4 => leptris::Document::parse_html4(html),
+    }
+    .map_err(map_parse_error)?;
+    convert_document(&ldoc, usize::MAX)
 }
 
 fn push_node(out: &mut Document, node: Node) -> NodeId {
@@ -238,6 +269,28 @@ fn serialize(doc: &Document, opts: &SerializeOptions) -> Result<String> {
         out.insert_str(0, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     }
     Ok(out)
+}
+
+/// HTML-method serialization through leptris (moxml-rs#37).
+///
+/// The document is rebuilt into an HTML-mode libleptris document
+/// (obtained from an empty HTML parse, whose mode survives `set_root`)
+/// so the HTML serializer's void elements, raw text (script/style) and
+/// attribute rules apply, with no XML declaration.
+pub(super) fn serialize_html(doc: &Document, opts: &HtmlSerializeOptions) -> Result<String> {
+    let ldoc = leptris::Document::parse_html(b"")
+        .map_err(|_| Error::InvalidContent("leptris HTML document init failed".into()))?;
+    let mut scope = vec![(Some("xml".to_string()), XML_NS.to_string())];
+    let root = build_element(&ldoc, doc, doc.root, &mut scope)?;
+    ldoc.set_root(root).map_err(|_| Error::InvalidNode)?;
+    let indent = match opts.indent {
+        Some(n) => {
+            i32::try_from(n).map_err(|_| Error::InvalidContent("invalid argument".into()))?
+        }
+        None => 0,
+    };
+    leptris::serialize_with_options(&ldoc, indent, false, false)
+        .map_err(|_| Error::InvalidContent("leptris HTML serialization failed".into()))
 }
 
 fn lookup<'s>(scope: &'s [(Option<String>, String)], prefix: Option<&str>) -> Option<&'s str> {

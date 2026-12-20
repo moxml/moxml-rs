@@ -64,6 +64,13 @@ jobs:
           echo "DYLD_LIBRARY_PATH=$ABS" >> "$GITHUB_ENV"
       - name: Test with the leptris engine
         run: cargo test --features leptris-engine --all-targets
+      - name: Embedded leptris-only build (no quick-xml)
+        run: |
+          cargo check --no-default-features --features leptris-engine --all-targets
+          if cargo tree --no-default-features --features leptris-engine -e normal | grep -q quick-xml; then
+            echo "quick-xml leaked into the embedded leptris-engine build" >&2
+            exit 1
+          fi
       - run: cargo clippy --features leptris-engine --all-targets -- -D warnings
       - run: cargo fmt --check
 
