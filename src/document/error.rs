@@ -31,6 +31,14 @@ pub enum Error {
     InvalidContent(String),
     /// A node handle does not belong to this document or is not an element.
     InvalidNode,
+    /// XPath compilation or evaluation failed.
+    XPath(String),
+    /// CSS selector translation failed.
+    Css(String),
+    /// XSLT compilation or transformation failed.
+    Xslt(String),
+    /// RELAX NG compilation or validation failed.
+    RelaxNg(String),
 }
 
 impl fmt::Display for Error {
@@ -50,6 +58,10 @@ impl fmt::Display for Error {
             Error::InvalidName(n) => write!(f, "invalid XML name '{n}'"),
             Error::InvalidContent(m) => write!(f, "invalid content: {m}"),
             Error::InvalidNode => write!(f, "invalid node handle"),
+            Error::XPath(m) => write!(f, "XPath error: {m}"),
+            Error::Css(m) => write!(f, "CSS selector error: {m}"),
+            Error::Xslt(m) => write!(f, "XSLT error: {m}"),
+            Error::RelaxNg(m) => write!(f, "RELAX NG error: {m}"),
         }
     }
 }

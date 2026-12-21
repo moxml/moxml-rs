@@ -12,18 +12,44 @@
 //! Part 2 lexical spaces, mirrored from moxml/moxml-ruby's
 //! `Moxml::XSD::BuiltinLexical` (#496/#498).
 
+pub mod builder;
 pub mod c14n;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod c14n_extra;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod css;
 pub mod document;
 pub mod entity_registry;
 pub mod lexical;
+pub mod materializer;
+pub mod plan;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod reader;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod reference;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sax;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod signature;
 #[cfg(feature = "strict-admission")]
 pub mod strict_admission;
 pub mod wildcard;
+pub mod xml_emitter;
+pub mod xml_utils;
+pub mod xpath;
 pub mod xsd;
 pub mod xsd_regex;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod formats;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod leptris_ffi;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod native_raw;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod relaxng;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod xslt;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use formats::engines::{leptris, teptris, yeptris};

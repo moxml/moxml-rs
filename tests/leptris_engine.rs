@@ -112,16 +112,19 @@ fn serialize_options_match() {
             xml_declaration: true,
             indent: None,
             expand_empty: true,
+            ..SerializeOptions::default()
         },
         SerializeOptions {
             xml_declaration: false,
             indent: Some(2),
             expand_empty: true,
+            ..SerializeOptions::default()
         },
         SerializeOptions {
             xml_declaration: true,
             indent: Some(2),
             expand_empty: true,
+            ..SerializeOptions::default()
         },
     ] {
         assert_eq!(

@@ -1,0 +1,710 @@
+//! XPath 1.0 evaluation over the moxml document arena.
+//!
+//! Evaluation runs in libleptris (the engine), and every result node is
+//! mapped back to the moxml arena's [`NodeId`] identity. The public
+//! value mirrors Ruby's XPath result classes: a node set (in document
+//! order), boolean, number or string.
+
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::ptr;
+
+use crate::document::{Document, Error, NodeId, NodeKind, Result, SerializeOptions};
+use crate::leptris_ffi as ffi;
+
+/// The XPath node kind of a node-set entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XPathNodeKind {
+    Element,
+    Attribute,
+    Text,
+    Other,
+    Namespace,
+}
+
+/// One node in an XPath node-set result, mapped back to arena identity
+/// when the node belongs to the source document (attributes and
+/// namespace nodes carry their owner element instead).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XPathNode {
+    pub kind: XPathNodeKind,
+    /// Arena handle for elements/text/comments/CDATA/PIs; `None` for
+    /// synthetic attribute and namespace nodes.
+    pub node: Option<NodeId>,
+    /// Owner element for attribute/namespace nodes.
+    pub owner: Option<NodeId>,
+    pub name: Option<String>,
+    pub value: Option<String>,
+}
+
+/// XPath expression result.
+#[derive(Debug, Clone, PartialEq)]
+pub enum XPathValue {
+    NodeSet(Vec<XPathNode>),
+    Boolean(bool),
+    Number(f64),
+    String(String),
+}
+
+impl XPathValue {
+    pub fn is_nodeset(&self) -> bool {
+        matches!(self, XPathValue::NodeSet(_))
+    }
+
+    pub fn nodes(&self) -> Option<&[XPathNode]> {
+        match self {
+            XPathValue::NodeSet(nodes) => Some(nodes),
+            _ => None,
+        }
+    }
+
+    pub fn into_nodes(self) -> Option<Vec<XPathNode>> {
+        match self {
+            XPathValue::NodeSet(nodes) => Some(nodes),
+            _ => None,
+        }
+    }
+
+    pub fn node_ids(&self) -> Vec<NodeId> {
+        match self {
+            XPathValue::NodeSet(nodes) => nodes.iter().filter_map(|n| n.node).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// XPath 1.0 boolean conversion.
+    pub fn to_bool(&self) -> bool {
+        match self {
+            XPathValue::NodeSet(nodes) => !nodes.is_empty(),
+            XPathValue::Boolean(b) => *b,
+            XPathValue::Number(n) => !n.is_nan() && *n != 0.0,
+            XPathValue::String(s) => !s.is_empty(),
+        }
+    }
+
+    /// XPath 1.0 number conversion.
+    pub fn to_number(&self) -> f64 {
+        match self {
+            XPathValue::Number(n) => *n,
+            XPathValue::Boolean(b) => {
+                if *b {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            XPathValue::String(s) => s.trim().parse().unwrap_or(f64::NAN),
+            XPathValue::NodeSet(nodes) => match nodes.first() {
+                Some(n) => n
+                    .value
+                    .as_deref()
+                    .unwrap_or("")
+                    .trim()
+                    .parse()
+                    .unwrap_or(f64::NAN),
+                None => f64::NAN,
+            },
+        }
+    }
+
+    /// XPath 1.0 string conversion (first node's string value for a
+    /// node-set).
+    pub fn to_string_value(&self) -> String {
+        match self {
+            XPathValue::String(s) => s.clone(),
+            XPathValue::Boolean(b) => b.to_string(),
+            XPathValue::Number(n) => format_xpath_number(*n),
+            XPathValue::NodeSet(nodes) => nodes
+                .first()
+                .map(|n| n.value.clone().unwrap_or_default())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+fn format_xpath_number(n: f64) -> String {
+    if n.is_nan() {
+        return "NaN".into();
+    }
+    if n.is_infinite() {
+        return if n.is_sign_positive() {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
+    }
+    if n == 0.0 {
+        return "0".into();
+    }
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+struct RawDocument {
+    ptr: *mut ffi::LeptrisDocument,
+    xml: CString,
+}
+
+impl Drop for RawDocument {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { ffi::leptris_document_free(self.ptr) };
+        }
+        let _ = &self.xml;
+    }
+}
+
+fn log_content(kind: NodeKind) -> i32 {
+    match kind {
+        NodeKind::Element => ffi::LEPTRIS_NODE_TYPE_ELEMENT,
+        NodeKind::Text => ffi::LEPTRIS_NODE_TYPE_TEXT,
+        NodeKind::Comment => ffi::LEPTRIS_NODE_TYPE_COMMENT,
+        NodeKind::CData => ffi::LEPTRIS_NODE_TYPE_CDATA,
+        NodeKind::ProcessingInstruction => ffi::LEPTRIS_NODE_TYPE_PI,
+        NodeKind::EntityReference => ffi::LEPTRIS_NODE_TYPE_ENTITY_REF,
+    }
+}
+
+fn our_preorder(doc: &Document) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    for id in doc.prolog() {
+        out.push(*id);
+    }
+    let mut stack = vec![doc.root()];
+    while let Some(id) = stack.pop() {
+        out.push(id);
+        if let Ok(children) = doc.child_ids(id) {
+            for child in children.into_iter().rev() {
+                stack.push(child);
+            }
+        }
+    }
+    for id in doc.epilog() {
+        out.push(*id);
+    }
+    out
+}
+
+unsafe fn raw_subtree_preorder(node: ffi::LeptrisNodeRef, out: &mut Vec<ffi::LeptrisNodeRef>) {
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if current.is_null() {
+            continue;
+        }
+        out.push(current);
+        let mut children = Vec::new();
+        let mut child = ffi::leptris_node_first_child(current);
+        while !child.is_null() {
+            children.push(child);
+            child = ffi::leptris_node_next_sibling(child);
+        }
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+}
+
+unsafe fn raw_preorder(doc: *mut ffi::LeptrisDocument) -> Vec<ffi::LeptrisNodeRef> {
+    let mut tops = Vec::new();
+    let mut node = ffi::leptris_document_first_child(doc);
+    while !node.is_null() {
+        tops.push(node);
+        node = ffi::leptris_node_next_sibling(node);
+    }
+    let mut out = Vec::new();
+    for top in tops {
+        raw_subtree_preorder(top, &mut out);
+    }
+    out
+}
+
+struct EvaluationContext {
+    raw: RawDocument,
+    /// raw node pointer -> arena handle
+    raw_to_arena: HashMap<usize, NodeId>,
+    /// arena handle -> raw node pointer
+    arena_to_raw: HashMap<NodeId, usize>,
+}
+
+fn build_eval_context(doc: &Document) -> Result<EvaluationContext> {
+    let opts = SerializeOptions {
+        xml_declaration: false,
+        include_doctype: false,
+        ..SerializeOptions::default()
+    };
+    let xml_string = doc.to_xml_with(&opts)?;
+    let xml = CString::new(xml_string).map_err(|_| Error::XPath("NUL in document".into()))?;
+    let mut status: ffi::LeptrisStatus = 0;
+    let raw_ptr =
+        unsafe { ffi::leptris_parse_string(xml.as_ptr(), xml.as_bytes().len(), &mut status) };
+    if raw_ptr.is_null() || status != ffi::LEPTRIS_OK {
+        let message = unsafe { ffi::last_error() };
+        return Err(Error::XPath(format!(
+            "document could not be prepared for XPath: {message}"
+        )));
+    }
+    let raw = RawDocument { ptr: raw_ptr, xml };
+    let ours = our_preorder(doc);
+    let mut raw_nodes = unsafe { raw_preorder(raw.ptr) };
+    raw_nodes.retain(
+        |node| unsafe { ffi::leptris_node_get_type(*node) } != ffi::LEPTRIS_NODE_TYPE_DOCTYPE,
+    );
+    let mut raw_to_arena = HashMap::new();
+    let mut arena_to_raw = HashMap::new();
+    if raw_nodes.len() == ours.len() {
+        for (raw_node, arena_id) in raw_nodes.iter().zip(ours.iter()) {
+            let raw_kind = unsafe { ffi::leptris_node_get_type(*raw_node) };
+            let arena_kind = doc.node_kind(*arena_id).map(log_content).unwrap_or(-1);
+            if raw_kind == arena_kind
+                || (raw_kind == ffi::LEPTRIS_NODE_TYPE_ENTITY_REF
+                    && arena_kind == ffi::LEPTRIS_NODE_TYPE_ENTITY_REF)
+            {
+                raw_to_arena.insert(*raw_node as usize, *arena_id);
+                arena_to_raw.insert(*arena_id, *raw_node as usize);
+            }
+        }
+    } else {
+        // Different shaping (e.g. engine-side entity expansion): map by
+        // document-order position where the kinds agree.
+        let common = raw_nodes.len().min(ours.len());
+        for index in 0..common {
+            let raw_kind = unsafe { ffi::leptris_node_get_type(raw_nodes[index]) };
+            let arena_kind = doc.node_kind(ours[index]).map(log_content).unwrap_or(-1);
+            if raw_kind == arena_kind {
+                raw_to_arena.insert(raw_nodes[index] as usize, ours[index]);
+                arena_to_raw.insert(ours[index], raw_nodes[index] as usize);
+            }
+        }
+    }
+    Ok(EvaluationContext {
+        raw,
+        raw_to_arena,
+        arena_to_raw,
+    })
+}
+
+/// Optional XPath variable values.
+#[derive(Debug, Clone, PartialEq)]
+pub enum XPathVariable {
+    Boolean(bool),
+    Number(f64),
+    String(String),
+}
+
+/// Evaluates `expression` against the document node (the XPath root).
+pub fn evaluate(
+    doc: &Document,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+) -> Result<XPathValue> {
+    evaluate_inner(doc, None, expression, namespaces, &HashMap::new())
+}
+
+/// Evaluates `expression` with `node` as the XPath context node.
+pub fn evaluate_from(
+    doc: &Document,
+    node: NodeId,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+) -> Result<XPathValue> {
+    evaluate_inner(doc, Some(node), expression, namespaces, &HashMap::new())
+}
+
+/// Evaluates with XPath variables bound.
+pub fn evaluate_with_variables(
+    doc: &Document,
+    node: Option<NodeId>,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+    variables: &HashMap<String, XPathVariable>,
+) -> Result<XPathValue> {
+    evaluate_inner(doc, node, expression, namespaces, variables)
+}
+
+fn evaluate_inner(
+    doc: &Document,
+    context: Option<NodeId>,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+    variables: &HashMap<String, XPathVariable>,
+) -> Result<XPathValue> {
+    if expression.trim().is_empty() {
+        return Err(Error::XPath("empty expression".into()));
+    }
+    let ctx = build_eval_context(doc)?;
+    let expr = CString::new(expression).map_err(|_| Error::XPath("NUL in expression".into()))?;
+
+    let mut context_elem: *mut ffi::LeptrisElement = ptr::null_mut();
+    if let Some(node) = context {
+        if let Some(raw_addr) = ctx.arena_to_raw.get(&node) {
+            let raw_node = *raw_addr as ffi::LeptrisNodeRef;
+            context_elem = unsafe { ffi::leptris_node_as_element(raw_node) };
+        }
+    }
+
+    let ns_set = if namespaces.is_empty() {
+        ptr::null_mut()
+    } else {
+        let set = unsafe { ffi::leptris_xpath_ns_set_new() };
+        if set.is_null() {
+            return Err(Error::XPath("failed to allocate namespace set".into()));
+        }
+        for (prefix, uri) in namespaces {
+            let p = CString::new(prefix.as_str())
+                .map_err(|_| Error::XPath("NUL in namespace prefix".into()))?;
+            let u = CString::new(uri.as_str())
+                .map_err(|_| Error::XPath("NUL in namespace URI".into()))?;
+            let status = unsafe { ffi::leptris_xpath_ns_set_add(set, p.as_ptr(), u.as_ptr()) };
+            if status != ffi::LEPTRIS_OK {
+                unsafe { ffi::leptris_xpath_ns_set_free(set) };
+                return Err(Error::XPath(format!(
+                    "invalid namespace binding {prefix}={uri}"
+                )));
+            }
+        }
+        set
+    };
+
+    let var_set = if variables.is_empty() {
+        ptr::null_mut()
+    } else {
+        let set = unsafe { ffi::leptris_xpath_variable_set_new() };
+        if set.is_null() {
+            unsafe { ffi::leptris_xpath_ns_set_free(ns_set) };
+            return Err(Error::XPath("failed to allocate variable set".into()));
+        }
+        for (name, value) in variables {
+            let n = CString::new(name.as_str())
+                .map_err(|_| Error::XPath("NUL in variable name".into()))?;
+            let status = unsafe {
+                match value {
+                    XPathVariable::Boolean(b) => {
+                        ffi::leptris_xpath_variable_set_boolean(set, n.as_ptr(), *b as i32)
+                    }
+                    XPathVariable::Number(v) => {
+                        ffi::leptris_xpath_variable_set_number(set, n.as_ptr(), *v)
+                    }
+                    XPathVariable::String(s) => {
+                        let cs = CString::new(s.as_str())
+                            .map_err(|_| Error::XPath("NUL in variable value".into()))?;
+                        ffi::leptris_xpath_variable_set_string(set, n.as_ptr(), cs.as_ptr())
+                    }
+                }
+            };
+            if status != ffi::LEPTRIS_OK {
+                unsafe {
+                    ffi::leptris_xpath_variable_set_free(set);
+                    ffi::leptris_xpath_ns_set_free(ns_set);
+                }
+                return Err(Error::XPath(format!("invalid variable {name}")));
+            }
+        }
+        set
+    };
+
+    let mut compiled: *mut ffi::LeptrisXPathCompiled = ptr::null_mut();
+    let result = unsafe {
+        if ns_set.is_null() && var_set.is_null() {
+            ffi::leptris_xpath_eval(ctx.raw.ptr, context_elem, expr.as_ptr())
+        } else if var_set.is_null() {
+            ffi::leptris_xpath_eval_ns(ctx.raw.ptr, context_elem, expr.as_ptr(), ns_set)
+        } else if ns_set.is_null() {
+            ffi::leptris_xpath_eval_with_vars_context(
+                ctx.raw.ptr,
+                context_elem,
+                expr.as_ptr(),
+                var_set,
+            )
+        } else {
+            compiled = ffi::leptris_xpath_compile(expr.as_ptr());
+            if compiled.is_null() {
+                ptr::null_mut()
+            } else {
+                ffi::leptris_xpath_compiled_eval_ns_vars(
+                    compiled,
+                    ctx.raw.ptr,
+                    context_elem,
+                    ns_set,
+                    var_set,
+                )
+            }
+        }
+    };
+    if !compiled.is_null() {
+        unsafe { ffi::leptris_xpath_compiled_free(compiled) };
+    }
+    if !var_set.is_null() {
+        unsafe { ffi::leptris_xpath_variable_set_free(var_set) };
+    }
+    if !ns_set.is_null() {
+        unsafe { ffi::leptris_xpath_ns_set_free(ns_set) };
+    }
+    if result.is_null() {
+        let message = unsafe { ffi::last_error() };
+        return Err(Error::XPath(message));
+    }
+    let value = unsafe { read_result(&ctx, result, doc) };
+    unsafe { ffi::leptris_xpath_result_free(result) };
+    value
+}
+
+unsafe fn read_result(
+    ctx: &EvaluationContext,
+    result: *mut ffi::LeptrisXPathResult,
+    doc: &Document,
+) -> Result<XPathValue> {
+    let kind = ffi::leptris_xpath_result_type(result);
+    Ok(match kind {
+        ffi::LEPTRIS_XPATH_NODESET => {
+            let count = ffi::leptris_xpath_result_count(result);
+            let mut nodes = Vec::with_capacity(count);
+            for index in 0..count {
+                let node_ptr = ffi::leptris_xpath_result_get_node(result, index);
+                let raw_kind = ffi::leptris_xpath_result_node_kind(result, index);
+                let kind = match raw_kind {
+                    ffi::LEPTRIS_XPATH_NODE_ELEMENT => XPathNodeKind::Element,
+                    ffi::LEPTRIS_XPATH_NODE_ATTRIBUTE => XPathNodeKind::Attribute,
+                    ffi::LEPTRIS_XPATH_NODE_TEXT => XPathNodeKind::Text,
+                    _ => XPathNodeKind::Other,
+                };
+                let name = ffi::cstr_to_string(ffi::leptris_xpath_result_node_name(result, index));
+                let value =
+                    ffi::cstr_to_string(ffi::leptris_xpath_result_node_value(result, index));
+                let owner = {
+                    let owner_elem = ffi::leptris_xpath_result_node_owner(result, index);
+                    if owner_elem.is_null() {
+                        None
+                    } else {
+                        let owner_node = ffi::leptris_element_as_node(owner_elem);
+                        ctx.raw_to_arena.get(&(owner_node as usize)).copied()
+                    }
+                };
+                let node = if node_ptr.is_null() {
+                    None
+                } else {
+                    ctx.raw_to_arena.get(&(node_ptr as usize)).copied()
+                };
+                let value = value.or_else(|| node.and_then(|id| doc.descendant_text(id).ok()));
+                nodes.push(XPathNode {
+                    kind,
+                    node,
+                    owner,
+                    name,
+                    value,
+                });
+            }
+            XPathValue::NodeSet(nodes)
+        }
+        ffi::LEPTRIS_XPATH_BOOLEAN => {
+            XPathValue::Boolean(ffi::leptris_xpath_result_boolean(result) != 0)
+        }
+        ffi::LEPTRIS_XPATH_NUMBER => XPathValue::Number(ffi::leptris_xpath_result_number(result)),
+        ffi::LEPTRIS_XPATH_STRING => {
+            let ptr = ffi::leptris_xpath_result_string(result);
+            let s = ffi::cstr_to_string(ptr).unwrap_or_default();
+            if !ptr.is_null() {
+                ffi::leptris_free_string(ptr);
+            }
+            XPathValue::String(s)
+        }
+        _ => return Err(Error::XPath("unknown XPath result type".into())),
+    })
+}
+
+impl Document {
+    /// Evaluates an XPath expression against the document node.
+    pub fn xpath(&self, expression: &str) -> Result<XPathValue> {
+        evaluate(self, expression, &HashMap::new())
+    }
+
+    /// Evaluates an XPath expression with namespace bindings.
+    pub fn xpath_with(
+        &self,
+        expression: &str,
+        namespaces: &HashMap<String, String>,
+    ) -> Result<XPathValue> {
+        evaluate(self, expression, namespaces)
+    }
+
+    /// Evaluates an XPath expression with `node` as context.
+    pub fn xpath_from(
+        &self,
+        node: NodeId,
+        expression: &str,
+        namespaces: &HashMap<String, String>,
+    ) -> Result<XPathValue> {
+        evaluate_from(self, node, expression, namespaces)
+    }
+
+    /// All element handles matched by an XPath expression.
+    pub fn xpath_elements(
+        &self,
+        expression: &str,
+        namespaces: &HashMap<String, String>,
+    ) -> Result<Vec<NodeId>> {
+        let value = evaluate(self, expression, namespaces)?;
+        Ok(value
+            .into_nodes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|n| n.node)
+            .filter(|id| self.node_kind(*id).ok() == Some(NodeKind::Element))
+            .collect())
+    }
+
+    /// First element handle matched by an XPath expression.
+    pub fn at_xpath(
+        &self,
+        expression: &str,
+        namespaces: &HashMap<String, String>,
+    ) -> Result<Option<NodeId>> {
+        Ok(self
+            .xpath_elements(expression, namespaces)?
+            .into_iter()
+            .next())
+    }
+}
+
+const XPATH10_FUNCTIONS: &[&str] = &[
+    "id",
+    "local-name",
+    "namespace-uri",
+    "name",
+    "string",
+    "concat",
+    "starts-with",
+    "contains",
+    "substring-before",
+    "substring-after",
+    "substring",
+    "string-length",
+    "normalize-space",
+    "translate",
+    "boolean",
+    "not",
+    "true",
+    "false",
+    "lang",
+    "number",
+    "sum",
+    "floor",
+    "ceiling",
+    "round",
+    "position",
+    "last",
+    "count",
+];
+
+/// Whether the expression takes the namespace axis anywhere.
+pub fn namespace_axis_expression(expression: &str) -> bool {
+    let compact: String = expression.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("namespace::")
+}
+
+/// Whether the expression calls an XPath 2.0+ function (outside the
+/// XPath 1.0 function set).
+pub fn xpath20_function_expression(expression: &str) -> bool {
+    let bytes = expression.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < bytes.len() {
+                let ch = bytes[i] as char;
+                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let name = &expression[start..i];
+            let mut j = i;
+            while j < bytes.len() && (bytes[j] as char).is_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' && !XPATH10_FUNCTIONS.contains(&name) {
+                return true;
+            }
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            let quote = c;
+            i += 1;
+            while i < bytes.len() && bytes[i] as char != quote {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether the expression carries an unprefixed name test.
+pub fn unprefixed_name_test_expression(expression: &str) -> bool {
+    let bytes = expression.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        if c == '\'' || c == '"' {
+            let quote = c;
+            i += 1;
+            while i < bytes.len() && bytes[i] as char != quote {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < bytes.len() {
+                let ch = bytes[i] as char;
+                if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let name = &expression[start..i];
+            // Exclude axes (`::`), functions (`(`), and node-type tests.
+            let rest = &expression[i..];
+            let trimmed = rest.trim_start();
+            if trimmed.starts_with("::") || trimmed.starts_with('(') {
+                continue;
+            }
+            if !matches!(
+                name,
+                "and"
+                    | "or"
+                    | "div"
+                    | "mod"
+                    | "self"
+                    | "child"
+                    | "descendant"
+                    | "parent"
+                    | "ancestor"
+                    | "following"
+                    | "preceding"
+                    | "attribute"
+                    | "namespace"
+                    | "text"
+                    | "node"
+                    | "comment"
+                    | "processing-instruction"
+            ) && !rest.starts_with(':')
+            {
+                return true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}

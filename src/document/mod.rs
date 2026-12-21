@@ -32,10 +32,10 @@ mod write;
 
 pub use error::{Error, Result};
 #[cfg(not(target_arch = "wasm32"))]
-pub use html::{HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions};
+pub use html::{HtmlFragment, HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions};
 #[cfg(not(target_arch = "wasm32"))]
 pub use leptris_engine::LeptrisEngine;
-pub use write::SerializeOptions;
+pub use write::{LineEnding, SerializeOptions};
 
 /// The XML namespace bound to the reserved `xml` prefix.
 pub const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -261,6 +261,157 @@ pub struct NamespaceDecl {
     pub uri: String,
 }
 
+/// The XML declaration (`<?xml ...?>`) of a parsed document.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Declaration {
+    pub version: String,
+    pub encoding: Option<String>,
+    pub standalone: Option<String>,
+    /// The source spelling (when parsed).
+    pub raw: Option<String>,
+}
+
+/// The document type declaration (`<!DOCTYPE ...>`) of a parsed document.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Doctype {
+    pub name: String,
+    /// Public identifier (`PUBLIC "..." "..."`), `None` when absent.
+    pub external_id: Option<String>,
+    /// System identifier (`SYSTEM "..."`), `None` when absent.
+    pub system_id: Option<String>,
+    /// Internal subset source text (without the enclosing brackets).
+    pub internal_subset: Option<String>,
+    /// Source spelling of the complete declaration.
+    pub raw: String,
+}
+
+impl Doctype {
+    /// Builds a DOCTYPE declaration from its parts.
+    pub fn new(name: &str, external_id: Option<&str>, system_id: Option<&str>) -> Doctype {
+        let mut raw = format!("<!DOCTYPE {name}");
+        if let Some(public) = external_id {
+            raw.push_str(&format!(" PUBLIC \"{public}\""));
+            if let Some(system) = system_id {
+                raw.push_str(&format!(" \"{system}\""));
+            }
+        } else if let Some(system) = system_id {
+            raw.push_str(&format!(" SYSTEM \"{system}\""));
+        }
+        raw.push('>');
+        Doctype {
+            name: name.into(),
+            external_id: external_id.map(String::from),
+            system_id: system_id.map(String::from),
+            internal_subset: None,
+            raw,
+        }
+    }
+
+    /// Whether this DOCTYPE declares an external identifier.
+    pub fn is_external(&self) -> bool {
+        self.external_id.is_some() || self.system_id.is_some()
+    }
+}
+
+/// One parse-time diagnostic (recover mode; empty in strict mode).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseDiagnostic {
+    pub kind: String,
+    pub message: String,
+    pub at: usize,
+}
+
+/// How entity references are treated while parsing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EntityMode {
+    /// Resolve predefined and DTD-declared general entities (the default).
+    #[default]
+    Expand,
+    /// Keep declared entity references as entity-reference nodes.
+    Keep,
+    /// Refuse entity references other than the five predefined ones.
+    Disabled,
+}
+
+/// Full parse configuration (the Rust mirror of the Ruby parse options).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseConfig {
+    pub allow_doctype: bool,
+    pub max_entity_expansion: usize,
+    pub max_depth: usize,
+    /// Document base URI recorded on the document (`None` when absent).
+    pub base_uri: Option<String>,
+    /// Strict parsing (the default); `false` recovers with diagnostics.
+    pub strict: bool,
+    pub entity_mode: EntityMode,
+    /// Lift the default entity expansion cap (equivalent to Ruby's huge mode).
+    pub huge: bool,
+    /// Custom general-entity declarations (name -> replacement text).
+    pub entities: HashMap<String, String>,
+}
+
+impl Default for ParseConfig {
+    fn default() -> Self {
+        ParseConfig {
+            allow_doctype: false,
+            max_entity_expansion: 1 << 20,
+            max_depth: 256,
+            base_uri: None,
+            strict: true,
+            entity_mode: EntityMode::Expand,
+            huge: false,
+            entities: HashMap::new(),
+        }
+    }
+}
+
+impl ParseConfig {
+    pub fn from_policy(policy: &ParserPolicy) -> ParseConfig {
+        ParseConfig {
+            allow_doctype: policy.allow_doctype,
+            max_entity_expansion: policy.max_entity_expansion,
+            max_depth: policy.max_depth,
+            ..ParseConfig::default()
+        }
+    }
+
+    pub fn to_policy(&self) -> ParserPolicy {
+        ParserPolicy {
+            allow_doctype: self.allow_doctype,
+            max_entity_expansion: if self.huge {
+                usize::MAX
+            } else {
+                self.max_entity_expansion
+            },
+            max_depth: self.max_depth,
+        }
+    }
+}
+
+/// The kind of a node in the document arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NodeKind {
+    Element,
+    Text,
+    CData,
+    Comment,
+    ProcessingInstruction,
+    EntityReference,
+}
+
+impl NodeKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            NodeKind::Element => "element",
+            NodeKind::Text => "text",
+            NodeKind::CData => "cdata",
+            NodeKind::Comment => "comment",
+            NodeKind::ProcessingInstruction => "processing_instruction",
+            NodeKind::EntityReference => "entity_reference",
+        }
+    }
+}
+
 // ---- the arena -------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -303,6 +454,7 @@ pub(crate) enum Node {
     CData(String),
     Comment(String),
     Pi { target: String, data: String },
+    EntityReference(String),
 }
 
 /// A parsed or built document: one root element.
@@ -314,6 +466,13 @@ pub struct Document {
     pub(crate) prolog: Vec<NodeId>,
     /// Document-level comment/PI nodes after the root element, in order.
     pub(crate) epilog: Vec<NodeId>,
+    /// Document-level parse state (not nodes).
+    pub(crate) declaration: Option<Declaration>,
+    pub(crate) doctype: Option<Doctype>,
+    pub(crate) base_uri: Option<String>,
+    pub(crate) diagnostics: Vec<ParseDiagnostic>,
+    /// Parent of every node in `nodes` (document-level nodes have None).
+    pub(crate) parents: Vec<Option<NodeId>>,
 }
 
 // ---- the batch read plane --------------------------------------------
@@ -328,6 +487,7 @@ pub enum ContentRow {
         target: String,
         data: String,
     },
+    EntityReference(String),
     /// The child element's `ordinal` in the row list.
     Element(usize),
 }
@@ -494,6 +654,27 @@ impl Document {
 
     // -- canonicalization (c14n) ---------------------------------------
 
+    /// Serializes one node subtree (element, text, comment, ...) as
+    /// standalone XML — no document declaration, prolog or epilog.
+    pub fn to_xml_node(&self, id: NodeId) -> Result<String> {
+        write::serialize_node(self, id, &SerializeOptions::default())
+    }
+
+    /// Serializes one node subtree with explicit options.
+    pub fn to_xml_node_with(&self, id: NodeId, opts: &SerializeOptions) -> Result<String> {
+        write::serialize_node(self, id, opts)
+    }
+
+    /// Serializes a sequence of sibling nodes (fragment serialization).
+    pub fn to_xml_nodes(&self, ids: &[NodeId]) -> Result<String> {
+        write::serialize_nodes(self, ids, &SerializeOptions::default())
+    }
+
+    /// Serializes a sequence of sibling nodes with explicit options.
+    pub fn to_xml_nodes_with(&self, ids: &[NodeId], opts: &SerializeOptions) -> Result<String> {
+        write::serialize_nodes(self, ids, opts)
+    }
+
     /// Canonical XML (C14N) serialization, comments dropped — the
     /// canonical form the `Canon.digest_xml` digest hashes.
     pub fn canonicalize(&self) -> Result<String> {
@@ -614,6 +795,7 @@ impl Document {
                             target: target.clone(),
                             data: data.clone(),
                         },
+                        Node::EntityReference(name) => ContentRow::EntityReference(name.clone()),
                         Node::Element(_) => ContentRow::Element(ordinal_of[c.0]),
                     })
                     .collect();
@@ -667,11 +849,154 @@ impl Document {
             root: NodeId(0),
             prolog: Vec::new(),
             epilog: Vec::new(),
+            declaration: None,
+            doctype: None,
+            base_uri: None,
+            diagnostics: Vec::new(),
+            parents: vec![None],
         })
     }
 
     pub fn root(&self) -> NodeId {
         self.root
+    }
+
+    /// Recomputes the parent map from the element tree (document-level
+    /// nodes and the root have no parent).
+    pub(crate) fn sync_parents(&mut self) {
+        self.parents = vec![None; self.nodes.len()];
+        for (index, node) in self.nodes.iter().enumerate() {
+            if let Node::Element(e) = node {
+                let parent = NodeId(index);
+                for child in &e.children {
+                    if let Some(slot) = self.parents.get_mut(child.0) {
+                        *slot = Some(parent);
+                    }
+                }
+            }
+        }
+        for index in 0..self.nodes.len() {
+            let parent = self.parents[index];
+            if let Node::Element(e) = &mut self.nodes[index] {
+                e.parent = parent;
+            }
+        }
+    }
+
+    /// The XML declaration of a parsed document, when present.
+    pub fn declaration(&self) -> Option<&Declaration> {
+        self.declaration.as_ref()
+    }
+
+    /// The DOCTYPE declaration of a parsed document, when present.
+    pub fn doctype(&self) -> Option<&Doctype> {
+        self.doctype.as_ref()
+    }
+
+    /// Whether the source carried an XML declaration.
+    pub fn has_xml_declaration(&self) -> bool {
+        self.declaration.is_some()
+    }
+
+    /// The document's base URI (`None` when absent).
+    pub fn base_uri(&self) -> Option<&str> {
+        self.base_uri.as_deref()
+    }
+
+    pub fn set_base_uri(&mut self, uri: Option<&str>) {
+        self.base_uri = uri.map(str::to_string);
+    }
+
+    /// Recover-mode parse diagnostics (empty for a strict parse).
+    pub fn parse_diagnostics(&self) -> &[ParseDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// Parses an XML fragment (zero or more top-level nodes) into a
+    /// container document. The returned [`Fragment`] owns the nodes and
+    /// serializes them without any synthetic root.
+    pub fn parse_fragment(xml: &[u8]) -> Result<Fragment> {
+        const CONTAINER: &str = "moxml-fragment";
+        let src = std::str::from_utf8(xml).map_err(|_| Error::Encoding)?;
+        let wrapped = format!("<{CONTAINER}>{src}</{CONTAINER}>");
+        let doc = Document::parse(wrapped.as_bytes())?;
+        let container = doc.root();
+        let nodes = doc.element(container)?.children.clone();
+        Ok(Fragment {
+            document: doc,
+            container,
+            nodes,
+        })
+    }
+
+    /// Copies a node subtree from another document into this one and
+    /// returns the new handle. The copied node is detached.
+    pub fn import_node(&mut self, source: &Document, id: NodeId) -> Result<NodeId> {
+        source.node_exists(id)?;
+        let root = self.clone_shallow(source, id)?;
+        let mut stack = vec![(id, root)];
+        while let Some((src_id, dst_id)) = stack.pop() {
+            let children = match &source.nodes[src_id.0] {
+                Node::Element(e) => e.children.clone(),
+                _ => continue,
+            };
+            for child in children {
+                let dst_child = self.clone_shallow(source, child)?;
+                self.parents[dst_child.0] = Some(dst_id);
+                if let Some(Node::Element(e)) = self.nodes.get_mut(dst_child.0) {
+                    e.parent = Some(dst_id);
+                }
+                if let Some(Node::Element(parent)) = self.nodes.get_mut(dst_id.0) {
+                    parent.children.push(dst_child);
+                }
+                if matches!(source.nodes[child.0], Node::Element(_)) {
+                    stack.push((child, dst_child));
+                }
+            }
+        }
+        Ok(root)
+    }
+
+    fn clone_shallow(&mut self, source: &Document, id: NodeId) -> Result<NodeId> {
+        let node = match &source.nodes[id.0] {
+            Node::Element(e) => Node::Element(ElementData {
+                name: e.name.clone(),
+                namespaces: e.namespaces.clone(),
+                attributes: e.attributes.clone(),
+                children: Vec::new(),
+                parent: None,
+                attr_index: None,
+                source: None,
+            }),
+            Node::Text(t) => Node::Text(t.clone()),
+            Node::CData(t) => Node::CData(t.clone()),
+            Node::Comment(t) => Node::Comment(t.clone()),
+            Node::Pi { target, data } => Node::Pi {
+                target: target.clone(),
+                data: data.clone(),
+            },
+            Node::EntityReference(name) => Node::EntityReference(name.clone()),
+        };
+        Ok(self.push_detached(node))
+    }
+
+    /// Appends every node of a fragment to `parent` as copies and
+    /// returns the new handles.
+    pub fn append_fragment(&mut self, fragment: &Fragment, parent: NodeId) -> Result<Vec<NodeId>> {
+        self.element(parent)?;
+        let mut out = Vec::new();
+        for id in &fragment.nodes {
+            let imported = self.import_node(&fragment.document, *id)?;
+            self.append_child(parent, imported)?;
+            out.push(imported);
+        }
+        Ok(out)
+    }
+
+    /// Parses under the full parse configuration (base URI, recovery,
+    /// entity mode, custom entities, huge mode).
+    pub fn parse_with_config(xml: &[u8], config: &ParseConfig) -> Result<Document> {
+        parse::parse_with_config(xml, config)
     }
 
     fn element(&self, id: NodeId) -> Result<&ElementData> {
@@ -709,7 +1034,703 @@ impl Document {
     }
 
     pub fn parent(&self, id: NodeId) -> Result<Option<NodeId>> {
-        Ok(self.element(id)?.parent)
+        self.node_exists(id)?;
+        Ok(self.parents.get(id.0).copied().flatten())
+    }
+
+    fn node_exists(&self, id: NodeId) -> Result<()> {
+        if self.nodes.get(id.0).is_some() {
+            Ok(())
+        } else {
+            Err(Error::InvalidNode)
+        }
+    }
+
+    /// The kind of node the handle refers to.
+    pub fn node_kind(&self, id: NodeId) -> Result<NodeKind> {
+        Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
+            Node::Element(_) => NodeKind::Element,
+            Node::Text(_) => NodeKind::Text,
+            Node::CData(_) => NodeKind::CData,
+            Node::Comment(_) => NodeKind::Comment,
+            Node::Pi { .. } => NodeKind::ProcessingInstruction,
+            Node::EntityReference(_) => NodeKind::EntityReference,
+        })
+    }
+
+    /// The Ruby-model node name: the bare element name, the PI target, the
+    /// entity name, or the node-kind name (`text`, `cdata`, `comment`).
+    pub fn node_name(&self, id: NodeId) -> Result<String> {
+        Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
+            Node::Element(e) => e.name.local.clone(),
+            Node::Text(_) => "text".into(),
+            Node::CData(_) => "cdata".into(),
+            Node::Comment(_) => "comment".into(),
+            Node::Pi { target, .. } => target.clone(),
+            Node::EntityReference(name) => name.clone(),
+        })
+    }
+
+    /// The node's own content (descendant character data for elements).
+    pub fn content(&self, id: NodeId) -> Result<String> {
+        match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
+            Node::Element(_) => self.descendant_text(id),
+            Node::Text(t) | Node::CData(t) | Node::Comment(t) => Ok(t.clone()),
+            Node::Pi { data, .. } => Ok(data.clone()),
+            Node::EntityReference(_) => Ok(String::new()),
+        }
+    }
+
+    /// Concatenated descendant character data (Text, CDATA and preserved
+    /// entity references), document order, iterative.
+    pub fn descendant_text(&self, id: NodeId) -> Result<String> {
+        self.node_exists(id)?;
+        let mut out = String::new();
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            match &self.nodes[current.0] {
+                Node::Text(t) | Node::CData(t) => out.push_str(t),
+                Node::EntityReference(_) => {}
+                Node::Element(e) => {
+                    for child in e.children.iter().rev() {
+                        stack.push(*child);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn previous_sibling(&self, id: NodeId) -> Result<Option<NodeId>> {
+        let parent = self.parent(id)?;
+        let Some(parent) = parent else {
+            return Ok(None);
+        };
+        let Node::Element(e) = &self.nodes[parent.0] else {
+            return Ok(None);
+        };
+        let Some(pos) = e.children.iter().position(|c| *c == id) else {
+            return Ok(None);
+        };
+        Ok(pos.checked_sub(1).map(|p| e.children[p]))
+    }
+
+    pub fn next_sibling(&self, id: NodeId) -> Result<Option<NodeId>> {
+        let parent = self.parent(id)?;
+        let Some(parent) = parent else {
+            return Ok(None);
+        };
+        let Node::Element(e) = &self.nodes[parent.0] else {
+            return Ok(None);
+        };
+        let Some(pos) = e.children.iter().position(|c| *c == id) else {
+            return Ok(None);
+        };
+        Ok(e.children.get(pos + 1).copied())
+    }
+
+    pub fn local_name(&self, id: NodeId) -> Result<String> {
+        Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
+            Node::Element(e) => e.name.local.clone(),
+            _ => self.node_name(id)?,
+        })
+    }
+
+    pub fn prefix(&self, id: NodeId) -> Result<Option<String>> {
+        Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
+            Node::Element(e) => e.name.prefix.clone(),
+            _ => None,
+        })
+    }
+
+    pub fn namespace_uri(&self, id: NodeId) -> Result<Option<String>> {
+        Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
+            Node::Element(e) => e.name.namespace.as_deref().map(str::to_string),
+            _ => None,
+        })
+    }
+
+    /// `{uri}local` or `local` (the element's expanded name).
+    pub fn expanded_name(&self, id: NodeId) -> Result<String> {
+        let Node::Element(e) = self.nodes.get(id.0).ok_or(Error::InvalidNode)? else {
+            return self.node_name(id);
+        };
+        Ok(match &e.name.namespace {
+            Some(uri) => format!("{{{}}}{}", uri, e.name.local),
+            None => e.name.local.clone(),
+        })
+    }
+
+    /// Every namespace binding in scope on an element (including the
+    /// implicit `xml` binding), outermost declarations first.
+    pub fn in_scope_namespaces(&self, id: NodeId) -> Result<Vec<NamespaceDecl>> {
+        self.node_exists(id)?;
+        let mut chain = Vec::new();
+        let mut cur = Some(id);
+        while let Some(node) = cur {
+            chain.push(node);
+            cur = self.parent(node)?;
+        }
+        let mut bindings: Vec<(Option<String>, String)> = vec![(Some("xml".into()), XML_NS.into())];
+        for node in chain.into_iter().rev() {
+            if let Node::Element(e) = &self.nodes[node.0] {
+                for (prefix, uri) in &e.namespaces {
+                    if let Some(slot) = bindings.iter_mut().find(|(p, _)| p == prefix) {
+                        slot.1 = uri.clone();
+                    } else {
+                        bindings.push((prefix.clone(), uri.clone()));
+                    }
+                }
+            }
+        }
+        Ok(bindings
+            .into_iter()
+            .filter(|(p, _)| p.as_deref() != Some("xml"))
+            .map(|(prefix, uri)| NamespaceDecl { prefix, uri })
+            .collect())
+    }
+
+    /// An attribute by qualified or bare local name (namespace declarations
+    /// excluded).
+    pub fn attribute(&self, id: NodeId, name: &str) -> Result<Option<Attribute>> {
+        let e = self.element(id)?;
+        let found = e
+            .attributes
+            .iter()
+            .find(|a| a.name.qualified() == name || (!name.contains(':') && a.name.local == name));
+        Ok(found.cloned())
+    }
+
+    /// The attribute `(name, value)` pairs in document order.
+    pub fn attribute_pairs(&self, id: NodeId) -> Result<Vec<(String, String)>> {
+        Ok(self
+            .element(id)?
+            .attributes
+            .iter()
+            .map(|a| (a.name.qualified(), a.value.clone()))
+            .collect())
+    }
+
+    pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> Result<Option<Attribute>> {
+        let e = self.element_mut(id)?;
+        let pos = e.attributes.iter().position(|a| {
+            a.name.qualified() == name || (!name.contains(':') && a.name.local == name)
+        });
+        let Some(pos) = pos else {
+            return Ok(None);
+        };
+        let removed = e.attributes.remove(pos);
+        if let Some(source) = e.source.as_mut() {
+            if pos < source.attribute_value_spans.len() {
+                source.attribute_value_spans.remove(pos);
+            }
+        }
+        e.attr_index = None;
+        Ok(Some(removed))
+    }
+
+    /// Removes a namespace declaration by prefix (`None` = default).
+    pub fn remove_namespace(&mut self, id: NodeId, prefix: Option<&str>) -> Result<bool> {
+        let e = self.element_mut(id)?;
+        let pos = e
+            .namespaces
+            .iter()
+            .position(|(p, _)| p.as_deref() == prefix);
+        let Some(pos) = pos else {
+            return Ok(false);
+        };
+        e.namespaces.remove(pos);
+        Ok(true)
+    }
+
+    /// Creates a detached element node (not attached to the tree).
+    pub fn create_element(&mut self, name: QName) -> Result<NodeId> {
+        check_qname(&name)?;
+        let id = NodeId(self.nodes.len());
+        self.nodes.push(Node::Element(ElementData {
+            name,
+            namespaces: Vec::new(),
+            attributes: Vec::new(),
+            children: Vec::new(),
+            parent: None,
+            attr_index: None,
+            source: None,
+        }));
+        self.parents.push(None);
+        Ok(id)
+    }
+
+    pub fn create_text(&mut self, text: &str) -> Result<NodeId> {
+        Ok(self.push_detached(Node::Text(text.into())))
+    }
+
+    pub fn create_cdata(&mut self, text: &str) -> Result<NodeId> {
+        Ok(self.push_detached(Node::CData(text.into())))
+    }
+
+    pub fn create_comment(&mut self, text: &str) -> Result<NodeId> {
+        if text.contains("--") || text.ends_with('-') {
+            return Err(Error::InvalidContent(
+                "comment contains '--' or ends with '-'".into(),
+            ));
+        }
+        Ok(self.push_detached(Node::Comment(text.into())))
+    }
+
+    pub fn create_processing_instruction(&mut self, target: &str, data: &str) -> Result<NodeId> {
+        if !valid_name(target) || target.eq_ignore_ascii_case("xml") || data.contains("?>") {
+            return Err(Error::InvalidContent(
+                "invalid processing instruction".into(),
+            ));
+        }
+        Ok(self.push_detached(Node::Pi {
+            target: target.into(),
+            data: data.into(),
+        }))
+    }
+
+    pub fn create_entity_reference(&mut self, name: &str) -> Result<NodeId> {
+        if !valid_name(name) {
+            return Err(Error::InvalidName(name.into()));
+        }
+        Ok(self.push_detached(Node::EntityReference(name.into())))
+    }
+
+    fn push_detached(&mut self, node: Node) -> NodeId {
+        let id = NodeId(self.nodes.len());
+        self.nodes.push(node);
+        self.parents.push(None);
+        id
+    }
+
+    pub(crate) fn detach(&mut self, id: NodeId) -> Result<()> {
+        let Some(parent) = self.parents.get(id.0).copied().flatten() else {
+            return Ok(());
+        };
+        if let Some(Node::Element(e)) = self.nodes.get_mut(parent.0) {
+            e.children.retain(|c| *c != id);
+        }
+        if let Some(slot) = self.parents.get_mut(id.0) {
+            *slot = None;
+        }
+        if let Some(Node::Element(e)) = self.nodes.get_mut(id.0) {
+            e.parent = None;
+        }
+        Ok(())
+    }
+
+    /// Attaches a detached node as the last child of `parent` (moving it
+    /// from any previous parent).
+    pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<()> {
+        self.element(parent)?;
+        self.node_exists(child)?;
+        if parent == child {
+            return Err(Error::InvalidContent(
+                "cannot attach a node to itself".into(),
+            ));
+        }
+        // Refuse cycles: child must not be an ancestor of parent.
+        let mut walk = Some(parent);
+        while let Some(cur) = walk {
+            if cur == child {
+                return Err(Error::InvalidContent("cannot create a cycle".into()));
+            }
+            walk = self.parent(cur)?;
+        }
+        self.detach(child)?;
+        self.element_mut(parent)?.children.push(child);
+        if let Some(slot) = self.parents.get_mut(child.0) {
+            *slot = Some(parent);
+        }
+        if let Some(Node::Element(e)) = self.nodes.get_mut(child.0) {
+            e.parent = Some(parent);
+        }
+        Ok(())
+    }
+
+    /// Inserts a detached node immediately before `anchor` in its parent.
+    pub fn insert_before(&mut self, anchor: NodeId, node: NodeId) -> Result<()> {
+        self.node_exists(anchor)?;
+        self.node_exists(node)?;
+        let Some(parent) = self.parent(anchor)? else {
+            return Err(Error::InvalidContent("anchor has no parent".into()));
+        };
+        if anchor == node {
+            return Ok(());
+        }
+        let mut walk = Some(parent);
+        while let Some(cur) = walk {
+            if cur == node {
+                return Err(Error::InvalidContent("cannot create a cycle".into()));
+            }
+            walk = self.parent(cur)?;
+        }
+        self.detach(node)?;
+        let Node::Element(e) = self.nodes.get_mut(parent.0).ok_or(Error::InvalidNode)? else {
+            return Err(Error::InvalidNode);
+        };
+        let Some(pos) = e.children.iter().position(|c| *c == anchor) else {
+            return Err(Error::InvalidNode);
+        };
+        e.children.insert(pos, node);
+        if let Some(slot) = self.parents.get_mut(node.0) {
+            *slot = Some(parent);
+        }
+        if let Some(Node::Element(e)) = self.nodes.get_mut(node.0) {
+            e.parent = Some(parent);
+        }
+        Ok(())
+    }
+
+    /// Inserts a detached node immediately after `anchor` in its parent.
+    pub fn insert_after(&mut self, anchor: NodeId, node: NodeId) -> Result<()> {
+        self.node_exists(anchor)?;
+        self.node_exists(node)?;
+        let Some(parent) = self.parent(anchor)? else {
+            return Err(Error::InvalidContent("anchor has no parent".into()));
+        };
+        if anchor == node {
+            return Ok(());
+        }
+        let mut walk = Some(parent);
+        while let Some(cur) = walk {
+            if cur == node {
+                return Err(Error::InvalidContent("cannot create a cycle".into()));
+            }
+            walk = self.parent(cur)?;
+        }
+        self.detach(node)?;
+        let Node::Element(e) = self.nodes.get_mut(parent.0).ok_or(Error::InvalidNode)? else {
+            return Err(Error::InvalidNode);
+        };
+        let Some(pos) = e.children.iter().position(|c| *c == anchor) else {
+            return Err(Error::InvalidNode);
+        };
+        e.children.insert(pos + 1, node);
+        if let Some(slot) = self.parents.get_mut(node.0) {
+            *slot = Some(parent);
+        }
+        if let Some(Node::Element(e)) = self.nodes.get_mut(node.0) {
+            e.parent = Some(parent);
+        }
+        Ok(())
+    }
+
+    /// Detaches a node from its parent (the node stays in the arena).
+    pub fn remove_node(&mut self, id: NodeId) -> Result<()> {
+        self.node_exists(id)?;
+        self.detach(id)
+    }
+
+    /// Replaces `target` with a detached `replacement` node.
+    pub fn replace_node(&mut self, target: NodeId, replacement: NodeId) -> Result<()> {
+        self.insert_before(target, replacement)?;
+        self.remove_node(target)
+    }
+
+    /// Renames an element node.
+    pub fn set_node_name(&mut self, id: NodeId, name: QName) -> Result<()> {
+        check_qname(&name)?;
+        let e = self.element_mut(id)?;
+        e.name = name;
+        Ok(())
+    }
+
+    /// Alias for [`Document::set_content`].
+    pub fn set_text(&mut self, id: NodeId, content: &str) -> Result<()> {
+        self.set_content(id, content)
+    }
+
+    /// Removes all children of an element.
+    pub fn clear_children(&mut self, id: NodeId) -> Result<()> {
+        let children = self.element(id)?.children.clone();
+        for child in children {
+            self.detach(child)?;
+        }
+        Ok(())
+    }
+
+    /// Removes all attributes of an element.
+    pub fn clear_attributes(&mut self, id: NodeId) -> Result<()> {
+        let e = self.element_mut(id)?;
+        e.attributes.clear();
+        if let Some(src) = e.source.as_mut() {
+            src.attribute_value_spans.clear();
+        }
+        e.attr_index = None;
+        Ok(())
+    }
+
+    /// Replaces a node's content (`Text`/`CData`/`Comment`/`PI` mutate,
+    /// elements get a single text child, entity references are refused).
+    pub fn set_content(&mut self, id: NodeId, content: &str) -> Result<()> {
+        self.node_exists(id)?;
+        match self.nodes.get_mut(id.0).ok_or(Error::InvalidNode)? {
+            Node::Element(_) => {
+                let child_index = self.nodes.len();
+                if content.is_empty() {
+                    if let Node::Element(e) = self.nodes.get_mut(id.0).ok_or(Error::InvalidNode)? {
+                        e.children.clear();
+                    }
+                } else {
+                    self.nodes.push(Node::Text(content.into()));
+                    self.parents.push(Some(id));
+                    if let Node::Element(e) = self.nodes.get_mut(id.0).ok_or(Error::InvalidNode)? {
+                        e.children = vec![NodeId(child_index)];
+                    }
+                }
+                Ok(())
+            }
+            Node::Text(t) | Node::CData(t) | Node::Comment(t) => {
+                *t = content.into();
+                Ok(())
+            }
+            Node::Pi { data, .. } => {
+                *data = content.into();
+                Ok(())
+            }
+            Node::EntityReference(_) => Err(Error::InvalidContent(
+                "cannot set content on an entity reference".into(),
+            )),
+        }
+    }
+
+    pub fn append_comment(&mut self, parent: NodeId, text: &str) -> Result<NodeId> {
+        if text.contains("--") || text.ends_with('-') {
+            return Err(Error::InvalidContent(
+                "comment contains '--' or ends with '-'".into(),
+            ));
+        }
+        self.push_child(parent, Node::Comment(text.into()))
+    }
+
+    pub fn append_processing_instruction(
+        &mut self,
+        parent: NodeId,
+        target: &str,
+        data: &str,
+    ) -> Result<NodeId> {
+        if !valid_name(target) || target.eq_ignore_ascii_case("xml") || data.contains("?>") {
+            return Err(Error::InvalidContent(
+                "invalid processing instruction".into(),
+            ));
+        }
+        self.push_child(
+            parent,
+            Node::Pi {
+                target: target.into(),
+                data: data.into(),
+            },
+        )
+    }
+
+    pub fn append_entity_reference(&mut self, parent: NodeId, name: &str) -> Result<NodeId> {
+        if !valid_name(name) {
+            return Err(Error::InvalidName(name.into()));
+        }
+        self.push_child(parent, Node::EntityReference(name.into()))
+    }
+
+    /// First direct child node handle.
+    pub fn first_child(&self, id: NodeId) -> Result<Option<NodeId>> {
+        Ok(self.element(id)?.children.first().copied())
+    }
+
+    /// Last direct child node handle.
+    pub fn last_child(&self, id: NodeId) -> Result<Option<NodeId>> {
+        Ok(self.element(id)?.children.last().copied())
+    }
+
+    pub fn has_children(&self, id: NodeId) -> Result<bool> {
+        Ok(!self.element(id)?.children.is_empty())
+    }
+
+    /// Direct child element handles.
+    pub fn child_elements(&self, id: NodeId) -> Result<Vec<NodeId>> {
+        let mut out = Vec::new();
+        for child in self.child_ids(id)? {
+            if self.node_kind(child)? == NodeKind::Element {
+                out.push(child);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn next_element(&self, id: NodeId) -> Result<Option<NodeId>> {
+        let mut current = self.next_sibling(id)?;
+        while let Some(node) = current {
+            if self.node_kind(node)? == NodeKind::Element {
+                return Ok(Some(node));
+            }
+            current = self.next_sibling(node)?;
+        }
+        Ok(None)
+    }
+
+    pub fn previous_element(&self, id: NodeId) -> Result<Option<NodeId>> {
+        let mut current = self.previous_sibling(id)?;
+        while let Some(node) = current {
+            if self.node_kind(node)? == NodeKind::Element {
+                return Ok(Some(node));
+            }
+            current = self.previous_sibling(node)?;
+        }
+        Ok(None)
+    }
+
+    /// Ancestor handles from parent to root.
+    pub fn ancestors(&self, id: NodeId) -> Result<Vec<NodeId>> {
+        let mut out = Vec::new();
+        let mut current = self.parent(id)?;
+        while let Some(node) = current {
+            out.push(node);
+            current = self.parent(node)?;
+        }
+        Ok(out)
+    }
+
+    /// Descendant handles in document order (pre-order, excluding self).
+    pub fn descendants(&self, id: NodeId) -> Result<Vec<NodeId>> {
+        let mut out = Vec::new();
+        let mut stack = Vec::new();
+        if let Ok(children) = self.child_ids(id) {
+            for child in children.into_iter().rev() {
+                stack.push(child);
+            }
+        }
+        while let Some(node) = stack.pop() {
+            out.push(node);
+            if let Ok(children) = self.child_ids(node) {
+                for child in children.into_iter().rev() {
+                    stack.push(child);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn following_siblings(&self, id: NodeId) -> Result<Vec<NodeId>> {
+        let parent = self.parent(id)?;
+        let Some(parent) = parent else {
+            return Ok(Vec::new());
+        };
+        let children = self.element(parent)?.children.clone();
+        let Some(pos) = children.iter().position(|c| *c == id) else {
+            return Ok(Vec::new());
+        };
+        Ok(children[pos + 1..].to_vec())
+    }
+
+    pub fn preceding_siblings(&self, id: NodeId) -> Result<Vec<NodeId>> {
+        let parent = self.parent(id)?;
+        let Some(parent) = parent else {
+            return Ok(Vec::new());
+        };
+        let children = self.element(parent)?.children.clone();
+        let Some(pos) = children.iter().position(|c| *c == id) else {
+            return Ok(Vec::new());
+        };
+        Ok(children[..pos].to_vec())
+    }
+
+    /// Element children and text/comment/PI siblings as handles, in order.
+    pub fn siblings(&self, id: NodeId) -> Result<Vec<NodeId>> {
+        let parent = self.parent(id)?;
+        let Some(parent) = parent else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .element(parent)?
+            .children
+            .iter()
+            .copied()
+            .filter(|c| *c != id)
+            .collect())
+    }
+
+    /// Outer XML of a node/subtree.
+    pub fn outer_xml(&self, id: NodeId) -> Result<String> {
+        self.to_xml_node(id)
+    }
+
+    /// Serializes a node's children (inner XML).
+    pub fn inner_xml(&self, id: NodeId) -> Result<String> {
+        let children = self.child_ids(id)?;
+        self.to_xml_nodes(&children)
+    }
+
+    /// Replaces a node's children with a parsed XML fragment.
+    pub fn set_inner_xml(&mut self, id: NodeId, xml: &str) -> Result<Vec<NodeId>> {
+        self.element(id)?;
+        let fragment = Document::parse_fragment(xml.as_bytes())?;
+        self.clear_children(id)?;
+        self.append_fragment(&fragment, id)
+    }
+
+    /// Appends a parsed XML fragment to an element.
+    pub fn append_xml(&mut self, id: NodeId, xml: &str) -> Result<Vec<NodeId>> {
+        self.element(id)?;
+        let fragment = Document::parse_fragment(xml.as_bytes())?;
+        self.append_fragment(&fragment, id)
+    }
+
+    /// Concatenated descendant text content.
+    pub fn inner_text(&self, id: NodeId) -> Result<String> {
+        self.descendant_text(id)
+    }
+
+    /// Sets a plain or prefix:local attribute on an element using the
+    /// in-scope namespace bindings.
+    pub fn set_attribute_str(&mut self, id: NodeId, name: &str, value: &str) -> Result<()> {
+        let qname = if let Some((prefix, local)) = name.split_once(':') {
+            if prefix.is_empty() || local.is_empty() {
+                return Err(Error::InvalidName(name.into()));
+            }
+            let uri = self
+                .in_scope_namespaces(id)?
+                .into_iter()
+                .rev()
+                .find(|d| d.prefix.as_deref() == Some(prefix))
+                .map(|d| d.uri)
+                .ok_or_else(|| Error::UnboundPrefix(prefix.into()))?;
+            QName::ns(Some(prefix), local, &uri)
+        } else {
+            QName::local(name)
+        };
+        self.set_attribute(id, qname, value)
+    }
+
+    pub fn attribute_value(&self, id: NodeId, name: &str) -> Result<Option<String>> {
+        Ok(self.attribute(id, name)?.map(|a| a.value))
+    }
+
+    /// A simple XPath-like path for an element node (`/root[1]/a[2]`).
+    pub fn node_path(&self, id: NodeId) -> Result<String> {
+        let mut segments = Vec::new();
+        let mut current = Some(id);
+        while let Some(node) = current {
+            if self.node_kind(node)? == NodeKind::Element {
+                let local = self.name(node)?.local.clone();
+                let mut index = 1;
+                if let Some(parent) = self.parent(node)? {
+                    if self.node_kind(parent)? == NodeKind::Element {
+                        for sib in self.child_elements(parent)? {
+                            if sib == node {
+                                break;
+                            }
+                            if self.name(sib)?.local == local {
+                                index += 1;
+                            }
+                        }
+                    }
+                }
+                segments.push(format!("{local}[{index}]"));
+            }
+            current = self.parent(node)?;
+        }
+        segments.reverse();
+        Ok(format!("/{}", segments.join("/")))
     }
 
     /// Ordered content as rows (child elements are handles).
@@ -727,6 +1748,7 @@ impl Document {
                     target: target.clone(),
                     data: data.clone(),
                 },
+                Node::EntityReference(name) => Child::EntityReference(name.clone()),
             })
             .collect())
     }
@@ -735,8 +1757,9 @@ impl Document {
     pub fn text(&self, id: NodeId) -> Result<String> {
         let mut s = String::new();
         for c in &self.element(id)?.children {
-            if let Node::Text(t) | Node::CData(t) = &self.nodes[c.0] {
-                s.push_str(t);
+            match &self.nodes[c.0] {
+                Node::Text(t) | Node::CData(t) => s.push_str(t),
+                _ => {}
             }
         }
         Ok(s)
@@ -814,6 +1837,7 @@ impl Document {
             source: None,
         }));
         self.element_mut(parent)?.children.push(id);
+        self.parents.push(Some(parent));
         Ok(id)
     }
 
@@ -821,6 +1845,7 @@ impl Document {
         self.element(parent)?;
         let id = NodeId(self.nodes.len());
         self.nodes.push(node);
+        self.parents.push(Some(parent));
         self.element_mut(parent)?.children.push(id);
         Ok(id)
     }
@@ -831,6 +1856,161 @@ impl Document {
 
     pub fn append_cdata(&mut self, parent: NodeId, text: &str) -> Result<NodeId> {
         self.push_child(parent, Node::CData(text.into()))
+    }
+
+    /// Replaces the document's XML declaration.
+    pub fn set_declaration(&mut self, declaration: Declaration) {
+        self.declaration = Some(declaration);
+    }
+
+    /// Creates and installs an XML declaration.
+    pub fn create_declaration(
+        &mut self,
+        version: &str,
+        encoding: Option<&str>,
+        standalone: Option<&str>,
+    ) -> Result<&Declaration> {
+        if version.is_empty() {
+            return Err(Error::InvalidContent(
+                "XML declaration requires a version".into(),
+            ));
+        }
+        if let Some(standalone) = standalone {
+            if standalone != "yes" && standalone != "no" {
+                return Err(Error::InvalidContent(
+                    "standalone must be 'yes' or 'no'".into(),
+                ));
+            }
+        }
+        self.declaration = Some(Declaration {
+            version: version.into(),
+            encoding: encoding.map(String::from),
+            standalone: standalone.map(String::from),
+            raw: None,
+        });
+        Ok(self.declaration.as_ref().expect("just set"))
+    }
+
+    pub fn remove_declaration(&mut self) -> Option<Declaration> {
+        self.declaration.take()
+    }
+
+    /// Replaces/sets the document's DOCTYPE declaration.
+    pub fn set_doctype(&mut self, doctype: Doctype) {
+        self.doctype = Some(doctype);
+    }
+
+    /// Creates and installs a DOCTYPE declaration.
+    pub fn create_doctype(
+        &mut self,
+        name: &str,
+        external_id: Option<&str>,
+        system_id: Option<&str>,
+    ) -> Result<&Doctype> {
+        if !valid_name(name) {
+            return Err(Error::InvalidName(name.into()));
+        }
+        self.doctype = Some(Doctype::new(name, external_id, system_id));
+        Ok(self.doctype.as_ref().expect("just set"))
+    }
+
+    pub fn remove_doctype(&mut self) -> Option<Doctype> {
+        self.doctype.take()
+    }
+
+    /// Document base URI (`None` when absent).
+    pub fn url(&self) -> Option<&str> {
+        self.base_uri()
+    }
+
+    /// Replaces the document root element with `id`. The previous
+    /// root stays in the arena but is detached from the document.
+    pub fn set_root(&mut self, id: NodeId) -> Result<()> {
+        if !matches!(self.nodes.get(id.0), Some(Node::Element(_))) {
+            return Err(Error::InvalidNode);
+        }
+        let old = self.root;
+        if old == id {
+            return Ok(());
+        }
+        self.detach(id)?;
+        if let Some(parent) = self.parents.get_mut(id.0) {
+            *parent = None;
+        }
+        if let Some(Node::Element(e)) = self.nodes.get_mut(id.0) {
+            e.parent = None;
+        }
+        if let Some(parent) = self.parents.get_mut(old.0) {
+            *parent = None;
+        }
+        if let Some(Node::Element(e)) = self.nodes.get_mut(old.0) {
+            e.parent = None;
+        }
+        self.root = id;
+        Ok(())
+    }
+
+    /// Direct child node handles of an element, in order.
+    pub fn child_ids(&self, id: NodeId) -> Result<Vec<NodeId>> {
+        Ok(self.element(id)?.children.clone())
+    }
+
+    /// Moves an existing node handle into the document prolog.
+    pub(crate) fn make_prolog(&mut self, id: NodeId) {
+        self.prolog.push(id);
+    }
+
+    /// Moves an existing node handle into the document epilog.
+    pub(crate) fn make_epilog(&mut self, id: NodeId) {
+        self.epilog.push(id);
+    }
+
+    /// Appends a document-level comment before the root element.
+    pub fn add_prolog_comment(&mut self, text: &str) -> Result<NodeId> {
+        if text.contains("--") || text.ends_with('-') {
+            return Err(Error::InvalidContent(
+                "comment contains '--' or ends with '-'".into(),
+            ));
+        }
+        let id = self.push_detached(Node::Comment(text.into()));
+        self.prolog.push(id);
+        Ok(id)
+    }
+
+    /// Appends a document-level comment after the root element.
+    pub fn add_epilog_comment(&mut self, text: &str) -> Result<NodeId> {
+        if text.contains("--") || text.ends_with('-') {
+            return Err(Error::InvalidContent(
+                "comment contains '--' or ends with '-'".into(),
+            ));
+        }
+        let id = self.push_detached(Node::Comment(text.into()));
+        self.epilog.push(id);
+        Ok(id)
+    }
+
+    /// Appends a document-level processing instruction before the root.
+    pub fn add_prolog_pi(&mut self, target: &str, data: &str) -> Result<NodeId> {
+        let id = self.create_processing_instruction(target, data)?;
+        self.prolog.push(id);
+        Ok(id)
+    }
+
+    /// Appends a document-level processing instruction after the root.
+    pub fn add_epilog_pi(&mut self, target: &str, data: &str) -> Result<NodeId> {
+        let id = self.create_processing_instruction(target, data)?;
+        self.epilog.push(id);
+        Ok(id)
+    }
+
+    /// Document-level comments and PIs before the root, in order.
+    pub fn prolog(&self) -> &[NodeId] {
+        &self.prolog
+    }
+
+    /// Document-level comments and PIs after the root, in order.
+    pub fn epilog(&self) -> &[NodeId] {
+        &self.epilog
     }
 
     /// Sets (or replaces, keeping position) an attribute by expanded name.
@@ -946,6 +2126,67 @@ impl Document {
     }
 }
 
+/// A parsed XML fragment: zero or more top-level nodes owned by a
+/// container document, serializing as concatenated markup.
+#[derive(Debug, Clone)]
+pub struct Fragment {
+    document: Document,
+    container: NodeId,
+    nodes: Vec<NodeId>,
+}
+
+impl Fragment {
+    pub(crate) fn from_parts(
+        document: Document,
+        container: NodeId,
+        nodes: Vec<NodeId>,
+    ) -> Fragment {
+        Fragment {
+            document,
+            container,
+            nodes,
+        }
+    }
+
+    /// The supporting document (used with [`Document::import_node`]).
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// The top-level node handles, in document order.
+    pub fn nodes(&self) -> &[NodeId] {
+        &self.nodes
+    }
+
+    /// The synthetic container element (not part of fragment output).
+    pub fn container(&self) -> NodeId {
+        self.container
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Serializes the fragment nodes (no declaration, no container).
+    pub fn to_xml(&self) -> Result<String> {
+        self.document.to_xml_nodes(&self.nodes)
+    }
+
+    pub fn to_xml_with(&self, opts: &SerializeOptions) -> Result<String> {
+        self.document.to_xml_nodes_with(&self.nodes, opts)
+    }
+
+    /// Serializes one fragment node.
+    pub fn node_to_xml(&self, index: usize) -> Result<String> {
+        let id = *self.nodes.get(index).ok_or(Error::InvalidNode)?;
+        self.document.to_xml_node(id)
+    }
+}
+
 /// A child in the handle layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Child {
@@ -954,6 +2195,7 @@ pub enum Child {
     CData(String),
     Comment(String),
     ProcessingInstruction { target: String, data: String },
+    EntityReference(String),
 }
 
 fn check_qname(n: &QName) -> Result<()> {

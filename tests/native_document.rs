@@ -318,6 +318,7 @@ fn serialize_options_declaration_and_indent() {
             xml_declaration: true,
             indent: Some(2),
             expand_empty: true,
+            ..SerializeOptions::default()
         })
         .unwrap();
     assert_eq!(
@@ -627,6 +628,7 @@ fn m3_serialization_does_not_depend_on_call_stack_depth() {
                         xml_declaration: false,
                         indent,
                         expand_empty: true,
+                        ..SerializeOptions::default()
                     })
                     .unwrap();
                 Document::parse_with(out.as_bytes(), &policy).unwrap();

@@ -1,0 +1,258 @@
+//! Direct bindings to libleptris C entry points not yet wrapped by the
+//! `leptris` crate (XPath context/namespaces, XSLT, RELAX NG).
+//! The engine library is linked by the `leptris` dependency; these
+//! declarations resolve against the same symbols.
+#![allow(non_camel_case_types)]
+#![allow(dead_code)]
+
+use std::os::raw::{c_char, c_int};
+
+pub type LeptrisStatus = c_int;
+pub const LEPTRIS_OK: c_int = 0;
+
+#[repr(C)]
+pub struct LeptrisDocument {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisElement {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisNode {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisXPathResult {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisXPathNsSet {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisXPathCompiled {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisXPathVariableSet {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisRelaxNg {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisXslt {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisXsdSchema {
+    _private: [u8; 0],
+}
+#[repr(C)]
+pub struct LeptrisXsdErrorRecord {
+    pub kind: *const c_char,
+    pub component: *const c_char,
+    pub line: u32,
+    pub column: u32,
+    pub message: *const c_char,
+}
+
+pub type LeptrisNodeRef = *mut LeptrisNode;
+
+pub type LeptrisXPathResultType = c_int;
+pub const LEPTRIS_XPATH_NODESET: c_int = 0;
+pub const LEPTRIS_XPATH_BOOLEAN: c_int = 1;
+pub const LEPTRIS_XPATH_NUMBER: c_int = 2;
+pub const LEPTRIS_XPATH_STRING: c_int = 3;
+
+pub type LeptrisXPathNodeKind = c_int;
+pub const LEPTRIS_XPATH_NODE_ELEMENT: c_int = 0;
+pub const LEPTRIS_XPATH_NODE_ATTRIBUTE: c_int = 1;
+pub const LEPTRIS_XPATH_NODE_TEXT: c_int = 2;
+pub const LEPTRIS_XPATH_NODE_OTHER: c_int = 3;
+
+pub const LEPTRIS_NODE_TYPE_ELEMENT: c_int = 0;
+pub const LEPTRIS_NODE_TYPE_TEXT: c_int = 1;
+pub const LEPTRIS_NODE_TYPE_COMMENT: c_int = 2;
+pub const LEPTRIS_NODE_TYPE_CDATA: c_int = 3;
+pub const LEPTRIS_NODE_TYPE_PI: c_int = 4;
+pub const LEPTRIS_NODE_TYPE_DOCTYPE: c_int = 5;
+pub const LEPTRIS_NODE_TYPE_ATTRIBUTE: c_int = 6;
+pub const LEPTRIS_NODE_TYPE_DOCUMENT: c_int = 9;
+pub const LEPTRIS_NODE_TYPE_ENTITY_REF: c_int = 10;
+
+extern "C" {
+    pub fn leptris_parse_string(
+        xml: *const c_char,
+        length: usize,
+        status: *mut LeptrisStatus,
+    ) -> *mut LeptrisDocument;
+    pub fn leptris_document_free(doc: *mut LeptrisDocument);
+    pub fn leptris_document_first_child(doc: *mut LeptrisDocument) -> LeptrisNodeRef;
+    pub fn leptris_node_get_type(node: LeptrisNodeRef) -> c_int;
+    pub fn leptris_node_first_child(node: LeptrisNodeRef) -> LeptrisNodeRef;
+    pub fn leptris_node_next_sibling(node: LeptrisNodeRef) -> LeptrisNodeRef;
+    pub fn leptris_element_as_node(elem: *mut LeptrisElement) -> LeptrisNodeRef;
+    pub fn leptris_node_as_element(node: LeptrisNodeRef) -> *mut LeptrisElement;
+    pub fn leptris_last_error() -> *const c_char;
+    pub fn leptris_document_last_error(doc: *mut LeptrisDocument) -> *const c_char;
+
+    pub fn leptris_xpath_eval(
+        doc: *mut LeptrisDocument,
+        context: *mut LeptrisElement,
+        expression: *const c_char,
+    ) -> *mut LeptrisXPathResult;
+    pub fn leptris_xpath_eval_with_vars_context(
+        doc: *mut LeptrisDocument,
+        context: *mut LeptrisElement,
+        expression: *const c_char,
+        variables: *mut LeptrisXPathVariableSet,
+    ) -> *mut LeptrisXPathResult;
+    pub fn leptris_xpath_eval_ns(
+        doc: *mut LeptrisDocument,
+        context: *mut LeptrisElement,
+        expression: *const c_char,
+        ns: *mut LeptrisXPathNsSet,
+    ) -> *mut LeptrisXPathResult;
+    pub fn leptris_xpath_result_type(result: *mut LeptrisXPathResult) -> LeptrisXPathResultType;
+    pub fn leptris_xpath_result_count(result: *mut LeptrisXPathResult) -> usize;
+    pub fn leptris_xpath_result_get_node(
+        result: *mut LeptrisXPathResult,
+        index: usize,
+    ) -> LeptrisNodeRef;
+    pub fn leptris_xpath_result_node_kind(
+        result: *mut LeptrisXPathResult,
+        index: usize,
+    ) -> LeptrisXPathNodeKind;
+    pub fn leptris_xpath_result_node_name(
+        result: *mut LeptrisXPathResult,
+        index: usize,
+    ) -> *const c_char;
+    pub fn leptris_xpath_result_node_value(
+        result: *mut LeptrisXPathResult,
+        index: usize,
+    ) -> *const c_char;
+    pub fn leptris_xpath_result_node_owner(
+        result: *mut LeptrisXPathResult,
+        index: usize,
+    ) -> *mut LeptrisElement;
+    pub fn leptris_xpath_result_boolean(result: *mut LeptrisXPathResult) -> c_int;
+    pub fn leptris_xpath_result_number(result: *mut LeptrisXPathResult) -> f64;
+    pub fn leptris_xpath_result_string(result: *mut LeptrisXPathResult) -> *mut c_char;
+    pub fn leptris_xpath_result_free(result: *mut LeptrisXPathResult);
+    pub fn leptris_free_string(s: *mut c_char);
+
+    pub fn leptris_xpath_compile(expression: *const c_char) -> *mut LeptrisXPathCompiled;
+    pub fn leptris_xpath_compiled_free(compiled: *mut LeptrisXPathCompiled);
+    pub fn leptris_xpath_compiled_eval_ns_vars(
+        compiled: *mut LeptrisXPathCompiled,
+        doc: *mut LeptrisDocument,
+        context: *mut LeptrisElement,
+        ns: *mut LeptrisXPathNsSet,
+        variables: *mut LeptrisXPathVariableSet,
+    ) -> *mut LeptrisXPathResult;
+
+    pub fn leptris_xpath_ns_set_new() -> *mut LeptrisXPathNsSet;
+    pub fn leptris_xpath_ns_set_free(set: *mut LeptrisXPathNsSet);
+    pub fn leptris_xpath_ns_set_add(
+        set: *mut LeptrisXPathNsSet,
+        prefix: *const c_char,
+        uri: *const c_char,
+    ) -> LeptrisStatus;
+
+    pub fn leptris_xpath_variable_set_new() -> *mut LeptrisXPathVariableSet;
+    pub fn leptris_xpath_variable_set_free(set: *mut LeptrisXPathVariableSet);
+    pub fn leptris_xpath_variable_set_boolean(
+        set: *mut LeptrisXPathVariableSet,
+        name: *const c_char,
+        value: c_int,
+    ) -> LeptrisStatus;
+    pub fn leptris_xpath_variable_set_number(
+        set: *mut LeptrisXPathVariableSet,
+        name: *const c_char,
+        value: f64,
+    ) -> LeptrisStatus;
+    pub fn leptris_xpath_variable_set_string(
+        set: *mut LeptrisXPathVariableSet,
+        name: *const c_char,
+        value: *const c_char,
+    ) -> LeptrisStatus;
+
+    pub fn leptris_xslt_parse(stylesheet_xml: *const c_char, len: usize) -> *mut LeptrisXslt;
+    pub fn leptris_xslt_free(xslt: *mut LeptrisXslt);
+    pub fn leptris_xslt_apply(
+        xslt: *mut LeptrisXslt,
+        doc: *mut LeptrisDocument,
+    ) -> *mut LeptrisDocument;
+    pub fn leptris_xslt_apply_string(
+        xslt: *mut LeptrisXslt,
+        doc: *mut LeptrisDocument,
+    ) -> *mut c_char;
+    pub fn leptris_xslt_apply_string_params(
+        xslt: *mut LeptrisXslt,
+        doc: *mut LeptrisDocument,
+        pairs: *const *const c_char,
+        count: usize,
+    ) -> *mut c_char;
+
+    pub fn leptris_rng_parse(
+        schema: *const c_char,
+        len: usize,
+        status: *mut LeptrisStatus,
+    ) -> *mut LeptrisRelaxNg;
+    pub fn leptris_rng_parse_file(
+        path: *const c_char,
+        status: *mut LeptrisStatus,
+    ) -> *mut LeptrisRelaxNg;
+    pub fn leptris_rng_free(rng: *mut LeptrisRelaxNg);
+    pub fn leptris_rng_validate(rng: *mut LeptrisRelaxNg, doc: *mut LeptrisDocument) -> c_int;
+    pub fn leptris_rng_error(rng: *mut LeptrisRelaxNg) -> *const c_char;
+    pub fn leptris_rng_error_count(rng: *mut LeptrisRelaxNg) -> usize;
+    pub fn leptris_rng_error_message(rng: *mut LeptrisRelaxNg, i: usize) -> *const c_char;
+    pub fn leptris_rng_error_line(rng: *mut LeptrisRelaxNg, i: usize) -> c_int;
+    pub fn leptris_rng_error_column(rng: *mut LeptrisRelaxNg, i: usize) -> c_int;
+
+    pub fn leptris_xsd_compile(
+        xsd: *const c_char,
+        len: usize,
+        status: *mut LeptrisStatus,
+    ) -> *mut LeptrisXsdSchema;
+    pub fn leptris_xsd_compile_file(
+        path: *const c_char,
+        status: *mut LeptrisStatus,
+    ) -> *mut LeptrisXsdSchema;
+    pub fn leptris_xsd_compile_set(
+        paths: *const *const c_char,
+        count: usize,
+        status: *mut LeptrisStatus,
+    ) -> *mut LeptrisXsdSchema;
+    pub fn leptris_xsd_free(schema: *mut LeptrisXsdSchema);
+    pub fn leptris_xsd_validate(schema: *mut LeptrisXsdSchema, doc: *mut LeptrisDocument) -> c_int;
+    pub fn leptris_xsd_error(schema: *mut LeptrisXsdSchema) -> *const c_char;
+    pub fn leptris_xsd_error_count(schema: *mut LeptrisXsdSchema) -> usize;
+    pub fn leptris_xsd_error_at(schema: *mut LeptrisXsdSchema, i: usize) -> *const c_char;
+    pub fn leptris_xsd_error_report(
+        schema: *mut LeptrisXsdSchema,
+        out: *mut *const LeptrisXsdErrorRecord,
+    ) -> usize;
+    pub fn leptris_xsd_version(schema: *mut LeptrisXsdSchema) -> *const c_char;
+    pub fn leptris_xsd_declaration_count(schema: *mut LeptrisXsdSchema) -> usize;
+}
+
+pub unsafe fn cstr_to_string(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned())
+}
+
+pub unsafe fn last_error() -> String {
+    cstr_to_string(leptris_last_error()).unwrap_or_else(|| "unknown libleptris error".into())
+}
+
+pub unsafe fn doc_error(doc: *mut LeptrisDocument) -> String {
+    cstr_to_string(leptris_document_last_error(doc))
+        .unwrap_or_else(|| "unknown libleptris error".into())
+}
