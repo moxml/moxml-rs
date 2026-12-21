@@ -22,5 +22,13 @@ pub mod wildcard;
 pub mod xsd;
 pub mod xsd_regex;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod formats;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use formats::engines::{leptris, teptris, yeptris};
+#[cfg(not(target_arch = "wasm32"))]
+pub use formats::{json, toml, yaml};
+
 #[cfg(all(target_arch = "wasm32", feature = "wasm-bindings"))]
 pub mod wasmface;
