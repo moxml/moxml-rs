@@ -78,6 +78,11 @@ fn convert_document(ldoc: &leptris::Document, max_levels: usize) -> Result<Docum
         root: NodeId(0),
         prolog: Vec::new(),
         epilog: Vec::new(),
+        declaration: None,
+        doctype: None,
+        base_uri: None,
+        diagnostics: Vec::new(),
+        parents: Vec::new(),
     };
     let mut root: Option<NodeId> = None;
     for node in ldoc.children() {
@@ -119,6 +124,7 @@ fn convert_document(ldoc: &leptris::Document, max_levels: usize) -> Result<Docum
         at: 0,
         message: "document has no root element".into(),
     })?;
+    out.sync_parents();
     Ok(out)
 }
 
@@ -383,6 +389,9 @@ fn build_element<'a>(
             Node::Pi { target, data } => ldoc
                 .create_pi(target, data)
                 .map_err(|_| Error::InvalidContent("processing instruction failed".into()))?,
+            Node::EntityReference(name) => ldoc
+                .create_text(&format!("&{name};"))
+                .map_err(|_| Error::InvalidContent("entity reference fallback failed".into()))?,
         };
         elem.add_child(child)
             .map_err(|_| Error::InvalidContent("child attach failed".into()))?;

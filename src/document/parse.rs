@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use super::error::{Error, Result};
 use super::{
-    is_name_char, is_name_start, is_xml_char, valid_name, Attribute, AttributeWhitespace, Document,
-    ElementData, ElementSource, Node, NodeId, ParserPolicy, QName, ReferenceDecodingOptions,
-    SourceSpan, TextReferenceRecovery, XMLNS_NS, XML_NS,
+    is_name_char, is_name_start, is_xml_char, valid_name, Attribute, AttributeWhitespace,
+    Declaration, Doctype, Document, ElementData, ElementSource, EntityMode, Node, NodeId,
+    ParseConfig, ParseDiagnostic, ParserPolicy, QName, ReferenceDecodingOptions, SourceSpan,
+    TextReferenceRecovery, XMLNS_NS, XML_NS,
 };
 
 const MAX_ENTITY_NESTING: usize = 16;
@@ -39,6 +40,23 @@ pub(super) fn parse_with_decoding_options(
     policy: &ParserPolicy,
     decoding: ReferenceDecodingOptions,
 ) -> Result<Document> {
+    let config = ParseConfig::from_policy(policy);
+    parse_inner(xml, policy, decoding, &config)
+}
+
+/// Parses with the full parse configuration (base URI, recovery,
+/// entity mode, custom entities, huge mode).
+pub(super) fn parse_with_config(xml: &[u8], config: &ParseConfig) -> Result<Document> {
+    let policy = config.to_policy();
+    parse_inner(xml, &policy, ReferenceDecodingOptions::default(), config)
+}
+
+fn parse_inner(
+    xml: &[u8],
+    policy: &ParserPolicy,
+    decoding: ReferenceDecodingOptions,
+    config: &ParseConfig,
+) -> Result<Document> {
     let src = std::str::from_utf8(xml).map_err(|_| Error::Encoding)?;
     let (src, base) = match src.strip_prefix('\u{feff}') {
         Some(rest) => (rest, '\u{feff}'.len_utf8()),
@@ -50,12 +68,37 @@ pub(super) fn parse_with_decoding_options(
         pos: 0,
         policy,
         decoding,
-        entities: HashMap::new(),
+        config,
+        entities: config.entities.clone(),
         expanded: 0,
         nodes: Vec::new(),
         scope: HashMap::new(),
+        declaration: None,
+        doctype: None,
+        diagnostics: Vec::new(),
     };
-    p.document()
+    match p.document() {
+        Ok(mut doc) => {
+            doc.sync_parents();
+            Ok(doc)
+        }
+        Err(err) => {
+            if config.strict {
+                return Err(err);
+            }
+            let mut doc = Document::with_root(QName::local("document"))?;
+            doc.base_uri = config.base_uri.clone();
+            doc.diagnostics.push(ParseDiagnostic {
+                kind: "error".into(),
+                message: err.to_string(),
+                at: match &err {
+                    Error::Malformed { at, .. } => *at,
+                    _ => 0,
+                },
+            });
+            Ok(doc)
+        }
+    }
 }
 
 struct Parser<'a> {
@@ -65,11 +108,15 @@ struct Parser<'a> {
     pos: usize,
     policy: &'a ParserPolicy,
     decoding: ReferenceDecodingOptions,
+    config: &'a ParseConfig,
     entities: HashMap<String, String>,
     expanded: usize,
     nodes: Vec<Node>,
     /// In-scope namespace bindings: prefix -> stack of URIs (innermost last).
     scope: HashMap<Option<String>, Vec<Arc<str>>>,
+    declaration: Option<Declaration>,
+    doctype: Option<Doctype>,
+    diagnostics: Vec<ParseDiagnostic>,
 }
 
 impl<'a> Parser<'a> {
@@ -135,7 +182,8 @@ impl<'a> Parser<'a> {
 
     fn document(&mut self) -> Result<Document> {
         if self.starts("<?xml") && self.rest()[5..].starts_with(|c: char| c.is_whitespace()) {
-            self.take_until("?>")?;
+            let decl = self.declaration()?;
+            self.declaration = Some(decl);
         }
         let prolog = self.misc(true)?;
         let root = self.element_tree()?;
@@ -148,6 +196,52 @@ impl<'a> Parser<'a> {
             root,
             prolog,
             epilog,
+            declaration: self.declaration.take(),
+            doctype: self.doctype.take(),
+            base_uri: self.config.base_uri.clone(),
+            diagnostics: std::mem::take(&mut self.diagnostics),
+            parents: Vec::new(),
+        })
+    }
+
+    fn declaration(&mut self) -> Result<Declaration> {
+        let start = self.pos;
+        self.pos += "<?xml".len();
+        let mut version = String::new();
+        let mut encoding = None;
+        let mut standalone = None;
+        loop {
+            self.skip_ws();
+            if self.starts("?>") {
+                self.pos += 2;
+                break;
+            }
+            if self.pos >= self.src.len() {
+                return self.err("unterminated XML declaration");
+            }
+            let name = self.name()?.to_string();
+            self.skip_ws();
+            if !self.eat("=") {
+                return self.err("expected '=' in XML declaration");
+            }
+            self.skip_ws();
+            let value = self.quoted()?.to_string();
+            match name.as_str() {
+                "version" => version = value,
+                "encoding" => encoding = Some(value),
+                "standalone" => standalone = Some(value),
+                _ => return self.err("unknown XML declaration attribute"),
+            }
+        }
+        let raw = self.src[start..self.pos].to_string();
+        if version.is_empty() {
+            return self.err("XML declaration requires version");
+        }
+        Ok(Declaration {
+            version,
+            encoding,
+            standalone,
+            raw: Some(raw),
         })
     }
 
@@ -170,7 +264,8 @@ impl<'a> Parser<'a> {
                 if !self.policy.allow_doctype {
                     return Err(Error::DoctypeForbidden);
                 }
-                self.doctype()?;
+                let doctype = self.doctype()?;
+                self.doctype = Some(doctype);
             } else {
                 return Ok(nodes);
             }
@@ -222,10 +317,11 @@ impl<'a> Parser<'a> {
         self.take_until(&q.to_string())
     }
 
-    fn doctype(&mut self) -> Result<()> {
+    fn doctype(&mut self) -> Result<Doctype> {
+        let start = self.pos;
         self.pos += "<!DOCTYPE".len();
         self.skip_ws();
-        self.name()?;
+        let name = self.name()?.to_string();
         self.skip_ws();
         if self.starts("SYSTEM") || self.starts("PUBLIC") {
             return Err(Error::ExternalEntity);
@@ -274,7 +370,16 @@ impl<'a> Parser<'a> {
         if !self.eat(">") {
             return self.err("expected '>' to close DOCTYPE");
         }
-        Ok(())
+        let raw = self.src[start..self.pos].to_string();
+        let doctype = Doctype {
+            name,
+            external_id: None,
+            system_id: None,
+            internal_subset: None,
+            raw,
+        };
+        self.doctype = Some(doctype.clone());
+        Ok(doctype)
     }
 
     /// Skips an ELEMENT/ATTLIST/NOTATION declaration.
@@ -399,6 +504,9 @@ impl<'a> Parser<'a> {
                 "quot" => out.push('"'),
                 "apos" => out.push('\''),
                 _ => {
+                    if self.config.entity_mode == EntityMode::Disabled {
+                        return Err(Error::UndefinedEntity(body.to_string()));
+                    }
                     let Some(value) = self.entities.get(body).cloned() else {
                         return Err(Error::UndefinedEntity(body.to_string()));
                     };
@@ -413,6 +521,56 @@ impl<'a> Parser<'a> {
                         return Err(Error::EntityLimit);
                     }
                     self.expand(&value, attr, depth + 1, out)?;
+                }
+            }
+        }
+    }
+
+    /// Splits character data into text and entity-reference nodes
+    /// (EntityMode::Keep). Numeric character references stay text.
+    fn expand_keep_text(&mut self, raw: &str) -> Result<Vec<Node>> {
+        let mut nodes = Vec::new();
+        let mut text = String::new();
+        let mut rest = raw;
+        let flush = |text: &mut String, nodes: &mut Vec<Node>| {
+            if !text.is_empty() {
+                nodes.push(Node::Text(std::mem::take(text)));
+            }
+        };
+        loop {
+            let (lit, tail) = match rest.find('&') {
+                Some(i) => (&rest[..i], Some(&rest[i + 1..])),
+                None => (rest, None),
+            };
+            self.check_chars(lit)?;
+            text.push_str(&lit.replace("\r\n", "\n").replace('\r', "\n"));
+            let Some(tail) = tail else {
+                flush(&mut text, &mut nodes);
+                return Ok(nodes);
+            };
+            let Some(semi) = tail.find(';') else {
+                return self.err("unterminated reference");
+            };
+            let body = &tail[..semi];
+            rest = &tail[semi + 1..];
+            if let Some(num) = body.strip_prefix('#') {
+                text.push(self.char_ref(num)?);
+                continue;
+            }
+            match body {
+                "amp" | "lt" | "gt" | "quot" | "apos" => {
+                    flush(&mut text, &mut nodes);
+                    nodes.push(Node::EntityReference(body.to_string()));
+                }
+                _ => {
+                    if self.config.entity_mode == EntityMode::Disabled {
+                        return Err(Error::UndefinedEntity(body.to_string()));
+                    }
+                    if !self.entities.contains_key(body) {
+                        return Err(Error::UndefinedEntity(body.to_string()));
+                    }
+                    flush(&mut text, &mut nodes);
+                    nodes.push(Node::EntityReference(body.to_string()));
                 }
             }
         }
@@ -517,12 +675,18 @@ impl<'a> Parser<'a> {
                 if end == self.rest().len() {
                     return self.err("unclosed element");
                 }
-                let mut text = String::new();
-                self.expand(raw, false, 0, &mut text)?;
-                self.pos += end;
-                if !text.is_empty() {
-                    self.add(parent, Node::Text(text));
+                if self.config.entity_mode == EntityMode::Keep {
+                    for node in self.expand_keep_text(raw)? {
+                        self.add(parent, node);
+                    }
+                } else {
+                    let mut text = String::new();
+                    self.expand(raw, false, 0, &mut text)?;
+                    if !text.is_empty() {
+                        self.add(parent, Node::Text(text));
+                    }
                 }
+                self.pos += end;
             }
         }
     }

@@ -71,12 +71,12 @@ pub fn canonicalize(doc: &Document, options: &CanonicalizeOptions) -> Result<Str
                 }
                 Node::Text(t) => {
                     check_chars(t, "text")?;
-                    escape_text(t, &mut out);
+                    escape_text_into(t, &mut out);
                 }
                 Node::CData(t) => {
                     check_chars(t, "CDATA")?;
                     // CDATA sections are character data: escaped text.
-                    escape_text(t, &mut out);
+                    escape_text_into(t, &mut out);
                 }
                 Node::Comment(t) => {
                     check_comment(t)?;
@@ -89,6 +89,14 @@ pub fn canonicalize(doc: &Document, options: &CanonicalizeOptions) -> Result<Str
                 Node::Pi { target, data } => {
                     check_pi(target, data)?;
                     write_pi(target, data, &mut out);
+                }
+                Node::EntityReference(name) => {
+                    if !valid_name(name) {
+                        return Err(Error::InvalidName(name.clone()));
+                    }
+                    out.push('&');
+                    out.push_str(name);
+                    out.push(';');
                 }
             },
             Task::Close { qname, undo } => {
@@ -340,14 +348,14 @@ fn render_exclusive_node(
                     None => out.push_str(" xmlns"),
                 }
                 out.push_str("=\"");
-                escape_attribute(uri, out);
+                escape_attribute_into(uri, out);
                 out.push('"');
             }
             for a in &attrs {
                 out.push(' ');
                 out.push_str(&a.name.qualified());
                 out.push_str("=\"");
-                escape_attribute(&a.value, out);
+                escape_attribute_into(&a.value, out);
                 out.push('"');
             }
             out.push('>');
@@ -365,11 +373,11 @@ fn render_exclusive_node(
         }
         Node::Text(t) => {
             check_chars(t, "text")?;
-            escape_text(t, out);
+            escape_text_into(t, out);
         }
         Node::CData(t) => {
             check_chars(t, "CDATA")?;
-            escape_text(t, out);
+            escape_text_into(t, out);
         }
         Node::Comment(t) => {
             check_comment(t)?;
@@ -382,6 +390,14 @@ fn render_exclusive_node(
         Node::Pi { target, data } => {
             check_pi(target, data)?;
             write_pi(target, data, out);
+        }
+        Node::EntityReference(name) => {
+            if !valid_name(name) {
+                return Err(Error::InvalidName(name.clone()));
+            }
+            out.push('&');
+            out.push_str(name);
+            out.push(';');
         }
     }
     Ok(())
@@ -509,14 +525,14 @@ fn render_open(
             None => out.push_str(" xmlns"),
         }
         out.push_str("=\"");
-        escape_attribute(uri, out);
+        escape_attribute_into(uri, out);
         out.push('"');
     }
     for a in &attrs {
         out.push(' ');
         out.push_str(&a.name.qualified());
         out.push_str("=\"");
-        escape_attribute(&a.value, out);
+        escape_attribute_into(&a.value, out);
         out.push('"');
     }
     out.push('>');
@@ -652,7 +668,21 @@ fn check_chars(s: &str, what: &str) -> Result<()> {
     }
 }
 
-fn escape_text(s: &str, out: &mut String) {
+/// Escapes character data per C14N §2.4.
+pub fn escape_text(text: &str) -> String {
+    let mut out = String::new();
+    escape_text_into(text, &mut out);
+    out
+}
+
+/// Escapes an attribute value per C14N §2.4.
+pub fn escape_attribute(value: &str) -> String {
+    let mut out = String::new();
+    escape_attribute_into(value, &mut out);
+    out
+}
+
+fn escape_text_into(s: &str, out: &mut String) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -664,7 +694,7 @@ fn escape_text(s: &str, out: &mut String) {
     }
 }
 
-fn escape_attribute(s: &str, out: &mut String) {
+pub(crate) fn escape_attribute_into(s: &str, out: &mut String) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -688,3 +718,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
     }
     out
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::c14n_extra::{
+    canonicalize_node, canonicalize_subset, canonicalize_subset_from_node,
+    canonicalize_subset_nodes, canonicalize_with_algorithm, canonicalize_xml_with_algorithm,
+    equivalent, equivalent_with_algorithm, same_canonical_form, C14nAlgorithm, C14nOptions,
+    SubsetItem, SubsetOptions,
+};

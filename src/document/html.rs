@@ -12,7 +12,7 @@
 //! link time).
 
 use super::leptris_engine;
-use super::{write, Document, Result, SerializeOptions};
+use super::{write, Document, Fragment, NodeKind, Result, SerializeOptions};
 
 /// The HTML parse lane.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -97,7 +97,104 @@ impl Document {
                 xml_declaration: false,
                 indent: opts.indent,
                 expand_empty: true,
+                ..SerializeOptions::default()
             },
         )
     }
+}
+
+/// An HTML fragment: the top-level nodes of a WHATWG fragment parse
+/// with a context element (body by default), serializing through the
+/// HTML method.
+#[derive(Debug, Clone)]
+pub struct HtmlFragment {
+    fragment: Fragment,
+}
+
+impl HtmlFragment {
+    /// Top-level node handles in tree order.
+    pub fn children(&self) -> &[super::NodeId] {
+        self.fragment.nodes()
+    }
+
+    pub fn size(&self) -> usize {
+        self.fragment.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fragment.is_empty()
+    }
+
+    /// The supporting document.
+    pub fn document(&self) -> &Document {
+        self.fragment.document()
+    }
+
+    /// Serializes the fragment with the HTML method.
+    pub fn to_html(&self) -> Result<String> {
+        let mut doc = self.fragment.document().clone();
+        let container = self.fragment.container();
+        if doc.node_kind(container).ok() != Some(NodeKind::Element) {
+            return Err(super::Error::InvalidNode);
+        }
+        doc.set_root(container)?;
+        let html = doc.to_html()?;
+        let Some(start) = html.find('>') else {
+            return Ok(html);
+        };
+        let inner_start = start + 1;
+        let close = doc
+            .name(container)
+            .map(|q| format!("</{}>", q.qualified()))
+            .unwrap_or_default();
+        let inner_end = if close.is_empty() {
+            html.len()
+        } else {
+            html.rfind(&close).unwrap_or(html.len())
+        };
+        Ok(html[inner_start..inner_end].to_string())
+    }
+}
+
+impl Document {
+    /// Parses an HTML fragment (context element body by default) and
+    /// returns its top-level nodes.
+    pub fn parse_html_fragment(html: &[u8]) -> Result<HtmlFragment> {
+        Document::parse_html_fragment_with(html, "body")
+    }
+
+    /// Parses an HTML fragment with an explicit context tag name.
+    pub fn parse_html_fragment_with(html: &[u8], context_tag: &str) -> Result<HtmlFragment> {
+        if !context_tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(super::Error::InvalidName(context_tag.into()));
+        }
+        let source = std::str::from_utf8(html).map_err(|_| super::Error::Encoding)?;
+        let wrapped = format!("<!DOCTYPE html><html><head></head><body><{context_tag}>{source}</{context_tag}></body></html>");
+        let doc = Document::parse_html(wrapped.as_bytes())?;
+        let container = find_element(&doc, context_tag)?.ok_or_else(|| {
+            super::Error::InvalidContent(format!("fragment context <{context_tag}> not found"))
+        })?;
+        let nodes = doc.child_ids(container)?;
+        Ok(HtmlFragment {
+            fragment: Fragment::from_parts(doc, container, nodes),
+        })
+    }
+}
+
+fn find_element(doc: &Document, local: &str) -> Result<Option<super::NodeId>> {
+    let mut stack = vec![doc.root()];
+    while let Some(id) = stack.pop() {
+        if doc.node_kind(id)? == NodeKind::Element
+            && doc.name(id)?.local.eq_ignore_ascii_case(local)
+        {
+            return Ok(Some(id));
+        }
+        for child in doc.child_ids(id)?.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    Ok(None)
 }

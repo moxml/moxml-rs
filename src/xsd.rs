@@ -11,6 +11,9 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 
 use crate::document::{Child, Document, Error, NodeId, QName, Result};
 use crate::lexical;
@@ -23,23 +26,53 @@ const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
     pub message: String,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    /// Element/component path when the engine reports one.
+    pub path: Option<String>,
 }
 
 impl ValidationError {
     fn new(message: impl Into<String>) -> ValidationError {
         ValidationError {
             message: message.into(),
+            line: None,
+            column: None,
+            path: None,
         }
     }
 }
 
 impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        match self.line {
+            Some(line) => write!(f, "{line}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
     }
 }
 
 impl std::error::Error for ValidationError {}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+struct NativeSchema {
+    ptr: *mut crate::leptris_ffi::LeptrisXsdSchema,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+unsafe impl Send for NativeSchema {}
+#[cfg(not(target_arch = "wasm32"))]
+unsafe impl Sync for NativeSchema {}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for NativeSchema {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { crate::leptris_ffi::leptris_xsd_free(self.ptr) };
+        }
+    }
+}
 
 /// A compiled XSD schema.
 #[derive(Debug, Clone)]
@@ -52,6 +85,11 @@ pub struct Schema {
     complex_types: HashMap<NameKey, ComplexType>,
     simple_types: HashMap<NameKey, NameKey>,
     version: String,
+    path: Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    native: Option<Arc<NativeSchema>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    native_declarations: usize,
 }
 
 impl Schema {
@@ -76,6 +114,11 @@ impl Schema {
             complex_types: HashMap::new(),
             simple_types: HashMap::new(),
             version: "1.0".into(),
+            path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            native: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            native_declarations: 0,
         };
         let mut parser = SchemaParser {
             doc: &doc,
@@ -85,8 +128,155 @@ impl Schema {
         Ok(schema)
     }
 
+    /// Compiles an XSD schema from a file path (include/import
+    /// schemaLocations resolve relative to the file's directory).
+    pub fn compile_file<P: AsRef<Path>>(path: P) -> Result<Schema> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::leptris_ffi as ffi;
+            use std::ffi::CString;
+            let path_str = path.as_ref().to_string_lossy();
+            let cs = CString::new(path_str.as_ref())
+                .map_err(|_| Error::InvalidContent("NUL in schema path".into()))?;
+            let mut status: ffi::LeptrisStatus = 0;
+            let ptr = unsafe { ffi::leptris_xsd_compile_file(cs.as_ptr(), &mut status) };
+            if ptr.is_null() || status != ffi::LEPTRIS_OK {
+                let message = if ptr.is_null() {
+                    unsafe { ffi::last_error() }
+                } else {
+                    let error = unsafe { ffi::cstr_to_string(ffi::leptris_xsd_error(ptr)) }
+                        .unwrap_or_else(|| "XSD compile failed".into());
+                    unsafe { ffi::leptris_xsd_free(ptr) };
+                    error
+                };
+                return Err(Error::InvalidContent(message));
+            }
+            let version = unsafe { ffi::cstr_to_string(ffi::leptris_xsd_version(ptr)) }
+                .unwrap_or_else(|| "1.0".into());
+            let declarations = unsafe { ffi::leptris_xsd_declaration_count(ptr) };
+            let structural = std::fs::read_to_string(path.as_ref())
+                .ok()
+                .and_then(|source| Schema::compile(&source).ok());
+            let mut schema = match structural {
+                Some(mut schema) => {
+                    schema.version = version;
+                    schema
+                }
+                None => Schema {
+                    target_namespace: None,
+                    element_form_default_qualified: false,
+                    attribute_form_default_qualified: false,
+                    elements: HashMap::new(),
+                    attributes: HashMap::new(),
+                    complex_types: HashMap::new(),
+                    simple_types: HashMap::new(),
+                    version,
+                    path: None,
+                    native: None,
+                    native_declarations: 0,
+                },
+            };
+            schema.path = Some(path.as_ref().to_path_buf());
+            schema.native = Some(Arc::new(NativeSchema { ptr }));
+            schema.native_declarations = declarations;
+            Ok(schema)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let source = std::fs::read_to_string(path.as_ref())
+                .map_err(|e| Error::InvalidContent(format!("cannot read schema: {e}")))?;
+            Schema::compile(&source)
+        }
+    }
+
+    /// Compiles a set of schema documents (paths) into one schema:
+    /// imports resolve across the whole set.
+    pub fn compile_set<P: AsRef<Path>>(paths: &[P]) -> Result<Schema> {
+        if paths.is_empty() {
+            return Err(Error::InvalidContent(
+                "schema set needs at least one path".into(),
+            ));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::leptris_ffi as ffi;
+            use std::ffi::CString;
+            let c_paths: Vec<CString> = paths
+                .iter()
+                .map(|p| {
+                    CString::new(p.as_ref().to_string_lossy().as_ref())
+                        .map_err(|_| Error::InvalidContent("NUL in schema path".into()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let ptrs: Vec<*const std::os::raw::c_char> =
+                c_paths.iter().map(|p| p.as_ptr()).collect();
+            let mut status: ffi::LeptrisStatus = 0;
+            let ptr =
+                unsafe { ffi::leptris_xsd_compile_set(ptrs.as_ptr(), ptrs.len(), &mut status) };
+            if ptr.is_null() || status != ffi::LEPTRIS_OK {
+                let message = if ptr.is_null() {
+                    unsafe { ffi::last_error() }
+                } else {
+                    let error = unsafe { ffi::cstr_to_string(ffi::leptris_xsd_error(ptr)) }
+                        .unwrap_or_else(|| "XSD compile failed".into());
+                    unsafe { ffi::leptris_xsd_free(ptr) };
+                    error
+                };
+                return Err(Error::InvalidContent(message));
+            }
+            let version = unsafe { ffi::cstr_to_string(ffi::leptris_xsd_version(ptr)) }
+                .unwrap_or_else(|| "1.0".into());
+            let declarations = unsafe { ffi::leptris_xsd_declaration_count(ptr) };
+            let structural = std::fs::read_to_string(paths[0].as_ref())
+                .ok()
+                .and_then(|source| Schema::compile(&source).ok());
+            let mut schema = match structural {
+                Some(mut schema) => {
+                    schema.version = version;
+                    schema
+                }
+                None => Schema {
+                    target_namespace: None,
+                    element_form_default_qualified: false,
+                    attribute_form_default_qualified: false,
+                    elements: HashMap::new(),
+                    attributes: HashMap::new(),
+                    complex_types: HashMap::new(),
+                    simple_types: HashMap::new(),
+                    version,
+                    path: None,
+                    native: None,
+                    native_declarations: 0,
+                },
+            };
+            schema.path = Some(paths[0].as_ref().to_path_buf());
+            schema.native = Some(Arc::new(NativeSchema { ptr }));
+            schema.native_declarations = declarations;
+            Ok(schema)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let source = std::fs::read_to_string(paths[0].as_ref())
+                .map_err(|e| Error::InvalidContent(format!("cannot read schema: {e}")))?;
+            Schema::compile(&source)
+        }
+    }
+
+    /// Compiles a schema from a file path (alias; Ruby's `xsd_file`).
+    pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Schema> {
+        Schema::compile_file(path)
+    }
+
     /// Validates a parsed document. Empty means valid.
     pub fn validate(&self, doc: &Document) -> Vec<ValidationError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(native) = &self.native {
+            return native_validate(native, doc);
+        }
+        self.validate_structural(doc)
+    }
+
+    fn validate_structural(&self, doc: &Document) -> Vec<ValidationError> {
         let mut errors = Vec::new();
         let root = doc.root();
         let key = match doc.name(root) {
@@ -126,10 +316,20 @@ impl Schema {
     /// Number of schema component declarations indexed (global
     /// elements, global attributes, named complex and simple types).
     pub fn declarations(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.native.is_some() {
+            return self.native_declarations;
+        }
         self.elements.len()
             + self.attributes.len()
             + self.complex_types.len()
             + self.simple_types.len()
+    }
+
+    /// The file path this schema was compiled from, when compiled
+    /// via `compile_file` / `compile_set`.
+    pub fn schema_path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// The XSD version the schema source declares (`vc:minVersion="1.1"`
@@ -536,6 +736,64 @@ impl Schema {
             }
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_validate(native: &NativeSchema, doc: &Document) -> Vec<ValidationError> {
+    use crate::leptris_ffi as ffi;
+    use crate::native_raw::RawDoc;
+    let raw = match RawDoc::from_document(doc) {
+        Ok(raw) => raw,
+        Err(e) => {
+            return vec![ValidationError::new(format!(
+                "cannot prepare document: {e}"
+            ))]
+        }
+    };
+    let ok = unsafe { ffi::leptris_xsd_validate(native.ptr, raw.ptr) };
+    if ok == 1 {
+        return Vec::new();
+    }
+    let mut records: *const ffi::LeptrisXsdErrorRecord = std::ptr::null();
+    let count = unsafe { ffi::leptris_xsd_error_report(native.ptr, &mut records) };
+    let mut errors = Vec::new();
+    if count > 0 && !records.is_null() {
+        let slice = unsafe { std::slice::from_raw_parts(records, count) };
+        for record in slice {
+            let message = unsafe { ffi::cstr_to_string(record.message) }
+                .unwrap_or_else(|| "XSD validation failed".into());
+            let line = if record.line > 0 {
+                Some(record.line as usize)
+            } else {
+                None
+            };
+            let column = if record.column > 0 {
+                Some(record.column as usize)
+            } else {
+                None
+            };
+            let path = unsafe { ffi::cstr_to_string(record.component) };
+            errors.push(ValidationError {
+                message,
+                line,
+                column,
+                path,
+            });
+        }
+    } else {
+        let count = unsafe { ffi::leptris_xsd_error_count(native.ptr) };
+        for i in 0..count {
+            let message = unsafe { ffi::cstr_to_string(ffi::leptris_xsd_error_at(native.ptr, i)) }
+                .unwrap_or_else(|| "XSD validation failed".into());
+            errors.push(ValidationError::new(message));
+        }
+        if errors.is_empty() {
+            let message = unsafe { ffi::cstr_to_string(ffi::leptris_xsd_error(native.ptr)) }
+                .unwrap_or_else(|| "XSD validation failed".into());
+            errors.push(ValidationError::new(message));
+        }
+    }
+    errors
 }
 
 /// Compiles a schema (convenience alias for [`Schema::compile`]).

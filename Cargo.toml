@@ -26,14 +26,25 @@ teptris-engine = []
 regex = "1"
 quick-xml = { version = "0.36", optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64 = "0.22"
+dsa = "0.6"
+hmac = "0.12"
+p256 = { version = "0.13", features = ["ecdsa", "digest", "pem"] }
+p384 = { version = "0.13", features = ["ecdsa", "digest", "pem"] }
+p521 = { version = "0.13", features = ["ecdsa", "digest", "pem"] }
+rsa = "0.9"
+sha1 = { version = "0.10", features = ["oid"] }
 # The primary engine family: leptris-rs (XML/HTML), yeptris-rs
 # (YAML/JSON) and teptris-rs (TOML). Vendored builds compile the
 # bundled leptris/yeptris engines so no system library is needed.
 leptris = { version = "1.10.6", features = ["vendored"] }
 yeptris = { version = "0.6.113", features = ["vendored"] }
 teptris = "0.4.4"
+
+[dev-dependencies]
+rand = "0.8"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "0.2", optional = true }

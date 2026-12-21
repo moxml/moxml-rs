@@ -6,26 +6,109 @@
 use super::error::{Error, Result};
 use super::{check_decl, is_xml_char, valid_name, Document, Node, NodeId, XML_NS};
 
+/// Line ending applied to the serialized output (`\n` or `\r\n`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineEnding {
+    #[default]
+    Lf,
+    CrLf,
+}
+
 /// Serialization options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerializeOptions {
-    /// Emit `<?xml version="1.0" encoding="UTF-8"?>` plus a newline.
+    /// Emit the XML declaration plus a newline. When the document
+    /// carries a parsed declaration its version/encoding/standalone
+    /// are preserved; otherwise `1.0`/`UTF-8` is emitted.
     pub xml_declaration: bool,
+    /// When the document carries a parsed declaration, keep it in the
+    /// output even if `xml_declaration` is false (the Ruby document
+    /// round-trip default). Set false to omit it.
+    pub preserve_declaration: bool,
     /// Indent element-only content by this many spaces; `None` writes
     /// the content exactly as stored.
     pub indent: Option<usize>,
+    /// Per-level indentation unit (overrides `indent` spaces; with
+    /// `indent` = 1 a `\t` unit indents one tab per level).
+    pub indent_text: Option<String>,
     /// Emit long-form empty elements (`<a></a>`), matching the Ruby
     /// facade's committed serialization contract. `false` emits the
     /// short form (`<a/>`).
     pub expand_empty: bool,
+    /// Output line ending.
+    pub line_ending: LineEnding,
+    /// Emit document-level comments/PIs before the root element.
+    pub include_prolog: bool,
+    /// Emit document-level comments/PIs after the root element.
+    pub include_epilog: bool,
+    /// Emit the parsed DOCTYPE declaration before the root element.
+    pub include_doctype: bool,
 }
 
 impl Default for SerializeOptions {
     fn default() -> Self {
         SerializeOptions {
             xml_declaration: false,
+            preserve_declaration: true,
             indent: None,
+            indent_text: None,
             expand_empty: true,
+            line_ending: LineEnding::Lf,
+            include_prolog: true,
+            include_epilog: true,
+            include_doctype: true,
+        }
+    }
+}
+
+fn declaration_xml(doc: &Document) -> String {
+    match &doc.declaration {
+        Some(d) => {
+            let version = if d.version.is_empty() {
+                "1.0"
+            } else {
+                &d.version
+            };
+            let mut s = format!("<?xml version=\"{version}\"");
+            if let Some(enc) = &d.encoding {
+                s.push_str(&format!(" encoding=\"{enc}\""));
+            }
+            if let Some(standalone) = &d.standalone {
+                s.push_str(&format!(" standalone=\"{standalone}\""));
+            }
+            s.push_str("?>");
+            s
+        }
+        None => "<?xml version=\"1.0\" encoding=\"UTF-8\"?>".to_string(),
+    }
+}
+
+fn indent_unit(opts: &SerializeOptions, level: usize) -> String {
+    let n = opts.indent.unwrap_or(0);
+    let total = n * level;
+    match &opts.indent_text {
+        Some(unit) => unit.repeat(total),
+        None => " ".repeat(total),
+    }
+}
+
+fn apply_line_ending(out: String, line_ending: LineEnding) -> String {
+    match line_ending {
+        LineEnding::Lf => out,
+        LineEnding::CrLf => {
+            let mut converted = String::with_capacity(out.len() + out.matches('\n').count());
+            let mut chars = out.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '\r' && chars.peek() == Some(&'\n') {
+                    continue;
+                }
+                if c == '\n' {
+                    converted.push_str("\r\n");
+                } else {
+                    converted.push(c);
+                }
+            }
+            converted
         }
     }
 }
@@ -81,6 +164,94 @@ pub(super) fn serialize(doc: &Document, opts: &SerializeOptions) -> Result<Strin
     serialize_mode(doc, opts, SerializeMode::Xml)
 }
 
+/// Serializes a single node (element/subtree or leaf) without any
+/// document-level declaration, prolog or epilog.
+pub(super) fn serialize_node(
+    doc: &Document,
+    id: NodeId,
+    opts: &SerializeOptions,
+) -> Result<String> {
+    let mut out = String::new();
+    let mut scope: Scope = vec![(Some("xml".into()), XML_NS.into())];
+    let mut tasks = vec![Task::Node {
+        id,
+        depth: 0,
+        pad: None,
+    }];
+    drain_tasks(
+        doc,
+        opts,
+        SerializeMode::Xml,
+        &mut scope,
+        &mut out,
+        &mut tasks,
+    )?;
+    Ok(apply_line_ending(out, opts.line_ending))
+}
+
+/// Serializes a sequence of sibling nodes (fragment serialization).
+pub(super) fn serialize_nodes(
+    doc: &Document,
+    ids: &[NodeId],
+    opts: &SerializeOptions,
+) -> Result<String> {
+    let mut out = String::new();
+    let mut scope: Scope = vec![(Some("xml".into()), XML_NS.into())];
+    let mut tasks: Vec<Task> = ids
+        .iter()
+        .rev()
+        .map(|id| Task::Node {
+            id: *id,
+            depth: 0,
+            pad: None,
+        })
+        .collect();
+    drain_tasks(
+        doc,
+        opts,
+        SerializeMode::Xml,
+        &mut scope,
+        &mut out,
+        &mut tasks,
+    )?;
+    Ok(apply_line_ending(out, opts.line_ending))
+}
+
+fn drain_tasks(
+    doc: &Document,
+    opts: &SerializeOptions,
+    mode: SerializeMode,
+    scope: &mut Scope,
+    out: &mut String,
+    tasks: &mut Vec<Task>,
+) -> Result<()> {
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Node { id, depth, pad } => {
+                if let Some(n) = pad {
+                    out.push('\n');
+                    out.push_str(&indent_unit(opts, n));
+                }
+                match &doc.nodes[id.0] {
+                    Node::Element(_) => write_open(doc, id, opts, mode, depth, scope, out, tasks)?,
+                    other => write_leaf(other, out)?,
+                }
+            }
+            Task::Close { qn, mark, pad } => {
+                if let Some(n) = pad {
+                    out.push('\n');
+                    out.push_str(&indent_unit(opts, n));
+                }
+                out.push_str("</");
+                out.push_str(&qn);
+                out.push('>');
+                scope.truncate(mark);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn serialize_xhtml(doc: &Document, opts: &SerializeOptions) -> Result<String> {
     serialize_mode(doc, opts, SerializeMode::Xhtml)
@@ -95,8 +266,26 @@ enum SerializeMode {
 
 fn serialize_mode(doc: &Document, opts: &SerializeOptions, mode: SerializeMode) -> Result<String> {
     let mut out = String::new();
-    if opts.xml_declaration {
-        out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    if (opts.xml_declaration || (opts.preserve_declaration && doc.declaration.is_some()))
+        && mode == SerializeMode::Xml
+    {
+        out.push_str(&declaration_xml(doc));
+        out.push('\n');
+    }
+    if opts.include_doctype {
+        if let Some(dt) = &doc.doctype {
+            out.push_str(&dt.raw);
+            out.push('\n');
+        }
+    }
+    if opts.include_prolog {
+        for id in &doc.prolog {
+            match &doc.nodes[id.0] {
+                Node::Element(_) => return Err(Error::InvalidNode),
+                other => write_leaf(other, &mut out)?,
+            }
+            out.push('\n');
+        }
     }
     let mut scope: Scope = vec![(Some("xml".into()), XML_NS.into())];
     // Iterative (explicit stack): tree depth never costs call-stack.
@@ -105,33 +294,17 @@ fn serialize_mode(doc: &Document, opts: &SerializeOptions, mode: SerializeMode) 
         depth: 0,
         pad: None,
     }];
-    while let Some(task) = tasks.pop() {
-        match task {
-            Task::Node { id, depth, pad } => {
-                if let Some(n) = pad {
-                    out.push('\n');
-                    out.extend(std::iter::repeat_n(' ', n));
-                }
-                match &doc.nodes[id.0] {
-                    Node::Element(_) => {
-                        write_open(doc, id, opts, mode, depth, &mut scope, &mut out, &mut tasks)?
-                    }
-                    other => write_leaf(other, &mut out)?,
-                }
-            }
-            Task::Close { qn, mark, pad } => {
-                if let Some(n) = pad {
-                    out.push('\n');
-                    out.extend(std::iter::repeat_n(' ', n));
-                }
-                out.push_str("</");
-                out.push_str(&qn);
-                out.push('>');
-                scope.truncate(mark);
+    drain_tasks(doc, opts, mode, &mut scope, &mut out, &mut tasks)?;
+    if opts.include_epilog {
+        for id in &doc.epilog {
+            out.push('\n');
+            match &doc.nodes[id.0] {
+                Node::Element(_) => return Err(Error::InvalidNode),
+                other => write_leaf(other, &mut out)?,
             }
         }
     }
-    Ok(out)
+    Ok(apply_line_ending(out, opts.line_ending))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -280,13 +453,13 @@ fn write_open(
         tasks.push(Task::Close {
             qn,
             mark,
-            pad: indent.map(|n| n * depth),
+            pad: indent.map(|_| depth),
         });
         for c in e.children.iter().rev() {
             tasks.push(Task::Node {
                 id: *c,
                 depth: depth + 1,
-                pad: indent.map(|n| n * (depth + 1)),
+                pad: indent.map(|_| depth + 1),
             });
         }
     }
@@ -332,6 +505,14 @@ fn write_leaf(node: &Node, out: &mut String) -> Result<()> {
                 out.push_str(data);
             }
             out.push_str("?>");
+        }
+        Node::EntityReference(name) => {
+            if !valid_name(name) {
+                return Err(Error::InvalidName(name.clone()));
+            }
+            out.push('&');
+            out.push_str(name);
+            out.push(';');
         }
     }
     Ok(())
