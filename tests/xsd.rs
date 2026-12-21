@@ -88,3 +88,21 @@ fn xsi_nil_requires_nillable_declaration_and_empty_content() {
     .unwrap();
     assert!(!schema.is_valid(&non_empty));
 }
+
+#[test]
+fn schema_exposes_version_declarations_and_simple_valid() {
+    let schema = Schema::compile(NOTE_SCHEMA).unwrap();
+    assert_eq!(schema.version(), "1.0");
+    assert!(schema.declarations() >= 3);
+    assert!(schema.simple_valid("t_string", "abc"));
+    assert!(schema.simple_valid("xs:integer", "3"));
+    assert!(!schema.simple_valid("xs:integer", "x"));
+    assert!(moxml::xsd::builtin_valid("xs:boolean", "true").unwrap());
+    assert!(moxml::xsd::supported());
+
+    let schema_11 = Schema::compile(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:vc="http://www.w3.org/2007/XMLSchema-versioning" vc:minVersion="1.1"><xs:element name="a" type="xs:string"/></xs:schema>"#,
+    )
+    .unwrap();
+    assert_eq!(schema_11.version(), "1.1");
+}

@@ -14,7 +14,7 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | HTML parse (`leptris-engine`) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
 | HTML serialize (`leptris-engine`) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
 | XSD structural validation | `moxml::xsd::{Schema, compile_xsd}`; `Schema::compile`, `validate`, `is_valid`, `validate_xml` |
-| canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml}` |
+| canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `Document::canonicalize_exclusive`, `canonicalize_exclusive_with(&ExclusiveOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml, canonicalize_exclusive, canonicalize_exclusive_xml}` |
 | canonical digest | `Document::canonical_digest`, `canonical_digest_with(&CanonicalizeOptions)`; `moxml::c14n::{canonical_digest, canonical_digest_xml}` |
 | handle layer (convenience) | `NodeId`: `root`, `name`, `attributes`, `children`, `text`, `parent`, `append_element/text/cdata`, `set_attribute`, `declare_namespace` |
 | backend seam | `trait Engine { parse, serialize }`; `ReferenceEngine` (XML, dependency-free) and, behind `leptris-engine`, `LeptrisEngine` (XML + HTML) |
@@ -56,6 +56,14 @@ also escape `"`, tab and LF. Comments drop unless
 kept. Document-level comments and PIs retained by the parser render in
 document order separated by single newlines; whitespace-only character
 data inside elements is preserved.
+
+Exclusive XML Canonicalization 1.0 (REC-xml-exc-c14n-20020718) rides
+the same module: `moxml::c14n::canonicalize_exclusive` /
+`canonicalize_exclusive_xml` and `Document::canonicalize_exclusive` /
+`canonicalize_exclusive_with(&ExclusiveOptions)` render only the
+namespaces visibly utilized by each element and attribute (plus the
+optional `inclusive_namespaces` PrefixList, with `"#default"` naming the
+default namespace). `tests/c14n_exclusive.rs` pins the exclusive shapes.
 
 The canonical digest is the lowercase SHA-256 hex digest of that form
 (comments dropped by default) — the `Canon.digest_xml` shape. The

@@ -11,7 +11,7 @@ The normative contract is the moxml processing model: [`docs/_references/process
 ## Scope of this crate
 
 - **Model + harmonization layer in Rust**: SchemaRules (strict/negative wildcards, xsi:nil, pattern-facet dismissal with the XSD-regex dialect translator, substitution-group analysis, builtin lexical table, structured error rows, schema-set compilation semantics), document order, error taxonomy.
-- **Document + canonicalization**: parse/read/build/serialize (`document`) and Inclusive C14N 1.0/1.1 canonical XML plus canonical SHA-256 digest (`c14n`), pinned against Ruby moxml/canon vectors. Serialization follows the Ruby facade's committed contract (long-form empty elements by default; short form via `SerializeOptions::expand_empty = false`).
+- **Document + canonicalization**: parse/read/build/serialize (`document`) and Inclusive C14N 1.0/1.1 plus Exclusive C14N 1.0 (`c14n`), with the canonical SHA-256 digest, pinned against Ruby moxml/canon vectors. Serialization follows the Ruby facade's committed contract (long-form empty elements by default; short form via `SerializeOptions::expand_empty = false`).
 - **HTML processing-model face** (`leptris-engine` feature): `Document::parse_html` / `parse_html4` / `parse_html_with` and `Document::to_html` / `to_html_with` / `to_xhtml` / `to_xhtml_with`, backed by leptris-rs's HTML lanes and the HTML serialization method.
 - **XSD structural validation face** (`xsd`): `Schema::compile` / `compile_xsd` with named and inline types, content models, attributes, strict/lax/skip wildcards, substitution groups and built-in lexical checks (`Schema::validate`, `Schema::is_valid`).
 - **Engine binding**: leptris-rs as the primary backend.
