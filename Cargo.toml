@@ -3,7 +3,7 @@ name = "moxml"
 version = "0.1.15"
 edition = "2021"
 rust-version = "1.85"
-description = "The moxml XML processing model — Rust implementation (model + harmonization layer over leptris-rs)"
+description = "The moxml processing model — Rust implementation and full interface for leptris-rs, yeptris-rs and teptris-rs"
 license = "MIT"
 repository = "https://github.com/moxml/moxml-rs"
 homepage = "https://github.com/moxml/moxml-ruby"
@@ -15,18 +15,25 @@ wasm-bindings = ["dep:wasm-bindgen", "dep:js-sys", "strict-admission"]
 # The strict wildcard admission face (#17) parses schema sources with quick-xml.
 # Enable only when that face is needed; embedded engines without it carry no quick-xml.
 strict-admission = ["dep:quick-xml"]
-# The leptris engine backend (HTML/XML faces; requires libleptris at link time:
-# set LEPTRIS_LIB_PATH or install libleptris).
-leptris-engine = ["dep:leptris"]
+# Legacy feature aliases: the engine family (leptris-rs, yeptris-rs,
+# teptris-rs) is unconditional on native targets — moxml-rs is the full
+# interface for all three engines.
+leptris-engine = []
+yeptris-engine = []
+teptris-engine = []
 
 [dependencies]
 regex = "1"
 quick-xml = { version = "0.36", optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
-# The primary XML/HTML engine (the native safe faces ride the 1.10.x
-# patch line; 1.11.x was yanked upstream).
-leptris = { version = "1.10.2", optional = true }
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The primary engine family: leptris-rs (XML/HTML), yeptris-rs
+# (YAML/JSON) and teptris-rs (TOML). Vendored builds compile the
+# bundled leptris/yeptris engines so no system library is needed.
+leptris = { version = "1.10.6", features = ["vendored"] }
+yeptris = { version = "0.6.113", features = ["vendored"] }
+teptris = "0.4.4"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = { version = "0.2", optional = true }

@@ -19,6 +19,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout teptris engine repository
+        uses: actions/checkout@v4
+        with:
+          repository: leptris/teptris
+          ref: main
+          path: engine-teptris
+      - name: Build libteptris shared library
+        shell: bash
+        run: |
+          cmake -B engine-teptris/build-shared -S engine-teptris \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTEPTRIS_BUILD_SHARED=ON -DTEPTRIS_BUILD_STATIC=OFF \
+            -DBUILD_TESTING=OFF -DTEPTRIS_BUILD_CLI=OFF \
+            -DTEPTRIS_BUILD_BENCHMARKS=OFF
+          cmake --build engine-teptris/build-shared --config Release
+          LIBDIR=$(dirname "$(find engine-teptris/build-shared -type f -o -type l 2>/dev/null | grep -iE '(lib)?teptris\.(dylib|so)|teptris\.(dll|lib)$' | head -1)")
+          ABS=$(cd "$LIBDIR" && pwd)
+          echo "TEPTRIS_LIB_PATH=$ABS" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$ABS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$ABS${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = "Windows" ]; then echo "$ABS" >> "$GITHUB_PATH"; fi
       - run: cargo test --all-targets
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo fmt --check
@@ -38,6 +59,27 @@ jobs:
           ref: main
           path: engine
       - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout teptris engine repository
+        uses: actions/checkout@v4
+        with:
+          repository: leptris/teptris
+          ref: main
+          path: engine-teptris
+      - name: Build libteptris shared library
+        shell: bash
+        run: |
+          cmake -B engine-teptris/build-shared -S engine-teptris \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DTEPTRIS_BUILD_SHARED=ON -DTEPTRIS_BUILD_STATIC=OFF \
+            -DBUILD_TESTING=OFF -DTEPTRIS_BUILD_CLI=OFF \
+            -DTEPTRIS_BUILD_BENCHMARKS=OFF
+          cmake --build engine-teptris/build-shared --config Release
+          LIBDIR=$(dirname "$(find engine-teptris/build-shared -type f -o -type l 2>/dev/null | grep -iE '(lib)?teptris\.(dylib|so)|teptris\.(dll|lib)$' | head -1)")
+          ABS=$(cd "$LIBDIR" && pwd)
+          echo "TEPTRIS_LIB_PATH=$ABS" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$ABS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$ABS${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = "Windows" ]; then echo "$ABS" >> "$GITHUB_PATH"; fi
       - name: Install utf8proc
         shell: bash
         run: |

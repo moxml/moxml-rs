@@ -11,13 +11,13 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | batch read (primary) | `Document::element_rows() -> Vec<ElementRow>`: one row per element, document order; name (prefix/local/URI), namespace declarations, attributes (with namespace), and the ordered `content` run (`Text`, `CData`, `Comment`, `ProcessingInstruction`, `Element(ordinal)`) |
 | batch write (primary) | `ElementSpec` (fluent, owned) -> `Document::build` |
 | serialize | `Document::to_xml`, `to_xml_with(&SerializeOptions)` |
-| HTML parse (`leptris-engine`) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
-| HTML serialize (`leptris-engine`) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
+| HTML parse (leptris-rs) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
+| HTML serialize (leptris-rs) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
 | XSD structural validation | `moxml::xsd::{Schema, compile_xsd}`; `Schema::compile`, `validate`, `is_valid`, `validate_xml` |
 | canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `Document::canonicalize_exclusive`, `canonicalize_exclusive_with(&ExclusiveOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml, canonicalize_exclusive, canonicalize_exclusive_xml}` |
 | canonical digest | `Document::canonical_digest`, `canonical_digest_with(&CanonicalizeOptions)`; `moxml::c14n::{canonical_digest, canonical_digest_xml}` |
 | handle layer (convenience) | `NodeId`: `root`, `name`, `attributes`, `children`, `text`, `parent`, `append_element/text/cdata`, `set_attribute`, `declare_namespace` |
-| backend seam | `trait Engine { parse, serialize }`; `ReferenceEngine` (XML, dependency-free) and, behind `leptris-engine`, `LeptrisEngine` (XML + HTML) |
+| backend seam | `trait Engine { parse, serialize }`; `ReferenceEngine` (XML, dependency-free) and `LeptrisEngine` (leptris-rs XML + HTML, native targets) |
 
 Row contract: rows are in pre-order; `ordinal` is the row index (root 0);
 `ElementRow.content` keeps child order, with text and CDATA distinct;
@@ -92,8 +92,8 @@ default policy ("reject DOCTYPE") is the guard.
 
 ## The leptris engine backend
 
-The `leptris-engine` feature adds `LeptrisEngine` — an `Engine`
-implementation over libleptris through the `leptris` 1.10.2 crate (the
+`LeptrisEngine` — an `Engine` implementation over libleptris through the
+`leptris` crate (native targets) (the
 native safe faces ride the 1.10.x patch line). It parses through
 libleptris's DOM (parse options, node kinds, namespaces, attribute
 snapshot) and serializes by building a libleptris document from the
@@ -112,8 +112,8 @@ past the wrap).
 
 ## HTML processing-model face (moxml-rs#37)
 
-The `leptris-engine` feature adds the HTML face over the same harmonized
-arena:
+leptris-rs backs the HTML face over the same harmonized arena on native
+targets:
 
 - `Document::parse_html(html)` — leptris's WHATWG-conformant lane;
   malformed input degrades to text and the document always carries the
@@ -160,12 +160,23 @@ through `tests/conformance.rs`.
 |---|---|---|
 | Default | `default` (= `wasm-bindings`, `strict-admission`) | model + document (ReferenceEngine XML) + strict wildcard admission; standalone JS faces on wasm32 |
 | Embedded WASM library | `default-features = false` | model + document XML; no `wasm-bindgen`/`js-sys`, no quick-xml |
-| Embedded native engine | `default-features = false, features = ["leptris-engine"]` | leptris XML + HTML face; **no quick-xml**, no `wasm-bindgen`/`js-sys` |
-| Embedded native engine + strict admission | `default-features = false, features = ["leptris-engine", "strict-admission"]` | adds the quick-xml strict-admission face |
+| Embedded native engine | `default-features = false` | leptris-rs XML + HTML face, yeptris-rs JSON/YAML, teptris-rs TOML; **no quick-xml**, no `wasm-bindgen`/`js-sys` |
+| Embedded native engine + strict admission | `default-features = false, features = ["strict-admission"]` | adds the quick-xml strict-admission face |
 | Standalone JS model faces | `wasm-bindings` (wasm32) | `wasm-bindgen`/`js-sys` + strict-admission |
 
-`leptris-engine` links libleptris at build time (`LEPTRIS_LIB_PATH` or a
-system install) and is a native backend; wasm32 embedded builds use
-`default-features = false`. `wasm-bindings` implies `strict-admission`
-because the wasm face exports the strict-admission rows; a
-`leptris-engine`-only build has no quick-xml in its dependency graph.
+Native builds link the vendored leptris-rs/yeptris-rs engines and
+`teptris-rs` (install libteptris or set `TEPTRIS_LIB_PATH`, or rely on
+the sibling build discovery in `build.rs`); wasm32 embedded builds omit
+the native engine family. `wasm-bindings` implies `strict-admission`
+because the wasm face exports the strict-admission rows; embedded
+builds without `strict-admission` carry no quick-xml.
+
+## Engine family interface
+
+moxml-rs is the full Rust interface for the engine family (moxml-rs#46):
+
+- `moxml::leptris`, `moxml::yeptris`, `moxml::teptris` re-export the
+  three engine crates intact.
+- `moxml::json` and `moxml::yaml` delegate to `yeptris-rs`.
+- `moxml::toml` delegates to `teptris-rs`.
+- `LeptrisEngine` and the HTML/XSD faces use `leptris-rs`.

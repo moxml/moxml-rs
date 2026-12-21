@@ -22,17 +22,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod error;
-#[cfg(feature = "leptris-engine")]
+#[cfg(not(target_arch = "wasm32"))]
 mod html;
-#[cfg(feature = "leptris-engine")]
+#[cfg(not(target_arch = "wasm32"))]
 mod leptris_engine;
 mod parse;
 mod write;
 
 pub use error::{Error, Result};
-#[cfg(feature = "leptris-engine")]
+#[cfg(not(target_arch = "wasm32"))]
 pub use html::{HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions};
-#[cfg(feature = "leptris-engine")]
+#[cfg(not(target_arch = "wasm32"))]
 pub use leptris_engine::LeptrisEngine;
 pub use write::SerializeOptions;
 

@@ -81,7 +81,7 @@ pub(super) fn serialize(doc: &Document, opts: &SerializeOptions) -> Result<Strin
     serialize_mode(doc, opts, SerializeMode::Xml)
 }
 
-#[cfg(feature = "leptris-engine")]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn serialize_xhtml(doc: &Document, opts: &SerializeOptions) -> Result<String> {
     serialize_mode(doc, opts, SerializeMode::Xhtml)
 }
@@ -89,7 +89,7 @@ pub(super) fn serialize_xhtml(doc: &Document, opts: &SerializeOptions) -> Result
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SerializeMode {
     Xml,
-    #[cfg(feature = "leptris-engine")]
+    #[cfg(not(target_arch = "wasm32"))]
     Xhtml,
 }
 
@@ -134,7 +134,7 @@ fn serialize_mode(doc: &Document, opts: &SerializeOptions, mode: SerializeMode) 
     Ok(out)
 }
 
-#[cfg(feature = "leptris-engine")]
+#[cfg(not(target_arch = "wasm32"))]
 fn is_html_void(local: &str) -> bool {
     matches!(
         local,
@@ -263,7 +263,7 @@ fn write_open(
     let short_empty = e.children.is_empty()
         && match mode {
             SerializeMode::Xml => !opts.expand_empty,
-            #[cfg(feature = "leptris-engine")]
+            #[cfg(not(target_arch = "wasm32"))]
             SerializeMode::Xhtml => is_html_void(&e.name.local),
         };
     if short_empty {

@@ -1,4 +1,4 @@
-#![cfg(feature = "leptris-engine")]
+#![cfg(not(target_arch = "wasm32"))]
 
 use moxml::document::{
     ContentRow, Document, ElementSpec, HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions,
