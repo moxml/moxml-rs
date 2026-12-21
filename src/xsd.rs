@@ -51,6 +51,7 @@ pub struct Schema {
     attributes: HashMap<NameKey, AttributeDecl>,
     complex_types: HashMap<NameKey, ComplexType>,
     simple_types: HashMap<NameKey, NameKey>,
+    version: String,
 }
 
 impl Schema {
@@ -74,6 +75,7 @@ impl Schema {
             attributes: HashMap::new(),
             complex_types: HashMap::new(),
             simple_types: HashMap::new(),
+            version: "1.0".into(),
         };
         let mut parser = SchemaParser {
             doc: &doc,
@@ -119,6 +121,63 @@ impl Schema {
     pub fn validate_xml(&self, xml: &str) -> Result<Vec<ValidationError>> {
         let doc = Document::parse(xml.as_bytes())?;
         Ok(self.validate(&doc))
+    }
+
+    /// Number of schema component declarations indexed (global
+    /// elements, global attributes, named complex and simple types).
+    pub fn declarations(&self) -> usize {
+        self.elements.len()
+            + self.attributes.len()
+            + self.complex_types.len()
+            + self.simple_types.len()
+    }
+
+    /// The XSD version the schema source declares (`vc:minVersion="1.1"`
+    /// scopes the document to 1.1; anything else is 1.0).
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Validates a lexical value against a named simple type (`xs:NAME`
+    /// or a schema simpleType by local name). Unknown types answer true
+    /// (tier-1 lax scope).
+    pub fn simple_valid(&self, type_name: &str, value: &str) -> bool {
+        let key = if let Some(local) = type_name.strip_prefix("xs:") {
+            NameKey {
+                ns: Some(XSD_NS.to_string()),
+                local: local.to_string(),
+            }
+        } else {
+            let candidate = NameKey {
+                ns: self.target_namespace.clone(),
+                local: type_name.to_string(),
+            };
+            if self.simple_types.contains_key(&candidate) {
+                candidate
+            } else {
+                self.simple_types
+                    .keys()
+                    .find(|k| k.local == type_name)
+                    .cloned()
+                    .unwrap_or(candidate)
+            }
+        };
+        let mut errors = Vec::new();
+        self.validate_simple_value(
+            &key,
+            value,
+            &NameKey {
+                ns: None,
+                local: type_name.to_string(),
+            },
+            &mut errors,
+        );
+        errors.is_empty()
+    }
+
+    /// Structured validation rows (the tier-1 flat report).
+    pub fn structured_errors(&self, doc: &Document) -> Vec<ValidationError> {
+        self.validate(doc)
     }
 
     fn validate_element(
@@ -484,6 +543,21 @@ pub fn compile_xsd(xsd: &str) -> Result<Schema> {
     Schema::compile(xsd)
 }
 
+/// Evaluates the facade-owned built-in lexical table (`xs:NAME`
+/// reference spelling), mirroring `Moxml::XSD.builtin_valid?`.
+pub fn builtin_valid(
+    builtin: &str,
+    lexical_value: &str,
+) -> std::result::Result<bool, lexical::UnknownBuiltin> {
+    lexical::valid(builtin, lexical_value)
+}
+
+/// Whether the XSD validation face is available (always true on the
+/// native Rust tier).
+pub fn supported() -> bool {
+    true
+}
+
 #[derive(Debug, Clone)]
 enum Match {
     Matched,
@@ -621,6 +695,17 @@ impl<'a> SchemaParser<'a> {
             self.attr_value(root, "elementFormDefault").as_deref() == Some("qualified");
         self.schema.attribute_form_default_qualified =
             self.attr_value(root, "attributeFormDefault").as_deref() == Some("qualified");
+        if self
+            .attr_value_ns(
+                root,
+                "http://www.w3.org/2007/XMLSchema-versioning",
+                "minVersion",
+            )
+            .as_deref()
+            == Some("1.1")
+        {
+            self.schema.version = "1.1".into();
+        }
         for child in element_children(self.doc, root) {
             let name = self.doc.name(child)?;
             if name.namespace.as_deref() != Some(XSD_NS) {
@@ -921,6 +1006,13 @@ impl<'a> SchemaParser<'a> {
     fn attr_value(&self, id: NodeId, name: &str) -> Option<String> {
         self.doc.attributes(id).ok()?.iter().find_map(|a| {
             (a.name.namespace.is_none() && a.name.local == name).then(|| a.value.clone())
+        })
+    }
+
+    fn attr_value_ns(&self, id: NodeId, namespace: &str, name: &str) -> Option<String> {
+        self.doc.attributes(id).ok()?.iter().find_map(|a| {
+            (a.name.namespace.as_deref() == Some(namespace) && a.name.local == name)
+                .then(|| a.value.clone())
         })
     }
 

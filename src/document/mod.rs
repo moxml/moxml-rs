@@ -433,6 +433,19 @@ impl Document {
         crate::c14n::canonicalize(self, opts)
     }
 
+    /// Exclusive XML Canonicalization 1.0, comments dropped.
+    pub fn canonicalize_exclusive(&self) -> Result<String> {
+        self.canonicalize_exclusive_with(&crate::c14n::ExclusiveOptions::default())
+    }
+
+    /// Exclusive XML Canonicalization 1.0 with explicit options.
+    pub fn canonicalize_exclusive_with(
+        &self,
+        opts: &crate::c14n::ExclusiveOptions,
+    ) -> Result<String> {
+        crate::c14n::canonicalize_exclusive(self, opts)
+    }
+
     /// Lowercase SHA-256 hex digest of the canonical form (comments
     /// dropped), matching Ruby `Canon.digest_xml`.
     pub fn canonical_digest(&self) -> Result<String> {

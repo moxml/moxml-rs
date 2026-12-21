@@ -131,6 +131,262 @@ pub fn canonical_digest_xml(xml: &[u8], options: &CanonicalizeOptions) -> Result
     Document::parse(xml)?.canonical_digest_with(options)
 }
 
+/// Options for Exclusive XML Canonicalization 1.0.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExclusiveOptions {
+    /// Include comment nodes in the canonical form.
+    pub with_comments: bool,
+    /// Prefixes to always render (the InclusiveNamespaces PrefixList;
+    /// `"#default"` names the default namespace).
+    pub inclusive_namespaces: Vec<String>,
+}
+
+impl ExclusiveOptions {
+    /// Options with comments retained.
+    pub fn with_comments() -> Self {
+        ExclusiveOptions {
+            with_comments: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// Canonicalizes a document to Exclusive XML Canonicalization 1.0
+/// (REC-xml-exc-c14n-20020718): only namespaces visibly utilized by
+/// each element/attribute (plus the inclusive prefix list) render.
+pub fn canonicalize_exclusive(doc: &Document, options: &ExclusiveOptions) -> Result<String> {
+    let mut out = String::new();
+    let inclusive = CanonicalizeOptions {
+        with_comments: options.with_comments,
+    };
+    for id in &doc.prolog {
+        emit_document_node(doc, *id, &inclusive, &mut out)?;
+    }
+    let mut scope: NamespaceMap = HashMap::new();
+    scope.insert(Some("xml".into()), XML_NS.into());
+    let mut rendered: HashMap<Option<String>, String> = HashMap::new();
+    rendered.insert(Some("xml".into()), XML_NS.to_string());
+    render_exclusive_node(doc, doc.root, options, &scope, &rendered, &mut out)?;
+    for id in &doc.epilog {
+        emit_document_node(doc, *id, &inclusive, &mut out)?;
+    }
+    if out.ends_with('\n') {
+        out.pop();
+    }
+    Ok(out)
+}
+
+/// Parses XML bytes with the default parser policy and canonicalizes
+/// with Exclusive C14N 1.0.
+pub fn canonicalize_exclusive_xml(xml: &[u8], options: &ExclusiveOptions) -> Result<String> {
+    Document::parse(xml)?.canonicalize_exclusive_with(options)
+}
+
+fn render_exclusive_node(
+    doc: &Document,
+    id: NodeId,
+    options: &ExclusiveOptions,
+    parent_scope: &NamespaceMap,
+    parent_rendered: &HashMap<Option<String>, String>,
+    out: &mut String,
+) -> Result<()> {
+    match &doc.nodes[id.0] {
+        Node::Element(e) => {
+            let qname = e.name.qualified();
+            if !valid_name(&e.name.local) {
+                return Err(Error::InvalidName(qname));
+            }
+            if let Some(p) = &e.name.prefix {
+                if !valid_name(p) || p == "xmlns" {
+                    return Err(Error::InvalidName(qname));
+                }
+            }
+            let mut scope = parent_scope.clone();
+            let mut declared_here: HashSet<Option<String>> = HashSet::new();
+            for (prefix, uri) in &e.namespaces {
+                if !declared_here.insert(prefix.clone()) {
+                    return Err(Error::DuplicateAttribute(match prefix {
+                        Some(p) => format!("xmlns:{p}"),
+                        None => "xmlns".into(),
+                    }));
+                }
+                check_decl(prefix.as_deref(), uri)?;
+                check_chars(uri, "namespace URI")?;
+                scope.insert(prefix.clone(), uri.clone());
+            }
+            match (&e.name.prefix, e.name.namespace.as_deref()) {
+                (Some(p), Some(uri)) => {
+                    if !valid_name(p) || p == "xmlns" {
+                        return Err(Error::InvalidName(qname));
+                    }
+                    let key = Some(p.to_string());
+                    if scope.get(&key).map(String::as_str) != Some(uri) {
+                        if declared_here.contains(&key) {
+                            return Err(Error::InvalidContent(format!(
+                                "prefix '{p}' is bound to two different namespaces on one element"
+                            )));
+                        }
+                        check_decl(Some(p), uri)?;
+                        check_chars(uri, "namespace URI")?;
+                        scope.insert(key, uri.to_string());
+                    }
+                }
+                (None, uri) => {
+                    let want = uri.unwrap_or("");
+                    if scope.get(&None).map(String::as_str).unwrap_or("") != want {
+                        if declared_here.contains(&None) {
+                            return Err(Error::InvalidContent(
+                                "the default namespace is bound to two different URIs on one element"
+                                    .into(),
+                            ));
+                        }
+                        check_decl(None, want)?;
+                        check_chars(want, "namespace URI")?;
+                        scope.insert(None, want.to_string());
+                    }
+                }
+                _ => return Err(Error::InvalidName(qname)),
+            }
+            for a in &e.attributes {
+                if !valid_name(&a.name.local) {
+                    return Err(Error::InvalidName(a.name.qualified()));
+                }
+                match (&a.name.prefix, a.name.namespace.as_deref()) {
+                    (Some(p), Some(uri)) => {
+                        if !valid_name(p) || p == "xmlns" {
+                            return Err(Error::InvalidName(a.name.qualified()));
+                        }
+                        let key = Some(p.to_string());
+                        if scope.get(&key).map(String::as_str) != Some(uri) {
+                            if declared_here.contains(&key) {
+                                return Err(Error::InvalidContent(format!(
+                                    "prefix '{p}' is bound to two different namespaces on one element"
+                                )));
+                            }
+                            check_decl(Some(p), uri)?;
+                            check_chars(uri, "namespace URI")?;
+                            scope.insert(key, uri.to_string());
+                        }
+                    }
+                    (None, None) => {}
+                    _ => return Err(Error::InvalidName(a.name.qualified())),
+                }
+                check_chars(&a.value, "attribute value")?;
+            }
+
+            let mut visible: HashSet<Option<String>> = HashSet::new();
+            if e.name.namespace.is_some() {
+                visible.insert(e.name.prefix.clone());
+            }
+            for a in &e.attributes {
+                if a.name.namespace.is_some() {
+                    visible.insert(a.name.prefix.clone());
+                }
+            }
+            for token in &options.inclusive_namespaces {
+                if token == "#default" || token == "xmlns" {
+                    visible.insert(None);
+                } else {
+                    visible.insert(Some(token.clone()));
+                }
+            }
+            if e.name.prefix.is_none()
+                && e.name.namespace.is_none()
+                && parent_rendered
+                    .get(&None)
+                    .is_some_and(|uri| !uri.is_empty())
+            {
+                visible.insert(None);
+            }
+
+            let mut ns: Vec<(Option<String>, String)> = visible
+                .into_iter()
+                .filter_map(|p| {
+                    let uri = scope.get(&p)?.clone();
+                    if p.as_deref() == Some("xml") && uri == XML_NS {
+                        return None;
+                    }
+                    if parent_rendered.get(&p) == Some(&uri) {
+                        return None;
+                    }
+                    Some((p, uri))
+                })
+                .collect();
+            ns.sort_by(|a, b| {
+                a.0.as_deref()
+                    .unwrap_or("")
+                    .cmp(b.0.as_deref().unwrap_or(""))
+            });
+            let mut attrs: Vec<&Attribute> = e.attributes.iter().collect();
+            attrs.sort_by(|a, b| {
+                (
+                    a.name.namespace.as_deref().unwrap_or(""),
+                    a.name.local.as_str(),
+                )
+                    .cmp(&(
+                        b.name.namespace.as_deref().unwrap_or(""),
+                        b.name.local.as_str(),
+                    ))
+            });
+
+            out.push('<');
+            out.push_str(&qname);
+            for (prefix, uri) in &ns {
+                match prefix {
+                    Some(p) => {
+                        out.push_str(" xmlns:");
+                        out.push_str(p);
+                    }
+                    None => out.push_str(" xmlns"),
+                }
+                out.push_str("=\"");
+                escape_attribute(uri, out);
+                out.push('"');
+            }
+            for a in &attrs {
+                out.push(' ');
+                out.push_str(&a.name.qualified());
+                out.push_str("=\"");
+                escape_attribute(&a.value, out);
+                out.push('"');
+            }
+            out.push('>');
+
+            let mut rendered = parent_rendered.clone();
+            for (prefix, uri) in ns {
+                rendered.insert(prefix, uri);
+            }
+            for child in &e.children {
+                render_exclusive_node(doc, *child, options, &scope, &rendered, out)?;
+            }
+            out.push_str("</");
+            out.push_str(&qname);
+            out.push('>');
+        }
+        Node::Text(t) => {
+            check_chars(t, "text")?;
+            escape_text(t, out);
+        }
+        Node::CData(t) => {
+            check_chars(t, "CDATA")?;
+            escape_text(t, out);
+        }
+        Node::Comment(t) => {
+            check_comment(t)?;
+            if options.with_comments {
+                out.push_str("<!--");
+                out.push_str(t);
+                out.push_str("-->");
+            }
+        }
+        Node::Pi { target, data } => {
+            check_pi(target, data)?;
+            write_pi(target, data, out);
+        }
+    }
+    Ok(())
+}
+
 type NamespaceMap = HashMap<Option<String>, String>;
 
 /// `(prefix, previous value)` entries restoring a scope on close.
