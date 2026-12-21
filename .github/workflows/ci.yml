@@ -36,6 +36,7 @@ jobs:
           cmake --build engine-teptris/build-shared --config Release
           LIBDIR=$(dirname "$(find engine-teptris/build-shared -type f -o -type l 2>/dev/null | grep -iE '(lib)?teptris\.(dylib|so)|teptris\.(dll|lib)$' | head -1)")
           ABS=$(cd "$LIBDIR" && pwd)
+          if [ "$RUNNER_OS" = "Windows" ]; then ABS=$(cygpath -w "$ABS"); fi
           echo "TEPTRIS_LIB_PATH=$ABS" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$ABS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "DYLD_LIBRARY_PATH=$ABS${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
@@ -76,6 +77,7 @@ jobs:
           cmake --build engine-teptris/build-shared --config Release
           LIBDIR=$(dirname "$(find engine-teptris/build-shared -type f -o -type l 2>/dev/null | grep -iE '(lib)?teptris\.(dylib|so)|teptris\.(dll|lib)$' | head -1)")
           ABS=$(cd "$LIBDIR" && pwd)
+          if [ "$RUNNER_OS" = "Windows" ]; then ABS=$(cygpath -w "$ABS"); fi
           echo "TEPTRIS_LIB_PATH=$ABS" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$ABS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "DYLD_LIBRARY_PATH=$ABS${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
