@@ -1,18 +1,33 @@
 //! Deterministic serialization. Same document + same options => same
 //! bytes: declarations first (in document order), then attributes in
-//! document order, fixed escaping, `<a/>` for empty elements.
+//! document order, fixed escaping, long-form empties (`<a></a>`) by
+//! default, the short form (`<a/>`) when `expand_empty` is false.
 
 use super::error::{Error, Result};
 use super::{check_decl, is_xml_char, valid_name, Document, Node, NodeId, XML_NS};
 
 /// Serialization options.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerializeOptions {
     /// Emit `<?xml version="1.0" encoding="UTF-8"?>` plus a newline.
     pub xml_declaration: bool,
     /// Indent element-only content by this many spaces; `None` writes
     /// the content exactly as stored.
     pub indent: Option<usize>,
+    /// Emit long-form empty elements (`<a></a>`), matching the Ruby
+    /// facade's committed serialization contract. `false` emits the
+    /// short form (`<a/>`).
+    pub expand_empty: bool,
+}
+
+impl Default for SerializeOptions {
+    fn default() -> Self {
+        SerializeOptions {
+            xml_declaration: false,
+            indent: None,
+            expand_empty: true,
+        }
+    }
 }
 
 type Scope = Vec<(Option<String>, String)>;
@@ -63,6 +78,22 @@ fn check_chars(s: &str, what: &str) -> Result<()> {
 }
 
 pub(super) fn serialize(doc: &Document, opts: &SerializeOptions) -> Result<String> {
+    serialize_mode(doc, opts, SerializeMode::Xml)
+}
+
+#[cfg(feature = "leptris-engine")]
+pub(super) fn serialize_xhtml(doc: &Document, opts: &SerializeOptions) -> Result<String> {
+    serialize_mode(doc, opts, SerializeMode::Xhtml)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SerializeMode {
+    Xml,
+    #[cfg(feature = "leptris-engine")]
+    Xhtml,
+}
+
+fn serialize_mode(doc: &Document, opts: &SerializeOptions, mode: SerializeMode) -> Result<String> {
     let mut out = String::new();
     if opts.xml_declaration {
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
@@ -83,7 +114,7 @@ pub(super) fn serialize(doc: &Document, opts: &SerializeOptions) -> Result<Strin
                 }
                 match &doc.nodes[id.0] {
                     Node::Element(_) => {
-                        write_open(doc, id, opts, depth, &mut scope, &mut out, &mut tasks)?
+                        write_open(doc, id, opts, mode, depth, &mut scope, &mut out, &mut tasks)?
                     }
                     other => write_leaf(other, &mut out)?,
                 }
@@ -103,6 +134,27 @@ pub(super) fn serialize(doc: &Document, opts: &SerializeOptions) -> Result<Strin
     Ok(out)
 }
 
+#[cfg(feature = "leptris-engine")]
+fn is_html_void(local: &str) -> bool {
+    matches!(
+        local,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
 enum Task {
     Node {
         id: NodeId,
@@ -118,10 +170,12 @@ enum Task {
 }
 
 /// Writes an element's start tag; queues its children and end tag.
+#[allow(clippy::too_many_arguments)]
 fn write_open(
     doc: &Document,
     id: NodeId,
     opts: &SerializeOptions,
+    mode: SerializeMode,
     depth: usize,
     scope: &mut Scope,
     out: &mut String,
@@ -206,15 +260,22 @@ fn write_open(
         escape_attr(&a.value, out);
         out.push('"');
     }
-    if e.children.is_empty() {
+    let short_empty = e.children.is_empty()
+        && match mode {
+            SerializeMode::Xml => !opts.expand_empty,
+            #[cfg(feature = "leptris-engine")]
+            SerializeMode::Xhtml => is_html_void(&e.name.local),
+        };
+    if short_empty {
         out.push_str("/>");
         scope.truncate(mark);
     } else {
         out.push('>');
         let indent = opts.indent.filter(|_| {
-            e.children
-                .iter()
-                .all(|c| !matches!(doc.nodes[c.0], Node::Text(_) | Node::CData(_)))
+            !e.children.is_empty()
+                && e.children
+                    .iter()
+                    .all(|c| !matches!(doc.nodes[c.0], Node::Text(_) | Node::CData(_)))
         });
         tasks.push(Task::Close {
             qn,

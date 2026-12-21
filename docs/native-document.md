@@ -13,6 +13,7 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | serialize | `Document::to_xml`, `to_xml_with(&SerializeOptions)` |
 | HTML parse (`leptris-engine`) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
 | HTML serialize (`leptris-engine`) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
+| XSD structural validation | `moxml::xsd::{Schema, compile_xsd}`; `Schema::compile`, `validate`, `is_valid`, `validate_xml` |
 | canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml}` |
 | canonical digest | `Document::canonical_digest`, `canonical_digest_with(&CanonicalizeOptions)`; `moxml::c14n::{canonical_digest, canonical_digest_xml}` |
 | handle layer (convenience) | `NodeId`: `root`, `name`, `attributes`, `children`, `text`, `parent`, `append_element/text/cdata`, `set_attribute`, `declare_namespace` |
@@ -36,9 +37,11 @@ is iterative.
 ## Deterministic serialization
 
 Declarations first (document order), then attributes in order; fixed
-escaping; `<a/>` for empty elements; missing namespace declarations for
-built names are added on the element that needs them; optional
-two-space-style indent only for element-only content.
+escaping; long-form empty elements (`<a></a>`) by default, matching the
+Ruby facade's committed serialization family (`expand_empty: false` emits
+`<a/>`); missing namespace declarations for built names are added on the
+element that needs them; optional two-space-style indent only for
+element-only content.
 
 ## Canonicalization (C14N) and canonical digest
 
@@ -117,7 +120,11 @@ arena:
   `script`/`style` text, no XML declaration. It works on HTML-parsed,
   built and XML documents alike (the method is a serialization
   choice, not a property of the parse lane). `HtmlSerializeOptions`
-  carries the `indent` knob.
+  carries the `indent` and `xhtml` knobs.
+- `Document::to_xhtml()` / `to_xhtml_with(&HtmlSerializeOptions)` (or
+  `to_html_with` with `xhtml: true`) — XHTML shape: void elements
+  self-closed (`<br/>`), non-void elements paired, raw text XML-escaped,
+  no declaration unless asked.
 - `LeptrisEngine::parse_html` / `serialize_html` expose the same engine
   calls directly.
 
@@ -126,6 +133,18 @@ attributes, text, comments, PIs), so `element_rows`, node handles, row
 writes and canonicalization work unchanged. The engine's HTML parse
 lane does not carry a DOCTYPE node in the arena; serialization is over
 the arena content.
+
+`moxml::xsd` compiles an XSD schema source and validates documents
+against it: named and inline element declarations, complex-type
+sequence/choice/all content models, local/global attributes, strict,
+lax and skip wildcards (including `notNamespace`/`notQName`),
+substitution groups, abstract declarations, and the built-in lexical
+table. `Schema::compile` (or `compile_xsd`) returns a `Schema`;
+`Schema::validate` returns the `ValidationError` rows (empty when
+valid), with `is_valid`/`valid` and `validate_xml` convenience forms.
+Schemas outside this tier-1 subset validate laxly — the face never
+false-reports. The `xsd_structural` conformance family runs row-for-row
+through `tests/conformance.rs`.
 
 ## Feature combinations (native and wasm32)
 

@@ -12,7 +12,7 @@
 //! link time).
 
 use super::leptris_engine;
-use super::{Document, Result};
+use super::{write, Document, Result, SerializeOptions};
 
 /// The HTML parse lane.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -37,6 +37,9 @@ pub struct HtmlSerializeOptions {
     /// Indent block layout by this many spaces per level; `None` uses
     /// the engine's default layout.
     pub indent: Option<usize>,
+    /// Select the XHTML shape (void elements self-closed, non-void
+    /// paired, raw text XML-escaped, no declaration).
+    pub xhtml: bool,
 }
 
 impl Document {
@@ -73,6 +76,28 @@ impl Document {
 
     /// HTML-method serialization with explicit options.
     pub fn to_html_with(&self, opts: &HtmlSerializeOptions) -> Result<String> {
+        if opts.xhtml {
+            return self.to_xhtml_with(opts);
+        }
         leptris_engine::serialize_html(self, opts)
+    }
+
+    /// XHTML-shaped serialization (XML method on HTML trees): void
+    /// elements self-closed (`<br/>`), non-void elements paired, raw
+    /// text XML-escaped, no declaration.
+    pub fn to_xhtml(&self) -> Result<String> {
+        self.to_xhtml_with(&HtmlSerializeOptions::default())
+    }
+
+    /// XHTML-shaped serialization with explicit options.
+    pub fn to_xhtml_with(&self, opts: &HtmlSerializeOptions) -> Result<String> {
+        write::serialize_xhtml(
+            self,
+            &SerializeOptions {
+                xml_declaration: false,
+                indent: opts.indent,
+                expand_empty: true,
+            },
+        )
     }
 }

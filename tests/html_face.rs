@@ -1,8 +1,8 @@
 #![cfg(feature = "leptris-engine")]
 
 use moxml::document::{
-    Document, ElementSpec, HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions, LeptrisEngine,
-    QName,
+    ContentRow, Document, ElementSpec, HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions,
+    LeptrisEngine, QName,
 };
 
 #[test]
@@ -105,8 +105,11 @@ fn to_html_works_on_built_and_xml_documents() {
         "<div x=\"1\"><br><script>a < b && c</script></div>"
     );
     assert_eq!(
-        doc.to_html_with(&HtmlSerializeOptions { indent: Some(2) })
-            .unwrap(),
+        doc.to_html_with(&HtmlSerializeOptions {
+            indent: Some(2),
+            ..HtmlSerializeOptions::default()
+        })
+        .unwrap(),
         "<div x=\"1\">\n<br><script>a < b && c</script>\n</div>"
     );
 }
@@ -121,4 +124,109 @@ fn invalid_utf8_is_rejected() {
         Document::parse_html4(&[0xff, 0xfe]).unwrap_err(),
         moxml::document::Error::Encoding
     );
+}
+
+#[test]
+fn whatwg_html5_is_the_default_and_html4_lane_stays_available() {
+    let src = b"<script>x</script><p>y</p>";
+    let default = Document::parse_html(src).unwrap();
+    let head = default
+        .element_rows()
+        .into_iter()
+        .find(|r| r.name.local == "head")
+        .unwrap();
+    let body = default
+        .element_rows()
+        .into_iter()
+        .find(|r| r.name.local == "body")
+        .unwrap();
+    let rows = default.element_rows();
+    let head_has_script = rows
+        .iter()
+        .any(|r| r.name.local == "script" && r.parent == Some(head.ordinal));
+    let body_has_script = rows
+        .iter()
+        .any(|r| r.name.local == "script" && r.parent == Some(body.ordinal));
+    let body_has_p = rows
+        .iter()
+        .any(|r| r.name.local == "p" && r.parent == Some(body.ordinal));
+    assert!(
+        head_has_script,
+        "WHATWG default lifts a leading script into head"
+    );
+    assert!(!body_has_script);
+    assert!(body_has_p);
+
+    let html4 = Document::parse_html4(src).unwrap();
+    let rows4 = html4.element_rows();
+    let body4 = rows4.iter().find(|r| r.name.local == "body").unwrap();
+    assert!(
+        rows4
+            .iter()
+            .any(|r| r.name.local == "script" && r.parent == Some(body4.ordinal)),
+        "html4 lane keeps script in body"
+    );
+}
+
+#[test]
+fn html5_foreign_content_keeps_namespaces_and_camelcase() {
+    let doc = Document::parse_html(
+        b"<p>a</p><svg viewBox=\"0 0 1 1\"><circle r=\"1\"/></svg><math><mi>a</mi></math>",
+    )
+    .unwrap();
+    let rows = doc.element_rows();
+    let svg = rows.iter().find(|r| r.name.local == "svg").unwrap();
+    assert_eq!(
+        svg.name.namespace.as_deref(),
+        Some("http://www.w3.org/2000/svg")
+    );
+    let circle = rows.iter().find(|r| r.name.local == "circle").unwrap();
+    assert_eq!(
+        circle.name.namespace.as_deref(),
+        Some("http://www.w3.org/2000/svg")
+    );
+    assert!(circle
+        .attributes
+        .iter()
+        .any(|a| a.name.local == "r" && a.value == "1"));
+    let math = rows.iter().find(|r| r.name.local == "math").unwrap();
+    assert_eq!(
+        math.name.namespace.as_deref(),
+        Some("http://www.w3.org/1998/Math/MathML")
+    );
+    let mi = rows.iter().find(|r| r.name.local == "mi").unwrap();
+    assert!(mi
+        .content
+        .iter()
+        .any(|c| matches!(c, ContentRow::Text(t) if t == "a")));
+
+    let foreign =
+        Document::parse_html(b"<svg><foreignObject><p>x</p></foreignObject></svg>").unwrap();
+    assert!(foreign.to_xml().unwrap().contains("<foreignObject>"));
+}
+
+#[test]
+fn xhtml_serialization_pairs_nonvoid_and_selfcloses_voids() {
+    let doc = Document::parse_html4(
+        b"<!DOCTYPE html><html><body><p>a<br>b</p><img src=\"x.png\"><hr><div></div><script>if (a < b) { x(); }</script></body></html>",
+    )
+    .unwrap();
+    let out = doc.to_xhtml().unwrap();
+    assert!(out.contains("<br/>"));
+    assert!(out.contains("<img src=\"x.png\"/>"));
+    assert!(out.contains("<hr/>"));
+    assert!(out.contains("<p>a<br/>b</p>"));
+    assert!(out.contains("<div></div>"));
+    assert!(!out.contains("<p/>"));
+    assert!(!out.contains("<div/>"));
+    assert!(out.contains("&lt;"));
+    assert!(!out.starts_with("<?xml"));
+
+    let via_html = doc
+        .to_html_with(&HtmlSerializeOptions {
+            xhtml: true,
+            ..HtmlSerializeOptions::default()
+        })
+        .unwrap();
+    assert_eq!(via_html, out);
 }

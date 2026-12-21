@@ -258,3 +258,92 @@ fn every_c14n_row_canonicalizes_as_pinned() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn every_serialization_row_answers_as_the_ruby_pins_expect() {
+    let data: serde_json::Value = serde_json::from_str(DATASET).expect("dataset parses");
+    let rows = data["cases"]["serialization"]
+        .as_array()
+        .expect("serialization cases");
+    assert!(
+        rows.len() >= 20,
+        "expected the serialization family, got {} rows",
+        rows.len()
+    );
+    let mut failures = Vec::new();
+    for row in rows {
+        let id = row["id"].as_str().expect("id");
+        let input = row["input"].as_str().expect("input");
+        let expected = row["output"].as_str().expect("output");
+        let doc = match Document::parse(input.as_bytes()) {
+            Ok(doc) => doc,
+            Err(e) => {
+                failures.push(format!("{id}: parse errored: {e}"));
+                continue;
+            }
+        };
+        match doc.to_xml() {
+            Ok(got) => {
+                if got != expected {
+                    failures.push(format!("{id}: got {got:?}, dataset expects {expected:?}"));
+                }
+            }
+            Err(e) => failures.push(format!("{id}: serialize errored: {e}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "serialization conformance divergences:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn every_xsd_structural_row_answers_as_the_ruby_pins_expect() {
+    let data: serde_json::Value = serde_json::from_str(DATASET).expect("dataset parses");
+    let rows = data["cases"]["xsd_structural"]
+        .as_array()
+        .expect("xsd_structural cases");
+    assert!(
+        rows.len() >= 6,
+        "expected the xsd_structural family, got {} rows",
+        rows.len()
+    );
+    let mut failures = Vec::new();
+    for row in rows {
+        let id = row["id"].as_str().expect("id");
+        let schema_src = row["schema"].as_str().expect("schema");
+        let instance = row["instance"].as_str().expect("instance");
+        let expected = row["valid"].as_bool().expect("valid");
+        let schema = match moxml::xsd::Schema::compile(schema_src) {
+            Ok(schema) => schema,
+            Err(e) => {
+                failures.push(format!("{id}: schema compile errored: {e}"));
+                continue;
+            }
+        };
+        let doc = match Document::parse(instance.as_bytes()) {
+            Ok(doc) => doc,
+            Err(e) => {
+                failures.push(format!("{id}: instance parse errored: {e}"));
+                continue;
+            }
+        };
+        let errors = schema.validate(&doc);
+        let valid = errors.is_empty();
+        if valid != expected {
+            failures.push(format!(
+                "{id}: got valid={valid}, dataset expects {expected}; errors: {:?}",
+                errors
+                    .iter()
+                    .map(|e| e.message.as_str())
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "xsd_structural conformance divergences:\n{}",
+        failures.join("\n")
+    );
+}

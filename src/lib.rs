@@ -19,6 +19,7 @@ pub mod lexical;
 #[cfg(feature = "strict-admission")]
 pub mod strict_admission;
 pub mod wildcard;
+pub mod xsd;
 pub mod xsd_regex;
 
 #[cfg(all(target_arch = "wasm32", feature = "wasm-bindings"))]

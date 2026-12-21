@@ -263,7 +263,7 @@ fn serialize(doc: &Document, opts: &SerializeOptions) -> Result<String> {
         }
         None => 0,
     };
-    let mut out = leptris::serialize_with_options(&ldoc, indent, false, false)
+    let mut out = leptris::serialize_with_options(&ldoc, indent, false, opts.expand_empty)
         .map_err(|_| Error::InvalidContent("leptris serialization failed".into()))?;
     if opts.xml_declaration {
         out.insert_str(0, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
