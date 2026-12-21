@@ -3,13 +3,14 @@
 //! number, not a stack-overflow risk.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::error::{Error, Result};
 use super::{
     is_name_char, is_name_start, is_xml_char, valid_name, Attribute, AttributeWhitespace, Document,
-    ElementData, Node, NodeId, ParserPolicy, QName, ReferenceDecodingOptions,
-    TextReferenceRecovery, XMLNS_NS, XML_NS,
+    ElementData, ElementSource, Node, NodeId, ParserPolicy, QName, ReferenceDecodingOptions,
+    SourceSpan, TextReferenceRecovery, XMLNS_NS, XML_NS,
 };
 
 const MAX_ENTITY_NESTING: usize = 16;
@@ -39,9 +40,13 @@ pub(super) fn parse_with_decoding_options(
     decoding: ReferenceDecodingOptions,
 ) -> Result<Document> {
     let src = std::str::from_utf8(xml).map_err(|_| Error::Encoding)?;
-    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let (src, base) = match src.strip_prefix('\u{feff}') {
+        Some(rest) => (rest, '\u{feff}'.len_utf8()),
+        None => (src, 0),
+    };
     let mut p = Parser {
         src,
+        base,
         pos: 0,
         policy,
         decoding,
@@ -55,6 +60,8 @@ pub(super) fn parse_with_decoding_options(
 
 struct Parser<'a> {
     src: &'a str,
+    /// Byte offset of `src` in the original input (3 when a BOM was stripped).
+    base: usize,
     pos: usize,
     policy: &'a ParserPolicy,
     decoding: ReferenceDecodingOptions,
@@ -68,7 +75,7 @@ struct Parser<'a> {
 impl<'a> Parser<'a> {
     fn err<T>(&self, message: &str) -> Result<T> {
         Err(Error::Malformed {
-            at: self.pos,
+            at: self.pos + self.base,
             message: message.into(),
         })
     }
@@ -433,9 +440,10 @@ impl<'a> Parser<'a> {
         let mut root: Option<NodeId> = None;
         loop {
             if self.starts("</") {
-                let Some((_, raw)) = open.last() else {
+                let Some((id, raw)) = open.last().map(|(id, raw)| (*id, raw.clone())) else {
                     return self.err("unexpected end tag");
                 };
+                let end_tag_start = self.pos;
                 self.pos += 2;
                 let n = self.name()?;
                 if n != raw {
@@ -444,6 +452,13 @@ impl<'a> Parser<'a> {
                 self.skip_ws();
                 if !self.eat(">") {
                     return self.err("expected '>'");
+                }
+                let end_tag_end = self.pos + self.base;
+                if let Some(Node::Element(e)) = self.nodes.get_mut(id.0) {
+                    if let Some(src) = e.source.as_mut() {
+                        src.span.end_tag = Some((end_tag_start + self.base)..end_tag_end);
+                        src.span.full = src.span.start_tag.start..end_tag_end;
+                    }
                 }
                 open.pop();
                 if let Some(f) = frames.pop() {
@@ -520,9 +535,11 @@ impl<'a> Parser<'a> {
         &mut self,
         parent: Option<NodeId>,
     ) -> Result<(NodeId, String, bool, Vec<Option<String>>)> {
+        let base = self.base;
+        let tag_start = self.pos;
         self.pos += 1;
         let raw = self.name()?.to_string();
-        let mut raw_attrs: Vec<(&'a str, String)> = Vec::new();
+        let mut raw_attrs: Vec<(&'a str, String, Range<usize>)> = Vec::new();
         let empty;
         loop {
             let had_ws = self.skip_ws();
@@ -543,19 +560,22 @@ impl<'a> Parser<'a> {
                 return self.err("expected '=' after attribute name");
             }
             self.skip_ws();
+            let quote_start = self.pos;
             let lit = self.quoted()?;
+            let value_span = (base + quote_start + 1)..(base + self.pos - 1);
             if lit.contains('<') {
                 return self.err("'<' in attribute value");
             }
             let mut value = String::new();
             self.expand(lit, true, 0, &mut value)?;
-            raw_attrs.push((an, value));
+            raw_attrs.push((an, value, value_span));
         }
+        let start_tag = (base + tag_start)..(base + self.pos);
 
         let mut frame: Vec<(Option<String>, String)> = Vec::new();
-        let mut plain: Vec<(&str, String)> = Vec::new();
+        let mut plain: Vec<(&str, String, Range<usize>)> = Vec::new();
         let mut declared_here: HashSet<Option<&str>> = HashSet::new();
-        for (n, v) in raw_attrs {
+        for (n, v, value_span) in raw_attrs {
             if (n == "xmlns" || n.starts_with("xmlns:"))
                 && !declared_here.insert(n.strip_prefix("xmlns:"))
             {
@@ -578,7 +598,7 @@ impl<'a> Parser<'a> {
                 }
                 frame.push((Some(p.to_string()), v));
             } else {
-                plain.push((n, v));
+                plain.push((n, v, value_span));
             }
         }
         for (p, u) in &frame {
@@ -615,8 +635,9 @@ impl<'a> Parser<'a> {
             return Err(Error::UnboundPrefix(prefix.unwrap_or_default()));
         }
         let mut attributes: Vec<Attribute> = Vec::new();
+        let mut attribute_value_spans: Vec<Option<Range<usize>>> = Vec::new();
         let mut seen: HashSet<(String, Option<Arc<str>>)> = HashSet::new();
-        for (n, value) in plain {
+        for (n, value, value_span) in plain {
             let (ap, al) = split(self, n)?;
             let ans = match ap.as_deref() {
                 None => None,
@@ -639,7 +660,14 @@ impl<'a> Parser<'a> {
                 },
                 value,
             });
+            attribute_value_spans.push(Some(value_span));
         }
+        let span = SourceSpan {
+            full: start_tag.clone(),
+            start_tag,
+            end_tag: None,
+            self_closing: empty,
+        };
         let id = NodeId(self.nodes.len());
         self.nodes.push(Node::Element(ElementData {
             name: QName {
@@ -652,6 +680,10 @@ impl<'a> Parser<'a> {
             children: Vec::new(),
             parent,
             attr_index: None,
+            source: Some(Box::new(ElementSource {
+                span,
+                attribute_value_spans,
+            })),
         }));
         if let Some(p) = parent {
             if let Some(Node::Element(e)) = self.nodes.get_mut(p.0) {
