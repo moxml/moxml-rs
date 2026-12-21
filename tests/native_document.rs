@@ -266,7 +266,7 @@ fn build_with_namespaces_serializes_deterministically() {
         );
     let doc = Document::build(spec.clone()).unwrap();
     let want = "<m:math xmlns:m=\"urn:m\" m:id=\"a&quot;b&lt;c&amp;&#10;\" plain=\"v\">\
-<empty/><dflt xmlns=\"urn:d\">1 &lt; 2 &amp; 3 &gt; 2<![CDATA[x]]]]><![CDATA[>y]]><!--c--></dflt></m:math>";
+<empty></empty><dflt xmlns=\"urn:d\">1 &lt; 2 &amp; 3 &gt; 2<![CDATA[x]]]]><![CDATA[>y]]><!--c--></dflt></m:math>";
     assert_eq!(doc.to_xml().unwrap(), want);
     // Same spec, same bytes.
     assert_eq!(Document::build(spec).unwrap().to_xml().unwrap(), want);
@@ -277,7 +277,10 @@ fn undeclared_namespaces_are_declared_on_demand_and_round_trip() {
     let spec = ElementSpec::new(QName::ns(Some("a"), "x", "urn:a"))
         .attr(QName::ns(Some("b"), "y", "urn:b"), "1");
     let xml = Document::build(spec).unwrap().to_xml().unwrap();
-    assert_eq!(xml, r#"<a:x xmlns:a="urn:a" xmlns:b="urn:b" b:y="1"/>"#);
+    assert_eq!(
+        xml,
+        r#"<a:x xmlns:a="urn:a" xmlns:b="urn:b" b:y="1"></a:x>"#
+    );
     let rows = Document::parse(xml.as_bytes()).unwrap().element_rows();
     assert_eq!(rows[0].name.namespace.as_deref(), Some("urn:a"));
     assert_eq!(
@@ -291,7 +294,7 @@ fn child_in_no_namespace_under_default_namespace_gets_undeclared() {
     let spec =
         ElementSpec::new(QName::ns(None, "p", "urn:d")).child(ElementSpec::new(QName::local("c")));
     let xml = Document::build(spec).unwrap().to_xml().unwrap();
-    assert_eq!(xml, r#"<p xmlns="urn:d"><c xmlns=""/></p>"#);
+    assert_eq!(xml, r#"<p xmlns="urn:d"><c xmlns=""></c></p>"#);
 }
 
 #[test]
@@ -314,11 +317,12 @@ fn serialize_options_declaration_and_indent() {
         .to_xml_with(&SerializeOptions {
             xml_declaration: true,
             indent: Some(2),
+            expand_empty: true,
         })
         .unwrap();
     assert_eq!(
         out,
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a>\n  <b>t</b>\n  <c>\n    <d/>\n  </c>\n</a>"
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a>\n  <b>t</b>\n  <c>\n    <d></d>\n  </c>\n</a>"
     );
 }
 
@@ -360,7 +364,7 @@ fn engine_trait_is_the_seam() {
     let d = e.parse(b"<a/>", &ParserPolicy::default()).unwrap();
     assert_eq!(
         e.serialize(&d, &SerializeOptions::default()).unwrap(),
-        "<a/>"
+        "<a></a>"
     );
 }
 
@@ -622,6 +626,7 @@ fn m3_serialization_does_not_depend_on_call_stack_depth() {
                     .to_xml_with(&SerializeOptions {
                         xml_declaration: false,
                         indent,
+                        expand_empty: true,
                     })
                     .unwrap();
                 Document::parse_with(out.as_bytes(), &policy).unwrap();
@@ -632,8 +637,8 @@ fn m3_serialization_does_not_depend_on_call_stack_depth() {
             .expect("to_xml must not overflow a 256 KiB stack")
     };
     let plain = deep(100_000, None);
-    // innermost element is `<a/>`; the other 99_999 are `<a>` + `</a>`
-    assert_eq!(plain.len(), 7 * 99_999 + 4);
+    // all 100_000 empty elements serialize long-form as `<a></a>`
+    assert_eq!(plain.len(), 7 * 100_000);
     assert_eq!(deep(3_000, Some(1)).lines().count(), 2 * 3_000 - 1);
 }
 
@@ -654,7 +659,7 @@ fn m4_building_many_attributes_is_linear_and_keeps_order_and_replace_semantics()
         .attr(QName::local("b"), "3");
     assert_eq!(
         Document::build(s).unwrap().to_xml().unwrap(),
-        r#"<r b="3" a="2"/>"#
+        r#"<r b="3" a="2"></r>"#
     );
     // same local name, different namespaces stay distinct
     let s = ElementSpec::new(QName::local("r"))
