@@ -160,7 +160,7 @@ fn convert_element(
         .into_iter()
         .map(|d| (d.prefix.map(str::to_string), d.uri.to_string()))
         .collect();
-    let attributes = elem
+    let attributes: Vec<Attribute> = elem
         .attribute_rows()
         .map_err(|_| Error::InvalidContent("attribute snapshot failed".into()))?
         .into_iter()
@@ -195,6 +195,7 @@ fn convert_element(
         children: Vec::new(),
         parent: None,
         attr_index: None,
+        source: None,
     }));
     let mut children = Vec::new();
     for cn in elem.child_nodes() {

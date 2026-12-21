@@ -9,8 +9,9 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 |---|---|
 | parse + policy | `Document::parse`, `Document::parse_with(&ParserPolicy)` |
 | batch read (primary) | `Document::element_rows() -> Vec<ElementRow>`: one row per element, document order; name (prefix/local/URI), namespace declarations, attributes (with namespace), and the ordered `content` run (`Text`, `CData`, `Comment`, `ProcessingInstruction`, `Element(ordinal)`) |
-| batch write (primary) | `ElementSpec` (fluent, owned) -> `Document::build` |
+| batch write (primary) | `ElementSpec` (fluent, owned) -> `Document::build` (iterative, unbounded depth) |
 | serialize | `Document::to_xml`, `to_xml_with(&SerializeOptions)` |
+| source spans | `Document::node_span`, `node_source_span`, `start_tag_span`, `end_tag_span`, `attribute_spans`, `attribute_value_span`; `ElementRow::span` / `attribute_spans` |
 | HTML parse (leptris-rs) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
 | HTML serialize (leptris-rs) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
 | XSD structural validation | `moxml::xsd::{Schema, compile_xsd}`; `Schema::compile`, `validate`, `is_valid`, `validate_xml` |
@@ -22,7 +23,40 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 Row contract: rows are in pre-order; `ordinal` is the row index (root 0);
 `ElementRow.content` keeps child order, with text and CDATA distinct;
 `xmlns` declarations are listed in `namespaces`, never in `attributes`;
-unprefixed attributes are in no namespace.
+unprefixed attributes are in no namespace. `span` and `attribute_spans`
+carry parse-source provenance and are excluded from row equality so
+engine tiers without source offsets compare equal.
+
+## Source byte ranges (moxml-rs#51)
+
+The ReferenceEngine parser records half-open byte ranges into the original
+UTF-8 input for every element:
+
+- `Document::node_span(id) -> Option<Range<usize>>` — the whole element
+  (`<a/>` or `<a ...>...</a>`);
+- `Document::node_source_span(id) -> Option<SourceSpan>` — the full range,
+  the qualified start tag range, the end tag range (`None` for self-closing
+  elements) and the `self_closing` flag;
+- `Document::start_tag_span` / `Document::end_tag_span`;
+- `Document::attribute_spans(id)` — the literal value range of each
+  attribute (between the quotes), aligned with `Document::attributes`;
+  `Document::attribute_value_span(id, "p:name")` — lookup by qualified name;
+- `ElementRow::span` and `ElementRow::attribute_spans` expose the same
+  ranges through the row-shaped API.
+
+A leading UTF-8 BOM (`EF BB BF`) counts as input: the first element after
+a BOM starts at byte 3. Built elements and elements parsed through
+`LeptrisEngine` (whose DOM carries no source offsets) report `None`.
+Attribute edits on the handle layer clear the affected value ranges.
+
+## Deep documents (moxml-rs#52)
+
+`Document::build` is iterative and has no depth ceiling: a 20,000-level
+`ElementSpec` chain builds, serializes and reparses under a raised
+`ParserPolicy::max_depth` without recursion. `ElementSpec::drop` is
+iterative too, so deep specs are safe to drop without a build.
+`Document::append_element` is O(1) (no ancestor walk, no depth cap). Parsing
+still enforces `ParserPolicy::max_depth`.
 
 ## Parser policy
 

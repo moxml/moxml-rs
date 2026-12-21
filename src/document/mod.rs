@@ -19,6 +19,7 @@
 //! [`Document::to_html`]). See `docs/native-document.md`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 mod error;
@@ -218,6 +219,24 @@ impl QName {
     }
 }
 
+/// Source byte ranges of one parsed element in the original input.
+///
+/// Ranges are half-open (`start..end`) and index the bytes passed to the
+/// parser: a leading UTF-8 BOM (`EF BB BF`) is counted, so the first element
+/// after a BOM starts at byte 3. Elements in built (not parsed) documents
+/// have no source span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceSpan {
+    /// The whole element: `<a/>` or `<a ...>...</a>`.
+    pub full: Range<usize>,
+    /// The qualified start tag `<a ...>` or `<a .../>` (includes `<` and `>`).
+    pub start_tag: Range<usize>,
+    /// The end tag `</a>`; `None` for a self-closing element.
+    pub end_tag: Option<Range<usize>>,
+    /// True when the element was written as an empty-element tag (`<a/>`).
+    pub self_closing: bool,
+}
+
 /// A (non-`xmlns`) attribute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attribute {
@@ -259,6 +278,16 @@ pub(crate) struct ElementData {
     /// `None` means "not built"; every in-place edit of `attributes`
     /// either keeps it in sync or resets it.
     pub attr_index: Option<HashMap<AttrKey, usize>>,
+    /// Source provenance for a parsed element; `None` for built elements.
+    pub source: Option<Box<ElementSource>>,
+}
+
+/// Parse-source provenance for one element: the element span and the
+/// literal value ranges of its attributes (aligned with `attributes`).
+#[derive(Debug, Clone)]
+pub(crate) struct ElementSource {
+    pub span: SourceSpan,
+    pub attribute_value_spans: Vec<Option<Range<usize>>>,
 }
 
 pub(crate) type AttrKey = (Option<Arc<str>>, String);
@@ -275,9 +304,6 @@ pub(crate) enum Node {
     Comment(String),
     Pi { target: String, data: String },
 }
-
-/// Maximum nesting a built document may reach (parse uses its policy).
-const MAX_BUILD_DEPTH: usize = 1024;
 
 /// A parsed or built document: one root element.
 #[derive(Debug, Clone)]
@@ -309,7 +335,10 @@ pub enum ContentRow {
 /// Row contract: one row per element in document (pre-)order.
 /// `ordinal` is the row index (root = 0); `parent`/`depth` locate it;
 /// `content` is the ordered children, text and CDATA kept distinct.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `span` and `attribute_spans` carry source provenance when parsed;
+/// they are not part of row equality (engine tiers without source
+/// offsets compare equal to the reference tier).
+#[derive(Debug, Clone)]
 pub struct ElementRow {
     pub ordinal: usize,
     pub parent: Option<usize>,
@@ -318,7 +347,26 @@ pub struct ElementRow {
     pub namespaces: Vec<NamespaceDecl>,
     pub attributes: Vec<Attribute>,
     pub content: Vec<ContentRow>,
+    /// Full source byte range when parsed (`None` for built documents).
+    pub span: Option<Range<usize>>,
+    /// Source byte ranges of each attribute's value content (between the
+    /// quotes), aligned with `attributes`.
+    pub attribute_spans: Vec<Option<Range<usize>>>,
 }
+
+impl PartialEq for ElementRow {
+    fn eq(&self, other: &Self) -> bool {
+        self.ordinal == other.ordinal
+            && self.parent == other.parent
+            && self.depth == other.depth
+            && self.name == other.name
+            && self.namespaces == other.namespaces
+            && self.attributes == other.attributes
+            && self.content == other.content
+    }
+}
+
+impl Eq for ElementRow {}
 
 // ---- the batch write plane -------------------------------------------
 
@@ -377,6 +425,30 @@ impl ElementSpec {
     pub fn child(mut self, child: ElementSpec) -> Self {
         self.content.push(ContentSpec::Element(child));
         self
+    }
+
+    /// Moves the parts out without dropping nested specs recursively; the
+    /// empty spec left behind drops trivially.
+    fn take_parts(&mut self) -> (QName, Vec<NamespaceDecl>, Vec<Attribute>, Vec<ContentSpec>) {
+        (
+            std::mem::take(&mut self.name),
+            std::mem::take(&mut self.namespaces),
+            std::mem::take(&mut self.attributes),
+            std::mem::take(&mut self.content),
+        )
+    }
+}
+
+impl Drop for ElementSpec {
+    fn drop(&mut self) {
+        // Deep spec trees are built iteratively; drop them iteratively too so
+        // a 20,000-level tree never costs call-stack depth.
+        let mut pending = std::mem::take(&mut self.content);
+        while let Some(item) = pending.pop() {
+            if let ContentSpec::Element(mut child) = item {
+                pending.append(&mut std::mem::take(&mut child.content));
+            }
+        }
     }
 }
 
@@ -459,43 +531,49 @@ impl Document {
 
     // -- batch write ---------------------------------------------------
 
-    /// Builds a document from a spec tree in one call.
-    pub fn build(spec: ElementSpec) -> Result<Document> {
-        let mut doc = Document::with_root(spec.name.clone())?;
-        let root = doc.root;
-        doc.fill(root, spec, 1)?;
-        Ok(doc)
-    }
-
-    fn fill(&mut self, id: NodeId, spec: ElementSpec, depth: usize) -> Result<()> {
-        for d in spec.namespaces {
-            self.declare_namespace(id, d.prefix.as_deref(), &d.uri)?;
+    /// Builds a document from a spec tree in one call. Iterative and
+    /// unbounded: tree depth costs heap, not call stack, and there is no
+    /// built-document depth ceiling (the parser policy still bounds
+    /// `parse_with`).
+    pub fn build(mut spec: ElementSpec) -> Result<Document> {
+        let (name, namespaces, attributes, content) = spec.take_parts();
+        let mut doc = Document::with_root(name)?;
+        let root = doc.root();
+        for d in namespaces {
+            doc.declare_namespace(root, d.prefix.as_deref(), &d.uri)?;
         }
-        self.set_attributes(id, spec.attributes)?;
-        for c in spec.content {
-            match c {
+        doc.set_attributes(root, attributes)?;
+
+        let mut work: Vec<(NodeId, ContentSpec)> =
+            content.into_iter().rev().map(|item| (root, item)).collect();
+        while let Some((parent, item)) = work.pop() {
+            match item {
                 ContentSpec::Text(t) => {
-                    self.append_text(id, &t)?;
+                    doc.append_text(parent, &t)?;
                 }
                 ContentSpec::CData(t) => {
-                    self.append_cdata(id, &t)?;
+                    doc.append_cdata(parent, &t)?;
                 }
                 ContentSpec::Comment(t) => {
-                    self.push_child(id, Node::Comment(t))?;
+                    doc.push_child(parent, Node::Comment(t))?;
                 }
                 ContentSpec::ProcessingInstruction { target, data } => {
-                    self.push_child(id, Node::Pi { target, data })?;
+                    doc.push_child(parent, Node::Pi { target, data })?;
                 }
-                ContentSpec::Element(child) => {
-                    if depth >= MAX_BUILD_DEPTH {
-                        return Err(Error::DepthLimit);
+                ContentSpec::Element(mut child) => {
+                    let (cname, cns, cattrs, ccontent) = child.take_parts();
+                    let cid = doc.append_element(parent, cname)?;
+                    for d in cns {
+                        doc.declare_namespace(cid, d.prefix.as_deref(), &d.uri)?;
                     }
-                    let cid = self.append_element(id, child.name.clone())?;
-                    self.fill(cid, child, depth + 1)?;
+                    doc.set_attributes(cid, cattrs)?;
+                    for item in ccontent.into_iter().rev() {
+                        work.push((cid, item));
+                    }
                 }
             }
         }
-        Ok(())
+        Ok(doc)
     }
 
     // -- batch read ----------------------------------------------------
@@ -539,6 +617,16 @@ impl Document {
                         Node::Element(_) => ContentRow::Element(ordinal_of[c.0]),
                     })
                     .collect();
+                let attribute_spans = e
+                    .attributes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| {
+                        e.source
+                            .as_ref()
+                            .and_then(|s| s.attribute_value_spans.get(i).cloned().flatten())
+                    })
+                    .collect();
                 ElementRow {
                     ordinal,
                     parent,
@@ -554,6 +642,8 @@ impl Document {
                         .collect(),
                     attributes: e.attributes.clone(),
                     content,
+                    span: e.source.as_ref().map(|s| s.span.full.clone()),
+                    attribute_spans,
                 }
             })
             .collect()
@@ -572,6 +662,7 @@ impl Document {
                 children: vec![],
                 parent: None,
                 attr_index: None,
+                source: None,
             })],
             root: NodeId(0),
             prolog: Vec::new(),
@@ -651,12 +742,67 @@ impl Document {
         Ok(s)
     }
 
+    /// Full source byte range of a parsed element (`<a/>` or
+    /// `<a ...>...</a>`), or `None` for a built element or invalid handle.
+    pub fn node_span(&self, id: NodeId) -> Option<Range<usize>> {
+        let Node::Element(e) = self.nodes.get(id.0)? else {
+            return None;
+        };
+        e.source.as_ref().map(|s| s.span.full.clone())
+    }
+
+    /// Complete source byte ranges of a parsed element (full range,
+    /// start tag, end tag, self-closing form); `None` for a built element.
+    pub fn node_source_span(&self, id: NodeId) -> Option<SourceSpan> {
+        let Node::Element(e) = self.nodes.get(id.0)? else {
+            return None;
+        };
+        e.source.as_ref().map(|s| s.span.clone())
+    }
+
+    /// Source byte range of a parsed element's qualified start tag
+    /// (`<a ...>` or `<a .../>`).
+    pub fn start_tag_span(&self, id: NodeId) -> Option<Range<usize>> {
+        self.node_source_span(id).map(|s| s.start_tag)
+    }
+
+    /// Source byte range of a parsed element's end tag (`</a>`); `None`
+    /// for a self-closing element or a built element.
+    pub fn end_tag_span(&self, id: NodeId) -> Option<Range<usize>> {
+        self.node_source_span(id).and_then(|s| s.end_tag)
+    }
+
+    /// Source byte ranges of each attribute's literal value content
+    /// (between the quotes), aligned with [`Document::attributes`];
+    /// `None` entries are values not taken verbatim from source (such as
+    /// attributes set on the handle layer).
+    pub fn attribute_spans(&self, id: NodeId) -> Result<Vec<Option<Range<usize>>>> {
+        let e = self.element(id)?;
+        Ok((0..e.attributes.len())
+            .map(|i| {
+                e.source
+                    .as_ref()
+                    .and_then(|s| s.attribute_value_spans.get(i).cloned().flatten())
+            })
+            .collect())
+    }
+
+    /// Source byte range of one attribute's literal value content by
+    /// qualified name (`r:id` or `plain`).
+    pub fn attribute_value_span(&self, id: NodeId, name: &str) -> Option<Range<usize>> {
+        let e = self.element(id).ok()?;
+        let index = e
+            .attributes
+            .iter()
+            .position(|a| a.name.qualified() == name)?;
+        e.source
+            .as_ref()
+            .and_then(|s| s.attribute_value_spans.get(index).cloned().flatten())
+    }
+
     pub fn append_element(&mut self, parent: NodeId, name: QName) -> Result<NodeId> {
         check_qname(&name)?;
         self.element(parent)?;
-        if self.depth_of(parent) + 1 >= MAX_BUILD_DEPTH {
-            return Err(Error::DepthLimit);
-        }
         let id = NodeId(self.nodes.len());
         self.nodes.push(Node::Element(ElementData {
             name,
@@ -665,23 +811,10 @@ impl Document {
             children: vec![],
             parent: Some(parent),
             attr_index: None,
+            source: None,
         }));
         self.element_mut(parent)?.children.push(id);
         Ok(id)
-    }
-
-    fn depth_of(&self, mut id: NodeId) -> usize {
-        let mut d = 0;
-        while let Some(Node::Element(e)) = self.nodes.get(id.0) {
-            match e.parent {
-                Some(p) => {
-                    d += 1;
-                    id = p;
-                }
-                None => break,
-            }
-        }
-        d
     }
 
     fn push_child(&mut self, parent: NodeId, node: Node) -> Result<NodeId> {
@@ -706,15 +839,23 @@ impl Document {
         let e = self.element_mut(id)?;
         if e.attributes.len() < ATTR_INDEX_MIN {
             let key = (&name.namespace, &name.local);
-            if let Some(a) = e
+            if let Some(i) = e
                 .attributes
-                .iter_mut()
-                .find(|a| (&a.name.namespace, &a.name.local) == key)
+                .iter()
+                .position(|a| (&a.name.namespace, &a.name.local) == key)
             {
-                a.name = name;
-                a.value = value.into();
+                e.attributes[i].name = name;
+                e.attributes[i].value = value.into();
+                if let Some(src) = e.source.as_mut() {
+                    if let Some(slot) = src.attribute_value_spans.get_mut(i) {
+                        *slot = None;
+                    }
+                }
             } else {
                 e.attributes.push(Attribute::new(name, value));
+                if let Some(src) = e.source.as_mut() {
+                    src.attribute_value_spans.push(None);
+                }
             }
             return Ok(());
         }
@@ -727,15 +868,23 @@ impl Document {
                 .collect()
         });
         let key = (name.namespace.clone(), name.local.clone());
-        match index.get(&key) {
-            Some(&i) => {
+        match index.get(&key).copied() {
+            Some(i) => {
                 let a = &mut e.attributes[i];
                 a.name = name;
                 a.value = value.into();
+                if let Some(src) = e.source.as_mut() {
+                    if let Some(slot) = src.attribute_value_spans.get_mut(i) {
+                        *slot = None;
+                    }
+                }
             }
             None => {
                 index.insert(key, e.attributes.len());
                 e.attributes.push(Attribute::new(name, value));
+                if let Some(src) = e.source.as_mut() {
+                    src.attribute_value_spans.push(None);
+                }
             }
         }
         Ok(())
@@ -757,11 +906,21 @@ impl Document {
             .collect();
         for a in attrs {
             let key = (a.name.namespace.clone(), a.name.local.clone());
-            match index.get(&key) {
-                Some(&i) => e.attributes[i] = a,
+            match index.get(&key).copied() {
+                Some(i) => {
+                    e.attributes[i] = a;
+                    if let Some(src) = e.source.as_mut() {
+                        if let Some(slot) = src.attribute_value_spans.get_mut(i) {
+                            *slot = None;
+                        }
+                    }
+                }
                 None => {
                     index.insert(key, e.attributes.len());
                     e.attributes.push(a);
+                    if let Some(src) = e.source.as_mut() {
+                        src.attribute_value_spans.push(None);
+                    }
                 }
             }
         }
