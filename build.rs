@@ -11,7 +11,17 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=TEPTRIS_LIB_PATH");
-    if std::env::var_os("TEPTRIS_LIB_PATH").is_some() {
+    if let Ok(path) = std::env::var("TEPTRIS_LIB_PATH") {
+        let mut p = PathBuf::from(&path);
+        if p.is_file() {
+            p.pop();
+        }
+        if p.is_dir() {
+            let dir = p.canonicalize().unwrap_or(p);
+            if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+                println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir.display());
+            }
+        }
         return;
     }
     let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") else {
