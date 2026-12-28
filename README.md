@@ -37,7 +37,7 @@ Non-goals (v1): quick-xml or DOM/xmldom-style alternate XML backends (may join l
 | Embedded native engine + strict admission | `default-features = false, features = ["strict-admission"]` | adds the quick-xml strict-admission face |
 | Standalone JS model faces (wasm32) | `default` or `features = ["wasm-bindings"]` | `wasm-bindgen`/`js-sys` + strict-admission |
 
-- On native targets the engine family is unconditional: `leptris-rs` (vendored engine build) backs `LeptrisEngine` and the HTML face (`Document::parse_html`, `parse_html4`, `parse_html_with`, `to_html`, `to_html_with`); `yeptris-rs` (vendored) backs `moxml::json` and `moxml::yaml`; `teptris-rs` backs `moxml::toml` (install libteptris or set `TEPTRIS_LIB_PATH`). The legacy `leptris-engine` feature name remains accepted as an alias.
+- On native targets the engine family is unconditional: `leptris-rs` (vendored engine build) backs `LeptrisEngine` and the HTML face (`Document::parse_html`, `parse_html4`, `parse_html_with`, `to_html`, `to_html_with`); `yeptris-rs` (vendored) backs `moxml::json` and `moxml::yaml`; `teptris-rs` (vendored) backs `moxml::toml`. The legacy `leptris-engine` feature name remains accepted as an alias.
 - `strict-admission` is the only face that uses quick-xml. Embedded production
   builds that do not need it should leave it off (the engine-family native
   build without `strict-admission` carries no quick-xml dependency at all).
