@@ -199,12 +199,20 @@ in-scope namespace scope, so `RecordSink` matches
 `Document::materialize_node` and `C14nSink` matches
 `c14n::canonicalize_node` for each matched element.
 
-Measured peak buffers (debug test build, default config): 5.58 MB and
-55.8 MB generated catalogs both finish `digest` with
-`peak_buffered_bytes = 140,811`; 1.1 MB and 10.0 MB catalogs both
-`materialize` at `132,921`. See
-[docs/streaming-pipeline.md](docs/streaming-pipeline.md) for parser
-semantics, error taxonomy and the full matrix.
+Benchmark harness: `cargo run --release --example streaming_bench --
+--size 100000000` streams a procedurally generated 100 MB catalog and
+reports throughput and peak memory per stage. Measured on Apple M1 Max
+(`rustc 1.98.0`, release, default config): `digest` 92.5 MB/s,
+`canonicalize` 125.5 MB/s, `materialize` 149.8 MB/s, `select_records`
+142.3 MB/s; `peak_buffered_bytes` 140,811 (`digest`/`canonicalize`) and
+132,925/132,854 (`materialize`/`select_records`); peak RSS 2.5–4.6 MB.
+CI runs a 25 MB `--ci` assertion (`peak_buffered_bytes <=
+max_buffer_bytes`, heap delta <= 32 MiB, RSS <= 128 MiB; no timing
+assertions). Peak buffers are independent of input size (debug tests:
+5.58 MB and 55.8 MB catalogs both `digest` at 140,811; 1.1 MB and
+10.0 MB both `materialize` at 132,921). See
+[docs/streaming-pipeline.md](docs/streaming-pipeline.md) for the full
+results table, parser semantics, error taxonomy and memory matrix.
 
 ## Roadmap
 
