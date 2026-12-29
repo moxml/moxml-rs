@@ -4,8 +4,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use dsa::pkcs8::{DecodePrivateKey as _, DecodePublicKey as _};
 use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
-use rsa::RsaPrivateKey;
-use rsa::RsaPublicKey;
+use rsa::pkcs8::{DecodePrivateKey as _, DecodePublicKey as _};
+use rsa::PrivateKey as RsaPrivateKey;
+use rsa::PublicKey as RsaPublicKey;
 
 use super::SignatureError;
 
@@ -265,8 +266,8 @@ impl Key {
 
     /// RSA public key from `ds:CryptoBinary` big-endian modulus/exponent.
     pub fn rsa_public_components(n: &[u8], e: &[u8]) -> Result<Key, SignatureError> {
-        let n = rsa::BigUint::from_bytes_be(n);
-        let e = rsa::BigUint::from_bytes_be(e);
+        let n = rsa::BoxedUint::from_be_slice_vartime(n);
+        let e = rsa::BoxedUint::from_be_slice_vartime(e);
         let public = RsaPublicKey::new(n, e)
             .map_err(|err| SignatureError::Key(format!("invalid RSA key components: {err}")))?;
         Ok(Key::Rsa {
@@ -276,9 +277,9 @@ impl Key {
     }
 
     pub fn rsa_private_components(n: &[u8], e: &[u8], d: &[u8]) -> Result<Key, SignatureError> {
-        let n = rsa::BigUint::from_bytes_be(n);
-        let e = rsa::BigUint::from_bytes_be(e);
-        let d = rsa::BigUint::from_bytes_be(d);
+        let n = rsa::BoxedUint::from_be_slice_vartime(n);
+        let e = rsa::BoxedUint::from_be_slice_vartime(e);
+        let d = rsa::BoxedUint::from_be_slice_vartime(d);
         let private = RsaPrivateKey::from_components(n, e, d, vec![])
             .map_err(|err| SignatureError::Key(format!("invalid RSA private components: {err}")))?;
         let public = RsaPublicKey::from(&private);

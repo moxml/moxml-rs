@@ -4,6 +4,29 @@ use moxml::builder::Builder;
 use moxml::document::{Document, EntityMode, LineEnding, ParseConfig, SerializeOptions};
 use moxml::xpath::{evaluate, evaluate_from};
 
+/// rand 0.8's `ThreadRng` bridged onto rand_core 0.10's `TryCryptoRng`
+/// for rsa 0.10 key generation in the signature tests.
+struct ThreadRng10(rand::rngs::ThreadRng);
+
+impl rsa::rand_core::TryRng for ThreadRng10 {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(rand::RngCore::next_u32(&mut self.0))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(rand::RngCore::next_u64(&mut self.0))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        rand::RngCore::fill_bytes(&mut self.0, dst);
+        Ok(())
+    }
+}
+
+impl rsa::rand_core::TryCryptoRng for ThreadRng10 {}
+
 #[test]
 fn xpath_evaluates_and_maps_arena_nodes() {
     let doc = Document::parse(b"<root><a id=\"1\">one</a><a id=\"2\">two</a><b/></root>").unwrap();
@@ -392,8 +415,8 @@ fn xml_signature_hmac_roundtrip() {
 #[test]
 fn xml_signature_rsa_roundtrip() {
     use moxml::signature::{sign_and_attach, verify, Key, SignOptions};
-    let mut rng = rand::thread_rng();
-    let private = rsa::RsaPrivateKey::new(&mut rng, 1024).unwrap();
+    let mut rng = ThreadRng10(rand::thread_rng());
+    let private = rsa::PrivateKey::new(&mut rng, 1024).unwrap();
     use rsa::pkcs8::EncodePrivateKey;
     let der = private.to_pkcs8_der().unwrap();
     let key = Key::rsa_private_der(der.as_bytes()).unwrap();
@@ -565,13 +588,13 @@ fn xml_signature_dsa_and_keyvalue_extraction() {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
     use rsa::traits::PublicKeyParts;
-    let private = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 1024).unwrap();
+    let private = rsa::PrivateKey::new(&mut ThreadRng10(rand::thread_rng()), 1024).unwrap();
     use rsa::pkcs8::EncodePrivateKey;
     let der = private.to_pkcs8_der().unwrap();
     let key = Key::rsa_private_der(der.as_bytes()).unwrap();
-    let public = rsa::RsaPublicKey::from(&private);
-    let n = public.n().to_bytes_be();
-    let e = public.e().to_bytes_be();
+    let public = rsa::PublicKey::from(&private);
+    let n = public.n().to_be_bytes_trimmed_vartime();
+    let e = public.e().to_be_bytes_trimmed_vartime();
     let key_info = KeyInfo {
         key_name: None,
         id: None,
