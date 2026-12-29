@@ -471,6 +471,15 @@ pub struct Document {
     pub(crate) doctype: Option<Doctype>,
     pub(crate) base_uri: Option<String>,
     pub(crate) diagnostics: Vec<ParseDiagnostic>,
+    /// General-entity declarations (name -> literal replacement text)
+    /// in scope for this document: an internal DTD subset's
+    /// `<!ENTITY>` declarations plus any custom entities configured
+    /// for the parse. Lets consumers that walk the tree after a
+    /// keep-mode parse (notably C14N) resolve `EntityReference` nodes.
+    pub(crate) entities: HashMap<String, String>,
+    /// Cap on bytes produced by entity expansion during the parse
+    /// (or, for keep-mode documents, by a later expansion pass).
+    pub(crate) entity_expansion_limit: usize,
     /// Parent of every node in `nodes` (document-level nodes have None).
     pub(crate) parents: Vec<Option<NodeId>>,
 }
@@ -853,6 +862,8 @@ impl Document {
             doctype: None,
             base_uri: None,
             diagnostics: Vec::new(),
+            entities: HashMap::new(),
+            entity_expansion_limit: ParserPolicy::default().max_entity_expansion,
             parents: vec![None],
         })
     }
@@ -891,6 +902,13 @@ impl Document {
     /// The DOCTYPE declaration of a parsed document, when present.
     pub fn doctype(&self) -> Option<&Doctype> {
         self.doctype.as_ref()
+    }
+
+    /// General-entity declarations in scope for this document
+    /// (name -> replacement source text), from the internal DTD
+    /// subset and any custom entities configured for the parse.
+    pub fn entities(&self) -> &HashMap<String, String> {
+        &self.entities
     }
 
     /// Whether the source carried an XML declaration.

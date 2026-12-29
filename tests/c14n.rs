@@ -6,10 +6,14 @@
 //! (the SHA-256 hex of the C14N form with comments dropped). The
 //! vectors are copied here so the Rust tests are self-contained.
 
+use moxml::builder::Builder;
 use moxml::c14n::{
-    canonical_digest, canonical_digest_xml, canonicalize, canonicalize_xml, CanonicalizeOptions,
+    canonical_digest, canonical_digest_xml, canonicalize, canonicalize_exclusive, canonicalize_xml,
+    CanonicalizeOptions, ExclusiveOptions,
 };
-use moxml::document::{Document, ElementSpec, Error, QName};
+#[cfg(not(target_arch = "wasm32"))]
+use moxml::c14n::{canonicalize_subset, SubsetOptions};
+use moxml::document::{Document, ElementSpec, EntityMode, Error, ParseConfig, QName};
 
 struct Fixture {
     name: &'static str,
@@ -489,4 +493,251 @@ fn invalid_built_comment_and_pi_are_refused() {
         bad_pi.canonicalize(),
         Err(Error::InvalidContent(_))
     ));
+}
+
+// ---- internal-DTD entity expansion (moxml#877) --------------------------
+
+fn parse_entities(input: &str, mode: EntityMode) -> Document {
+    let config = ParseConfig {
+        allow_doctype: true,
+        entity_mode: mode,
+        ..ParseConfig::default()
+    };
+    Document::parse_with_config(input.as_bytes(), &config)
+        .unwrap_or_else(|e| panic!("entity fixture does not parse: {input:?}: {e}"))
+}
+
+#[test]
+fn entity_references_expand_in_text() {
+    let input = r#"<!DOCTYPE d [<!ENTITY e "hello">]><d>&e;</d>"#;
+    for mode in [EntityMode::Expand, EntityMode::Keep] {
+        let doc = parse_entities(input, mode);
+        assert_eq!(
+            canonicalize(&doc, &CanonicalizeOptions::default()).unwrap(),
+            "<d>hello</d>",
+            "mode {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn entity_references_expand_in_attributes() {
+    let input = r#"<!DOCTYPE d [<!ENTITY e "hello">]><d a="x&e;y"/>"#;
+    for mode in [EntityMode::Expand, EntityMode::Keep] {
+        let doc = parse_entities(input, mode);
+        assert_eq!(
+            canonicalize(&doc, &CanonicalizeOptions::default()).unwrap(),
+            r#"<d a="xhelloy"></d>"#,
+            "mode {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn nested_and_forward_entity_references_expand() {
+    let input =
+        r#"<!DOCTYPE d [<!ENTITY e "hello &f;"><!ENTITY f "&g;"><!ENTITY g "world">]><d>&e;</d>"#;
+    for mode in [EntityMode::Expand, EntityMode::Keep] {
+        let doc = parse_entities(input, mode);
+        assert_eq!(
+            canonicalize(&doc, &CanonicalizeOptions::default()).unwrap(),
+            "<d>hello world</d>",
+            "mode {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn entity_references_expand_in_namespace_uris() {
+    let input = r#"<!DOCTYPE d [<!ENTITY e "-">]><d xmlns="foo:x&e;y"/>"#;
+    for mode in [EntityMode::Expand, EntityMode::Keep] {
+        let doc = parse_entities(input, mode);
+        assert_eq!(
+            canonicalize(&doc, &CanonicalizeOptions::default()).unwrap(),
+            r#"<d xmlns="foo:x-y"></d>"#,
+            "mode {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn predefined_entity_reference_nodes_expand() {
+    let doc = parse_entities(r#"<d>&amp;&lt;&gt;&quot;&apos;</d>"#, EntityMode::Keep);
+    assert_eq!(
+        canonicalize(&doc, &CanonicalizeOptions::default()).unwrap(),
+        r#"<d>&amp;&lt;&gt;"'</d>"#
+    );
+
+    let mut builder = Builder::new();
+    builder
+        .element("d", &[], |b| b.entity_reference("amp"))
+        .unwrap();
+    let built = builder.into_document().unwrap();
+    assert_eq!(built.canonicalize().unwrap(), "<d>&amp;</d>");
+}
+
+#[test]
+fn entity_values_are_escaped_per_c14n() {
+    let amp = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY e "a&amp;b">]><d>&e;</d>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(amp.canonicalize().unwrap(), "<d>a&amp;b</d>");
+
+    let lt = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY e "a&lt;b">]><d>&e;</d>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(lt.canonicalize().unwrap(), "<d>a&lt;b</d>");
+
+    let quoted = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY e "&quot;q&quot;">]><d>&e;</d>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(quoted.canonicalize().unwrap(), r#"<d>"q"</d>"#);
+
+    // Literal markup-significant characters in an entity value are
+    // replacement character data, not markup: C14N escapes them.
+    let literal = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY e "<b>&amp;</b>">]><d>&e;</d>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(
+        literal.canonicalize().unwrap(),
+        "<d>&lt;b&gt;&amp;&lt;/b&gt;</d>"
+    );
+}
+
+#[test]
+fn unknown_entity_reference_is_an_error() {
+    let mut builder = Builder::new();
+    builder
+        .element("d", &[], |b| b.entity_reference("missing"))
+        .unwrap();
+    let built = builder.into_document().unwrap();
+    assert_eq!(
+        built.canonicalize().unwrap_err(),
+        Error::UndefinedEntity("missing".into())
+    );
+}
+
+#[test]
+fn with_comments_option_still_applies_with_entities() {
+    let doc = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY e "hello">]><d><!--c-->&e;</d>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(
+        canonicalize(&doc, &CanonicalizeOptions::default()).unwrap(),
+        "<d>hello</d>"
+    );
+    assert_eq!(
+        canonicalize(&doc, &CanonicalizeOptions::with_comments()).unwrap(),
+        "<d><!--c-->hello</d>"
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn leptris_engine_entity_documents_canonicalize_expanded() {
+    use moxml::document::{Engine, LeptrisEngine, ParserPolicy};
+    let policy = ParserPolicy {
+        allow_doctype: true,
+        ..ParserPolicy::default()
+    };
+    let input = br#"<!DOCTYPE d [<!ENTITY e "hello">]><d a="x&e;y">&e;</d>"#;
+    let doc = LeptrisEngine.parse(input, &policy).unwrap();
+    assert_eq!(
+        canonicalize(&doc, &CanonicalizeOptions::default()).unwrap(),
+        r#"<d a="xhelloy">hello</d>"#
+    );
+    let reference = moxml::document::ReferenceEngine
+        .parse(input, &policy)
+        .unwrap();
+    assert_eq!(
+        canonicalize(&reference, &CanonicalizeOptions::default()).unwrap(),
+        r#"<d a="xhelloy">hello</d>"#
+    );
+}
+
+#[test]
+fn entity_document_digest_equals_expanded_digest() {
+    let entity_doc = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY e "hello">]><d>&e;</d>"#,
+        EntityMode::Keep,
+    );
+    let expanded = parse("<d>hello</d>");
+    assert_eq!(
+        canonical_digest(&entity_doc, &CanonicalizeOptions::default()).unwrap(),
+        canonical_digest(&expanded, &CanonicalizeOptions::default()).unwrap()
+    );
+}
+
+#[test]
+fn recursive_entity_expansion_is_bounded() {
+    let self_ref = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY a "&a;">]><d>&a;</d>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(
+        canonicalize(&self_ref, &CanonicalizeOptions::default()).unwrap_err(),
+        Error::EntityLimit
+    );
+
+    let laughs = parse_entities(
+        r#"<!DOCTYPE l [
+<!ENTITY a "aaaaaaaaaa">
+<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
+<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
+<!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">
+<!ENTITY e "&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;">
+<!ENTITY f "&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;">
+<!ENTITY g "&f;&f;&f;&f;&f;&f;&f;&f;&f;&f;">
+]><l>&g;</l>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(
+        canonicalize(&laughs, &CanonicalizeOptions::default()).unwrap_err(),
+        Error::EntityLimit
+    );
+}
+
+#[test]
+fn exclusive_c14n_expands_entity_references() {
+    let doc = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY e "hello">]><d xmlns:p="urn:p" p:a="&e;">&e;</d>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(
+        canonicalize_exclusive(&doc, &ExclusiveOptions::default()).unwrap(),
+        r#"<d xmlns:p="urn:p" p:a="hello">hello</d>"#
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn subset_and_node_c14n_expand_entity_references() {
+    use moxml::c14n::{canonicalize_node, C14nOptions};
+    let doc = parse_entities(
+        r#"<!DOCTYPE d [<!ENTITY e "hello">]><d><a>&e;</a></d>"#,
+        EntityMode::Keep,
+    );
+    assert_eq!(
+        canonicalize_subset(&doc, "//a", &SubsetOptions::default()).unwrap(),
+        "<a>hello</a>"
+    );
+    let a = doc
+        .children(doc.root())
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("child");
+    let a = match a {
+        moxml::document::Child::Element(id) => id,
+        other => panic!("expected element, got {other:?}"),
+    };
+    assert_eq!(
+        canonicalize_node(&doc, a, &C14nOptions::default()).unwrap(),
+        "<a>hello</a>"
+    );
 }

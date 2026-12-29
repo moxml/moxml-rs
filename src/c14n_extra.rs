@@ -245,7 +245,6 @@ enum CKind {
     Text,
     Comment,
     Pi,
-    Entity,
 }
 
 #[derive(Debug, Clone)]
@@ -332,8 +331,9 @@ impl C14nModel {
             top.extend(doc.epilog().iter().copied());
         }
         let mut pending: Vec<(usize, NodeId)> = Vec::new();
+        let mut entity_budget = doc.entity_expansion_limit;
         for id in top {
-            if let Some(index) = model.add_node_shallow(doc, id, Some(0))? {
+            if let Some(index) = model.add_node_shallow(doc, id, Some(0), &mut entity_budget)? {
                 model.nodes[0].children.push(index);
                 if model.nodes[index].kind == CKind::Element {
                     pending.push((index, id));
@@ -343,7 +343,9 @@ impl C14nModel {
         while let Some((parent_index, parent_id)) = pending.pop() {
             let children = doc.child_ids(parent_id)?;
             for child in children {
-                if let Some(index) = model.add_node_shallow(doc, child, Some(parent_index))? {
+                if let Some(index) =
+                    model.add_node_shallow(doc, child, Some(parent_index), &mut entity_budget)?
+                {
                     model.nodes[parent_index].children.push(index);
                     if model.nodes[index].kind == CKind::Element {
                         pending.push((index, child));
@@ -359,6 +361,7 @@ impl C14nModel {
         doc: &Document,
         id: NodeId,
         parent: Option<usize>,
+        entity_budget: &mut usize,
     ) -> Result<Option<usize>> {
         let kind = doc.node_kind(id)?;
         let mut node = CNode {
@@ -435,8 +438,12 @@ impl C14nModel {
                 node.value = doc.content(id)?;
             }
             NodeKind::EntityReference => {
-                node.kind = CKind::Entity;
-                node.value = doc.node_name(id)?;
+                // Canonical XML has no entity-reference node: the
+                // reference resolves to its replacement text, which
+                // escapes like any other character data.
+                let name = doc.node_name(id)?;
+                node.kind = CKind::Text;
+                node.value = crate::c14n::expand_entity(doc, &name, entity_budget)?;
             }
         }
         let index = self.nodes.len();
@@ -656,13 +663,6 @@ impl C14nModel {
                     if parent_element.is_none() {
                         out.push('\n');
                     }
-                }
-            }
-            CKind::Entity => {
-                if node.in_set {
-                    out.push('&');
-                    out.push_str(&node.value);
-                    out.push(';');
                 }
             }
             CKind::Root => {}
@@ -980,13 +980,6 @@ impl C14nModel {
                     if parent_element.is_none() {
                         out.push('\n');
                     }
-                }
-            }
-            CKind::Entity => {
-                if node.in_set {
-                    out.push('&');
-                    out.push_str(&node.value);
-                    out.push(';');
                 }
             }
             CKind::Root => {}

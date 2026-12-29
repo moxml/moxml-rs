@@ -200,6 +200,8 @@ impl<'a> Parser<'a> {
             doctype: self.doctype.take(),
             base_uri: self.config.base_uri.clone(),
             diagnostics: std::mem::take(&mut self.diagnostics),
+            entities: std::mem::take(&mut self.entities),
+            entity_expansion_limit: self.policy.max_entity_expansion,
             parents: Vec::new(),
         })
     }
@@ -326,10 +328,13 @@ impl<'a> Parser<'a> {
         if self.starts("SYSTEM") || self.starts("PUBLIC") {
             return Err(Error::ExternalEntity);
         }
+        let mut internal_subset = None;
         if self.eat("[") {
+            let subset_start = self.pos;
             loop {
                 self.skip_ws();
                 if self.eat("]") {
+                    internal_subset = Some(self.src[subset_start..self.pos - 1].to_string());
                     break;
                 }
                 if self.starts("<!--") {
@@ -375,7 +380,7 @@ impl<'a> Parser<'a> {
             name,
             external_id: None,
             system_id: None,
-            internal_subset: None,
+            internal_subset,
             raw,
         };
         self.doctype = Some(doctype.clone());
