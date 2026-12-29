@@ -53,6 +53,8 @@ pub mod relaxng;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schematron;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod unified;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod xslt;
 
 #[cfg(not(target_arch = "wasm32"))]
