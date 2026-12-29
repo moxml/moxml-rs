@@ -59,6 +59,7 @@ pub fn canonicalize(doc: &Document, options: &CanonicalizeOptions) -> Result<Str
     }
 
     let mut tasks = vec![Task::Node { id: doc.root }];
+    let mut entity_budget = doc.entity_expansion_limit;
     while let Some(task) = tasks.pop() {
         match task {
             Task::Node { id } => match &doc.nodes[id.0] {
@@ -94,9 +95,11 @@ pub fn canonicalize(doc: &Document, options: &CanonicalizeOptions) -> Result<Str
                     if !valid_name(name) {
                         return Err(Error::InvalidName(name.clone()));
                     }
-                    out.push('&');
-                    out.push_str(name);
-                    out.push(';');
+                    // C14N replaces entity references with their
+                    // replacement text (REC-xml-c14n11 §2.3); the
+                    // text escapes like any other character data.
+                    let expanded = expand_entity(doc, name, &mut entity_budget)?;
+                    escape_text_into(&expanded, &mut out);
                 }
             },
             Task::Close { qname, undo } => {
@@ -174,7 +177,16 @@ pub fn canonicalize_exclusive(doc: &Document, options: &ExclusiveOptions) -> Res
     scope.insert(Some("xml".into()), XML_NS.into());
     let mut rendered: HashMap<Option<String>, String> = HashMap::new();
     rendered.insert(Some("xml".into()), XML_NS.to_string());
-    render_exclusive_node(doc, doc.root, options, &scope, &rendered, &mut out)?;
+    let mut entity_budget = doc.entity_expansion_limit;
+    render_exclusive_node(
+        doc,
+        doc.root,
+        options,
+        &scope,
+        &rendered,
+        &mut entity_budget,
+        &mut out,
+    )?;
     for id in &doc.epilog {
         emit_document_node(doc, *id, &inclusive, &mut out)?;
     }
@@ -196,6 +208,7 @@ fn render_exclusive_node(
     options: &ExclusiveOptions,
     parent_scope: &NamespaceMap,
     parent_rendered: &HashMap<Option<String>, String>,
+    entity_budget: &mut usize,
     out: &mut String,
 ) -> Result<()> {
     match &doc.nodes[id.0] {
@@ -365,7 +378,7 @@ fn render_exclusive_node(
                 rendered.insert(prefix, uri);
             }
             for child in &e.children {
-                render_exclusive_node(doc, *child, options, &scope, &rendered, out)?;
+                render_exclusive_node(doc, *child, options, &scope, &rendered, entity_budget, out)?;
             }
             out.push_str("</");
             out.push_str(&qname);
@@ -395,11 +408,114 @@ fn render_exclusive_node(
             if !valid_name(name) {
                 return Err(Error::InvalidName(name.clone()));
             }
-            out.push('&');
-            out.push_str(name);
-            out.push(';');
+            let expanded = expand_entity(doc, name, entity_budget)?;
+            escape_text_into(&expanded, out);
         }
     }
+    Ok(())
+}
+
+/// Maximum entity nesting depth for C14N expansion (matches the
+/// reference parser's parse-time bound).
+const MAX_ENTITY_NESTING: usize = 16;
+
+/// Resolves one entity reference to its replacement character data.
+///
+/// The five predefined entities resolve inline; internal general
+/// entities resolve recursively from the document's declarations
+/// under the same nesting and total-expansion bounds the parser
+/// applies. An undeclared entity is an error — canonical XML has no
+/// entity-reference node.
+pub(crate) fn expand_entity(doc: &Document, name: &str, budget: &mut usize) -> Result<String> {
+    let mut out = String::new();
+    expand_named(doc, name, 0, budget, &mut out)?;
+    Ok(out)
+}
+
+fn expand_named(
+    doc: &Document,
+    name: &str,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut String,
+) -> Result<()> {
+    let predefined = match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => None,
+    };
+    if let Some(c) = predefined {
+        charge_entity_budget(budget, c.len_utf8())?;
+        out.push(c);
+        return Ok(());
+    }
+    let Some(raw) = doc.entities.get(name) else {
+        return Err(Error::UndefinedEntity(name.to_string()));
+    };
+    if depth >= MAX_ENTITY_NESTING {
+        return Err(Error::EntityLimit);
+    }
+    expand_entity_value(doc, raw, depth, budget, out)
+}
+
+fn expand_entity_value(
+    doc: &Document,
+    raw: &str,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut String,
+) -> Result<()> {
+    let mut rest = raw;
+    loop {
+        let (lit, tail) = match rest.find('&') {
+            Some(i) => (&rest[..i], Some(&rest[i + 1..])),
+            None => (rest, None),
+        };
+        if !lit.is_empty() {
+            if !lit.chars().all(is_xml_char) {
+                return Err(Error::InvalidContent(
+                    "entity replacement text has a character illegal in XML 1.0".into(),
+                ));
+            }
+            let normalized = lit.replace("\r\n", "\n").replace('\r', "\n");
+            charge_entity_budget(budget, normalized.len())?;
+            out.push_str(&normalized);
+        }
+        let Some(tail) = tail else { return Ok(()) };
+        let Some(semi) = tail.find(';') else {
+            return Err(Error::InvalidContent(
+                "malformed reference in entity replacement text".into(),
+            ));
+        };
+        let body = &tail[..semi];
+        rest = &tail[semi + 1..];
+        if let Some(num) = body.strip_prefix('#') {
+            let n = if let Some(hex) = num.strip_prefix('x') {
+                u32::from_str_radix(hex, 16)
+            } else {
+                num.parse::<u32>()
+            };
+            let Some(c) = n.ok().and_then(char::from_u32).filter(|c| is_xml_char(*c)) else {
+                return Err(Error::InvalidContent(
+                    "invalid character reference in entity replacement text".into(),
+                ));
+            };
+            charge_entity_budget(budget, c.len_utf8())?;
+            out.push(c);
+        } else {
+            expand_named(doc, body, depth + 1, budget, out)?;
+        }
+    }
+}
+
+fn charge_entity_budget(budget: &mut usize, bytes: usize) -> Result<()> {
+    if bytes > *budget {
+        return Err(Error::EntityLimit);
+    }
+    *budget -= bytes;
     Ok(())
 }
 

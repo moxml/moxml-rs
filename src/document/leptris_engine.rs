@@ -6,6 +6,7 @@
 //! is the primary XML engine — policies it cannot express yet are
 //! tracked upstream (leptris/leptris#2386).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use leptris::{NodeKind, ParseOptions};
@@ -82,6 +83,8 @@ fn convert_document(ldoc: &leptris::Document, max_levels: usize) -> Result<Docum
         doctype: None,
         base_uri: None,
         diagnostics: Vec::new(),
+        entities: HashMap::new(),
+        entity_expansion_limit: ParserPolicy::default().max_entity_expansion,
         parents: Vec::new(),
     };
     let mut root: Option<NodeId> = None;
