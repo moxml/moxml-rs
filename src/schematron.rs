@@ -99,7 +99,7 @@ use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use crate::document::{Child, Document, Error, NodeId, NodeKind, QName, Result};
+use crate::document::{line_column, Child, Document, Error, NodeId, NodeKind, QName, Result};
 use crate::xpath::{XPathEvaluator, XPathNodeKind, XPathValue, XPathVariable};
 
 /// The ISO Schematron namespace (`http://purl.oclc.org/dsdl/schematron`).
@@ -2331,20 +2331,4 @@ fn location_of(doc: &Document, node: &MatchNode) -> Location {
         line: None,
         column: None,
     }
-}
-
-fn line_column(source: &[u8], offset: usize) -> (usize, usize) {
-    let offset = offset.min(source.len());
-    let prefix = &source[..offset];
-    let line = prefix.iter().filter(|&&b| b == b'\n').count() + 1;
-    let line_start = prefix
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    let column = String::from_utf8_lossy(&prefix[line_start..])
-        .chars()
-        .count()
-        + 1;
-    (line, column)
 }

@@ -333,12 +333,45 @@ impl Doctype {
     }
 }
 
+/// Computes the 1-based line and column of a byte `offset` in an XML
+/// source buffer.
+///
+/// Lines split on `\n` (a `\r\n` pair ends the line at the `\r`, so the
+/// column is unaffected by it); the column counts Unicode scalar values
+/// from the start of the line, so it is a character column, not a byte
+/// column. A leading UTF-8 BOM counts as a column on line 1 (matching
+/// the byte spans, which count it). Offsets past the end of `source`
+/// clamp to the end. The first position is `(1, 1)`.
+pub fn line_column(source: &[u8], offset: usize) -> (usize, usize) {
+    let offset = offset.min(source.len());
+    let prefix = &source[..offset];
+    let line = prefix.iter().filter(|&&b| b == b'\n').count() + 1;
+    let line_start = prefix
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let column = String::from_utf8_lossy(&prefix[line_start..])
+        .chars()
+        .count()
+        + 1;
+    (line, column)
+}
+
 /// One parse-time diagnostic (recover mode; empty in strict mode).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseDiagnostic {
     pub kind: String,
     pub message: String,
+    /// Byte offset of the error in the input (0 when the failure has no
+    /// positional offset, e.g. a policy rejection).
     pub at: usize,
+    /// 1-based line of `at`, computed from the input source; `None` when
+    /// the diagnostic is not positional.
+    pub line: Option<usize>,
+    /// 1-based column of `at` (character column, see [`line_column`]);
+    /// `None` when the diagnostic is not positional.
+    pub column: Option<usize>,
 }
 
 /// How entity references are treated while parsing.

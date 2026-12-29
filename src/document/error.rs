@@ -43,6 +43,25 @@ pub enum Error {
     Schematron(String),
 }
 
+impl Error {
+    /// The byte offset of the problem for [`Error::Malformed`]; `None`
+    /// for every other variant.
+    pub fn offset(&self) -> Option<usize> {
+        match self {
+            Error::Malformed { at, .. } => Some(*at),
+            _ => None,
+        }
+    }
+
+    /// The 1-based line and column of this error in `source`, for
+    /// [`Error::Malformed`] (see [`crate::document::line_column`]);
+    /// `None` for errors without a byte offset.
+    pub fn line_column(&self, source: &[u8]) -> Option<(usize, usize)> {
+        self.offset()
+            .map(|at| crate::document::line_column(source, at))
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
