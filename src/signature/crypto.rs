@@ -4,6 +4,7 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use hmac::{Hmac, Mac};
+use rsa::sha2::Digest as RsaDigest;
 use rsa::Pkcs1v15Sign;
 use sha2::Digest;
 
@@ -198,7 +199,7 @@ fn hmac_compute(alg: HashAlg, secret: &[u8], data: &[u8]) -> Vec<u8> {
     }
 }
 
-fn rsa_sign_with<D: Digest + rsa::pkcs8::AssociatedOid>(
+fn rsa_sign_with<D: RsaDigest + rsa::pkcs8::AssociatedOid>(
     key: &Key,
     data: &[u8],
 ) -> SignatureResult<Vec<u8>> {
@@ -211,7 +212,7 @@ fn rsa_sign_with<D: Digest + rsa::pkcs8::AssociatedOid>(
         .map_err(|e| SignatureError::Signing(format!("RSA signing failed: {e}")))
 }
 
-fn rsa_verify_with<D: Digest + rsa::pkcs8::AssociatedOid>(
+fn rsa_verify_with<D: RsaDigest + rsa::pkcs8::AssociatedOid>(
     key: &Key,
     data: &[u8],
     signature: &[u8],
@@ -235,11 +236,11 @@ pub(crate) fn sign_bytes(
     match method {
         Method::Rsa(alg) => {
             let out = match alg {
-                HashAlg::Sha1 => rsa_sign_with::<sha1::Sha1>(key, data)?,
-                HashAlg::Sha224 => rsa_sign_with::<sha2::Sha224>(key, data)?,
-                HashAlg::Sha256 => rsa_sign_with::<sha2::Sha256>(key, data)?,
-                HashAlg::Sha384 => rsa_sign_with::<sha2::Sha384>(key, data)?,
-                HashAlg::Sha512 => rsa_sign_with::<sha2::Sha512>(key, data)?,
+                HashAlg::Sha1 => rsa_sign_with::<rsa_sha1::Sha1>(key, data)?,
+                HashAlg::Sha224 => rsa_sign_with::<rsa::sha2::Sha224>(key, data)?,
+                HashAlg::Sha256 => rsa_sign_with::<rsa::sha2::Sha256>(key, data)?,
+                HashAlg::Sha384 => rsa_sign_with::<rsa::sha2::Sha384>(key, data)?,
+                HashAlg::Sha512 => rsa_sign_with::<rsa::sha2::Sha512>(key, data)?,
             };
             Ok(out)
         }
@@ -337,11 +338,11 @@ pub(crate) fn verify_bytes(
     let method = signature_method(method_uri)?;
     match method {
         Method::Rsa(alg) => match alg {
-            HashAlg::Sha1 => rsa_verify_with::<sha1::Sha1>(key, data, signature),
-            HashAlg::Sha224 => rsa_verify_with::<sha2::Sha224>(key, data, signature),
-            HashAlg::Sha256 => rsa_verify_with::<sha2::Sha256>(key, data, signature),
-            HashAlg::Sha384 => rsa_verify_with::<sha2::Sha384>(key, data, signature),
-            HashAlg::Sha512 => rsa_verify_with::<sha2::Sha512>(key, data, signature),
+            HashAlg::Sha1 => rsa_verify_with::<rsa_sha1::Sha1>(key, data, signature),
+            HashAlg::Sha224 => rsa_verify_with::<rsa::sha2::Sha224>(key, data, signature),
+            HashAlg::Sha256 => rsa_verify_with::<rsa::sha2::Sha256>(key, data, signature),
+            HashAlg::Sha384 => rsa_verify_with::<rsa::sha2::Sha384>(key, data, signature),
+            HashAlg::Sha512 => rsa_verify_with::<rsa::sha2::Sha512>(key, data, signature),
         },
         Method::Hmac(alg) => {
             let secret = key
