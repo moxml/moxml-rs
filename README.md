@@ -19,6 +19,7 @@ The normative contract is the moxml processing model: [`docs/_references/process
 - **HTML processing-model face** (native, backed by leptris-rs): `Document::parse_html` / `parse_html4` / `parse_html_with`, `parse_html_fragment` / `parse_html_fragment_with` (`HtmlFragment`), and `Document::to_html` / `to_html_with` / `to_xhtml` / `to_xhtml_with`, backed by leptris-rs's HTML lanes and the HTML serialization method.
 - **XSD / RELAX NG / XSLT**: `Schema::compile` / `compile_xsd` / `compile_file` / `compile_set` with named and inline types, content models, attributes, strict/lax/skip wildcards, substitution groups, built-in lexical checks, structured findings (line/column/path); `relaxng::Schema` (source, file, structured/strings errors); `xslt::Stylesheet` (compile, transform to string or Document, top-level params).
 - **Schematron** (`schematron`): native ISO/IEC 19757-3 validation over the model — no Saxon or XSLT pipeline: `SchematronSchema::parse` / `parse_file` / `validate` / `validate_xml` / `validate_with_options` / `check`, patterns with first-rule-wins, `assert`/`report`, `ns`, `let` variables at schema/phase/pattern/rule scope, phases with `defaultPhase` and `#DEFAULT`/`#ALL`, abstract patterns (`is-a` + `param`) and abstract rules (`extends`), local `include`/`extends href` resolution, `queryBinding` XPath 1.0 (XPath 2.0 bindings refused loudly), structured `Finding` (pattern/rule/assertion/test/message, node path, source span, line/column) and `ValidationSummary`.
+- **Unified five-format document model** (`unified`): `UnifiedDocument` / `Format::{Xml, Html, Json, Yaml, Toml}` with one API for `parse` / `parse_bytes` / `parse_auto` (format detection), native `serialize`, documented cross-format projections (`to_xml` / `to_html` / `to_json` / `to_yaml` / `to_toml`, `project`, `to_value` / `from_value` over `UnifiedValue`), queries (`xpath`, RFC 6901 `pointer`, a documented JSONPath subset, and dispatching `query`), `canonicalize` / `canonical_digest` (C14N + SHA-256 for XML/HTML; canonical JSON for JSON/YAML/TOML), and structured `diff` (`Change { path, kind, old, new }`).
 - **XML Signature** (`signature`): W3C xmldsig-core model/parser/serializer + sign/verify with RSA PKCS#1 (SHA-1/224/256/384/512), HMAC (with `HMACOutputLength`), ECDSA (P-256/P-384/P-521), DSA (SHA-1/SHA-256), enveloped-signature and base64 transforms, canonicalization transform selection, reference resolution (`""`, `#id`, XPointer), KeyInfo extraction (X509Certificate SPKI, RSA/DSA/EC KeyValue, KeyName map), and PEM/DER/component key loading.
 - **Utilities**: `XmlEmitter` (canonical escaping/CDATA/declaration/DOCTYPE rendering) and `XmlUtils` (lexical validators and entity encoding).
 - **Engine family interface**: `moxml::leptris` / `moxml::yeptris` / `moxml::teptris` re-export the three engine crates intact; `moxml::json` and `moxml::yaml` wrap yeptris-rs and `moxml::toml` wraps teptris-rs; `LeptrisEngine` is the leptris-rs XML/HTML backend.
@@ -132,6 +133,87 @@ node objects (`kind`, `name`, `path`, `value`, `xml`) or JSON scalars;
 `diff --json` emits `{ "equal", "changes": [{op, kind, path, name,
 before, after}] }`. See [docs/cli.md](docs/cli.md) for every command,
 flag, output shape and exit-code contract.
+
+## Unified five-format document model
+
+`moxml::unified` gives XML, HTML, JSON, YAML and TOML one document model:
+parse, serialize, project between formats, query, canonicalize/digest and
+diff through the same API. The full projection, query, canonicalization
+and diff rules are in [docs/unified-model.md](docs/unified-model.md).
+
+```rust
+use moxml::unified::{Format, QueryResult, UnifiedDocument, UnifiedValue};
+use moxml::xpath::XPathValue;
+
+let xml = UnifiedDocument::parse(
+    Format::Xml,
+    r#"<root id="1"><item>a</item><item>b</item></root>"#,
+)?;
+
+// Cross-format projection: XML -> JSON (element tree mapping).
+let json = xml.project(Format::Json)?;
+assert_eq!(
+    json.jsonpath("$.root.item[1]")?,
+    vec![UnifiedValue::String("b".into())]
+);
+assert_eq!(
+    json.pointer("/root/item/0")?,
+    Some(UnifiedValue::String("a".into()))
+);
+
+// Unified query dispatch: XPath on XML, JSONPath/Pointer on data formats.
+assert_eq!(
+    xml.query("count(//item)")?,
+    QueryResult::XPath(XPathValue::Number(2.0))
+);
+assert_eq!(
+    json.query("/root/@id")?,
+    QueryResult::Pointer(Some(UnifiedValue::String("1".into())))
+);
+
+// XML/HTML canonicalize with inclusive C14N; JSON/YAML/TOML with
+// canonical JSON, so equal data in any of those three formats digests the
+// same (a lowercase SHA-256 hex string).
+let yaml = UnifiedDocument::parse(Format::Yaml, "a: 1\nb: [x, y]\n")?;
+let toml = UnifiedDocument::parse(Format::Toml, "a = 1\nb = ['x', 'y']\n")?;
+assert_eq!(yaml.canonicalize()?, toml.canonicalize()?);
+assert_eq!(yaml.canonical_digest()?, toml.canonical_digest()?);
+
+// Structured diff across formats: XML vs its JSON projection.
+let projected_xml = json.project(Format::Xml)?;
+assert!(xml.diff(&projected_xml)?.is_empty());
+```
+
+Key rules and limitations (documented in full in
+[docs/unified-model.md](docs/unified-model.md) and the `moxml::unified`
+module docs):
+
+- **Projections are lossy and explicit.** JSON/YAML/TOML map through a
+  unified value tree (`null`, booleans, exact integers, floats, strings,
+  arrays, ordered string-keyed objects). XML/HTML map to an element-tree
+  object (`{"root": {"@attr": ..., "@xmlns:p": ..., "#text": ...,
+  "child": ...}}` with repeated children as arrays), and back. Comments,
+  PIs, mixed-content ordering, CDATA distinction, empty arrays and scalar
+  types across XML are documented losses; invalid XML names, unbound
+  prefixes, TOML `null` values, non-table TOML roots, out-of-range
+  integers and non-finite floats projected to JSON return structured
+  errors rather than silently mangling data.
+- **Queries**: `xpath(expr, &namespaces)` on XML/HTML; RFC 6901
+  `pointer("/a/b/0")` on every format's unified value tree; `jsonpath`
+  supports `$`, `.name`, `['name']`, `[n]`, `.*`, `[*]`, `..name`, `..*`;
+  `query(expr)` dispatches `$...` to JSONPath for every format, otherwise
+  XPath on XML/HTML and JSON Pointer on data formats.
+- **Canonical forms**: XML/HTML use inclusive W3C C14N 1.0 (comments
+  dropped) + SHA-256, identical to `Document::canonical_digest`. JSON/YAML/
+  TOML use a moxml-defined canonical JSON form (JCS-shaped: UTF-16 key
+  sorting, minimal escaping, ECMAScript-style shortest numbers, exact
+  integers, no non-finite floats), so equivalent data in those three
+  formats digest identically; XML ⇄ data digest equality is not claimed
+  because the projection is lossy.
+- **Diff**: XML/HTML pairs compare element trees with XPath-like paths
+  (`/root[1]/a[1]`, `/root[1]/@id`, `/root[1]/text()[1]`); every other
+  pair compares unified value trees with JSON Pointer paths. Changes are
+  `Added` / `Removed` / `Changed` with `old` and `new` unified values.
 
 ## Feature combinations
 

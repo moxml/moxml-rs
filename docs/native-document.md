@@ -16,6 +16,7 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | HTML serialize (leptris-rs) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
 | XSD structural validation | `moxml::xsd::{Schema, compile_xsd}`; `Schema::compile`, `validate`, `is_valid`, `validate_xml` |
 | Schematron validation | `moxml::schematron::{SchematronSchema, ValidateOptions, Finding, FindingKind, Location, ValidationSummary, QueryBinding}`; `SchematronSchema::parse`, `parse_str`, `parse_file`, `validate`, `validate_xml`, `validate_with_options`, `validate_xml_with_options`, `check`, `check_xml`, `is_valid`, `is_valid_xml` |
+| Unified five-format model | `moxml::unified::{Format, UnifiedDocument, UnifiedValue, QueryResult, Change, ChangeKind, Error}` — see [unified-model.md](unified-model.md) |
 | canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `Document::canonicalize_exclusive`, `canonicalize_exclusive_with(&ExclusiveOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml, canonicalize_exclusive, canonicalize_exclusive_xml}` |
 | canonical digest | `Document::canonical_digest`, `canonical_digest_with(&CanonicalizeOptions)`; `moxml::c14n::{canonical_digest, canonical_digest_xml}` |
 | handle layer (convenience) | `NodeId`: `root`, `name`, `attributes`, `children`, `text`, `parent`, `append_element/text/cdata`, `set_attribute`, `declare_namespace` |
