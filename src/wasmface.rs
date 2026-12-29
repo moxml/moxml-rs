@@ -11,6 +11,7 @@
 
 use wasm_bindgen::prelude::*;
 
+use crate::document::{Document, ParserPolicy};
 use crate::entity_registry::EntityRegistry;
 use crate::lexical;
 use crate::wildcard::{Exclusion, Namespace, Wildcard};
@@ -238,15 +239,37 @@ fn row_to_js(row: crate::document::ElementRow) -> JsValue {
 /// answers tests/native_document.rs pins.
 #[wasm_bindgen]
 pub struct DocumentFace {
-    inner: crate::document::Document,
+    inner: Document,
 }
 
 #[wasm_bindgen]
 impl DocumentFace {
     #[wasm_bindgen(constructor)]
     pub fn parse(xml: &[u8]) -> Result<DocumentFace, JsError> {
-        let inner =
-            crate::document::Document::parse(xml).map_err(|e| JsError::new(&e.to_string()))?;
+        let inner = Document::parse(xml).map_err(|e| JsError::new(&e.to_string()))?;
+        Ok(DocumentFace { inner })
+    }
+
+    /// Parses under an explicit parser policy — the knobs the language
+    /// bindings expose: DOCTYPE acceptance (`allow_doctype`, default
+    /// false), the entity-expansion byte cap (`max_entity_expansion`,
+    /// default 1 MiB) and the element nesting cap (`max_depth`, default
+    /// 256). An omitted (undefined/null) option keeps the
+    /// `ParserPolicy::default()` value; the safe profile stays the
+    /// default. External entities, external DTD subsets and parameter
+    /// entities are rejected whatever `allow_doctype` says.
+    pub fn parse_with_options(
+        xml: &[u8],
+        allow_doctype: Option<bool>,
+        max_entity_expansion: Option<u32>,
+        max_depth: Option<u32>,
+    ) -> Result<DocumentFace, JsError> {
+        let policy = ParserPolicy::with_overrides(
+            allow_doctype,
+            max_entity_expansion.map(|n| n as usize),
+            max_depth.map(|n| n as usize),
+        );
+        let inner = Document::parse_with(xml, &policy).map_err(|e| JsError::new(&e.to_string()))?;
         Ok(DocumentFace { inner })
     }
 

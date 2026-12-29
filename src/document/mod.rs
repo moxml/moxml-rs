@@ -93,6 +93,26 @@ impl Default for ParserPolicy {
     }
 }
 
+impl ParserPolicy {
+    /// Builds a policy from optional overrides: every `None` keeps the
+    /// [`ParserPolicy::default()`] value for that knob. The language
+    /// bindings (moxml-py's keyword arguments, the wasm face's parse
+    /// options) forward their optional arguments through here, so the
+    /// default stays the one safe profile.
+    pub fn with_overrides(
+        allow_doctype: Option<bool>,
+        max_entity_expansion: Option<usize>,
+        max_depth: Option<usize>,
+    ) -> ParserPolicy {
+        let defaults = ParserPolicy::default();
+        ParserPolicy {
+            allow_doctype: allow_doctype.unwrap_or(defaults.allow_doctype),
+            max_entity_expansion: max_entity_expansion.unwrap_or(defaults.max_entity_expansion),
+            max_depth: max_depth.unwrap_or(defaults.max_depth),
+        }
+    }
+}
+
 /// A parse/serialize backend.
 pub trait Engine {
     /// Parses UTF-8 XML bytes under `policy`.
