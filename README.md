@@ -15,6 +15,7 @@ The normative contract is the moxml processing model: [`docs/_references/process
 - **Ruby-parity document model**: declarations/DOCTYPE/entities (`ParseConfig`, `EntityMode::Expand/Keep/Disabled`, custom entities, recovery diagnostics, base URI), detached node creation and mutation (`append_child`, `insert_before/after`, `replace_node`, `remove_node`, `set_content`, `set_node_name`, attributes/namespaces helpers), prolog/epilog, XML fragments (`parse_fragment`, `append_fragment`) and fluent `builder::Builder` (document + fragment modes). Parser and evaluator faces are native-gated.
 - **XPath 1.0 + CSS** (`xpath`, `css`): full XPath 1.0 evaluation through libleptris with arena node mapping, namespace bindings, variables, document/element contexts, `xpath::XPathEvaluator` for repeated evaluation against one prepared document, plus the shared CSS selector → XPath translator (`css`, `at_css`, scoped variants).
 - **SAX, streaming, materializer**: `sax::Handler` / `parse` / `parse_events`; pull `Reader` (elements, text, synthesized end markers, depth, attributes, `outer_xml`); `iterparse` (top-level/full document); `Materializer` post-order records; `Plan` and `StructPlan` typed-bottom-up materializers.
+- **Streaming pipeline** (`pipeline`, native): bounded-memory end-to-end event pipeline over any `std::io::Read` — incremental XML scanner, streaming Inclusive C14N + SHA-256 canonical digest (`C14nSink`, `DigestWriter`), streaming `MaterializedRecord`s (`RecordSink`), and a streaming selector filter (`Selector`, `FilterSink`) with `PipelineStats` and a `max_buffer_bytes` cap. See [docs/streaming-pipeline.md](docs/streaming-pipeline.md).
 - **HTML processing-model face** (native, backed by leptris-rs): `Document::parse_html` / `parse_html4` / `parse_html_with`, `parse_html_fragment` / `parse_html_fragment_with` (`HtmlFragment`), and `Document::to_html` / `to_html_with` / `to_xhtml` / `to_xhtml_with`, backed by leptris-rs's HTML lanes and the HTML serialization method.
 - **XSD / RELAX NG / XSLT**: `Schema::compile` / `compile_xsd` / `compile_file` / `compile_set` with named and inline types, content models, attributes, strict/lax/skip wildcards, substitution groups, built-in lexical checks, structured findings (line/column/path); `relaxng::Schema` (source, file, structured/strings errors); `xslt::Stylesheet` (compile, transform to string or Document, top-level params).
 - **Schematron** (`schematron`): native ISO/IEC 19757-3 validation over the model — no Saxon or XSLT pipeline: `SchematronSchema::parse` / `parse_file` / `validate` / `validate_xml` / `validate_with_options` / `check`, patterns with first-rule-wins, `assert`/`report`, `ns`, `let` variables at schema/phase/pattern/rule scope, phases with `defaultPhase` and `#DEFAULT`/`#ALL`, abstract patterns (`is-a` + `param`) and abstract rules (`extends`), local `include`/`extends href` resolution, `queryBinding` XPath 1.0 (XPath 2.0 bindings refused loudly), structured `Finding` (pattern/rule/assertion/test/message, node path, source span, line/column) and `ValidationSummary`.
@@ -134,6 +135,76 @@ Cargo combines features for the same package revision: another dependency
 enabling `wasm-bindings` on that revision enables its exports for the binary.
 When multiple Moxml revisions are linked, enable the face on at most one to
 avoid duplicate export names.
+
+## Streaming pipeline
+
+`moxml::pipeline` drives a sync `std::io::Read` through an incremental
+XML scanner into composable `EventSink` stages without ever holding the
+document. Every pipeline-owned buffer is accounted against
+`PipelineConfig::max_buffer_bytes` (default 1 MiB) and reported in
+`PipelineStats::peak_buffered_bytes`; exceeding the cap fails with
+`PipelineError::BufferLimit`.
+
+```rust
+use moxml::pipeline::{C14nSink, Pipeline, Selector};
+
+let xml = br#"<catalog xmlns="urn:c"><item id="1">one</item><item id="2">two</item></catalog>"#;
+
+// Streaming canonical digest (no document materialized).
+let (digest, stats) = Pipeline::new()
+    .with_chunk_size(64 * 1024)
+    .with_max_buffer_bytes(256 * 1024)
+    .digest(&xml[..])?;
+assert_eq!(stats.bytes_in, xml.len() as u64);
+
+// Streaming canonical bytes to any writer.
+let mut out = Vec::new();
+Pipeline::new().canonicalize(&xml[..], &mut out)?;
+
+// Streaming records for matched subtrees (post-order MaterializedRecord,
+// depths relative to each matched root).
+let selector = Selector::parse("//item")?;
+Pipeline::new().select_records(&xml[..], &selector, |record| {
+    let _ = record;
+})?;
+
+// Filter stage composed with any downstream stage.
+let selector = Selector::parse("/catalog/item")?;
+let mut out = Vec::new();
+let (sink, _stats) = Pipeline::new().filter(
+    &xml[..],
+    &selector,
+    C14nSink::new(&mut out, false),
+)?;
+let _ = sink;
+```
+
+Bounded-memory matrix:
+
+| stage | memory | bounded by |
+|---|---|---|
+| scanner / `Pipeline::run` | bounded | `chunk_size` + `max_buffer_bytes` (one token must fit) |
+| `C14nSink` / `DigestWriter` / `Pipeline::digest` / `canonicalize` | bounded | nesting depth + namespace scope + fixed output staging buffer; text streams un-buffered |
+| `RecordSink` / `Pipeline::materialize` | bounded (record-windowed) | open-element frames + coalesced text node <= `max_buffer_bytes` |
+| `FilterSink` / `Pipeline::select_records` | bounded | wrapped sink + selector state |
+| XML Signature verification, XSD validation | not streaming | require a whole DOM (`signature`, `xsd` modules) |
+
+`Selector` is a documented streaming subset of XPath: optional leading
+`/` or `//`, then `/`- or `//`-separated steps of `*`, `prefix:local`
+(lexical match) or `local` (local-name match). Predicates, axes,
+functions and namespace-URI resolution are rejected at parse time; full
+XPath 1.0 evaluation needs a materialized document (`moxml::xpath`).
+`FilterSink` forwards outermost matches and preserves path, depth and
+in-scope namespace scope, so `RecordSink` matches
+`Document::materialize_node` and `C14nSink` matches
+`c14n::canonicalize_node` for each matched element.
+
+Measured peak buffers (debug test build, default config): 5.58 MB and
+55.8 MB generated catalogs both finish `digest` with
+`peak_buffered_bytes = 140,811`; 1.1 MB and 10.0 MB catalogs both
+`materialize` at `132,921`. See
+[docs/streaming-pipeline.md](docs/streaming-pipeline.md) for parser
+semantics, error taxonomy and the full matrix.
 
 ## Roadmap
 
