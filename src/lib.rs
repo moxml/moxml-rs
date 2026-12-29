@@ -22,6 +22,8 @@ pub mod document;
 pub mod entity_registry;
 pub mod lexical;
 pub mod materializer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pipeline;
 pub mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reader;
