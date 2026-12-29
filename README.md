@@ -104,6 +104,35 @@ context tests evaluate through a value proxy on the owner/parent element;
 `sch:pattern/@documents` is recorded but subordinate documents are not
 loaded; findings replace SVRL serialization.
 
+## Command-line interface
+
+The crate ships a `moxml` binary (`src/bin/moxml`, native targets) over
+the processing-model faces: `xpath`, `validate`, `c14n`, `digest`,
+`diff`, `format` and `verify`. Arguments are parsed with `std` only (no
+CLI framework dependency); `-` reads a document from standard input;
+usage errors exit `2`, runtime and invalid/unverifiable results exit `1`.
+
+```sh
+moxml xpath '//item/@id' doc.xml                    # XPath 1.0 result, one per line
+moxml xpath 'count(//p:para)' --ns p=urn:example doc.xml --json
+moxml validate doc.xml --xsd schema.xsd
+moxml validate doc.xml --relaxng schema.rng --json
+moxml validate doc.xml --schematron rules.sch --phase ids-only
+moxml c14n doc.xml --exclusive --with-comments      # canonical XML
+moxml digest doc.xml                                # lowercase SHA-256 of C14N
+moxml diff before.xml after.xml --json              # structural diff
+moxml format doc.xml --indent 4                     # pretty-print
+moxml verify signed.xml --key public.pem            # XML Signature verification
+```
+
+`validate` reports structured findings (validator, message, path,
+line/column, plus Schematron pattern/rule/assertion/test/kind) and
+combines XSD, RELAX NG and Schematron in one run. `xpath --json` emits
+node objects (`kind`, `name`, `path`, `value`, `xml`) or JSON scalars;
+`diff --json` emits `{ "equal", "changes": [{op, kind, path, name,
+before, after}] }`. See [docs/cli.md](docs/cli.md) for every command,
+flag, output shape and exit-code contract.
+
 ## Feature combinations
 
 `default` = `["wasm-bindings", "strict-admission"]`.
