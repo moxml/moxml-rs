@@ -88,13 +88,23 @@ fn parse_inner(
             }
             let mut doc = Document::with_root(QName::local("document"))?;
             doc.base_uri = config.base_uri.clone();
+            let at = match &err {
+                Error::Malformed { at, .. } => Some(*at),
+                _ => None,
+            };
+            let (line, column) = match at {
+                Some(at) => {
+                    let (line, column) = super::line_column(xml, at);
+                    (Some(line), Some(column))
+                }
+                None => (None, None),
+            };
             doc.diagnostics.push(ParseDiagnostic {
                 kind: "error".into(),
                 message: err.to_string(),
-                at: match &err {
-                    Error::Malformed { at, .. } => *at,
-                    _ => 0,
-                },
+                at: at.unwrap_or(0),
+                line,
+                column,
             });
             Ok(doc)
         }

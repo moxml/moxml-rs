@@ -11,11 +11,12 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
-use crate::document::{Child, Document, Error, NodeId, QName, Result};
+use crate::document::{line_column, Child, Document, Error, NodeId, QName, Result};
 use crate::lexical;
 use crate::wildcard::{Namespace as WildcardNamespace, Wildcard};
 
@@ -26,10 +27,19 @@ const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
     pub message: String,
+    /// 1-based line when known (from the native engine, or computed by
+    /// [`Schema::validate_xml`] from `span.start`).
     pub line: Option<usize>,
+    /// 1-based column when known (from the native engine, or computed by
+    /// [`Schema::validate_xml`] from `span.start`).
     pub column: Option<usize>,
     /// Element/component path when the engine reports one.
     pub path: Option<String>,
+    /// Source byte span of the offending element in the validated
+    /// document, when the finding comes from the structural validator
+    /// over a parsed document. `None` for built documents and native
+    /// engine findings that carry no offset.
+    pub span: Option<Range<usize>>,
 }
 
 impl ValidationError {
@@ -39,6 +49,19 @@ impl ValidationError {
             line: None,
             column: None,
             path: None,
+            span: None,
+        }
+    }
+
+    /// Fills `line`/`column` from `span.start` using the validated
+    /// source bytes (when both are absent and a span is known).
+    fn fill_position(&mut self, source: &[u8]) {
+        if self.line.is_none() && self.column.is_none() {
+            if let Some(span) = &self.span {
+                let (line, column) = line_column(source, span.start);
+                self.line = Some(line);
+                self.column = Some(column);
+            }
         }
     }
 }
@@ -279,21 +302,25 @@ impl Schema {
     fn validate_structural(&self, doc: &Document) -> Vec<ValidationError> {
         let mut errors = Vec::new();
         let root = doc.root();
-        let key = match doc.name(root) {
-            Ok(name) => NameKey::from_qname(name),
-            Err(e) => {
-                errors.push(ValidationError::new(format!("no root element: {e}")));
-                return errors;
+        match doc.name(root) {
+            Ok(name) => {
+                let key = NameKey::from_qname(name);
+                match self.elements.get(&key) {
+                    Some(decl) => self.validate_element(doc, root, decl, &mut errors),
+                    None => errors.push(ValidationError::new(format!(
+                        "root element {} has no global declaration",
+                        key.display()
+                    ))),
+                }
             }
-        };
-        let Some(decl) = self.elements.get(&key) else {
-            errors.push(ValidationError::new(format!(
-                "root element {} has no global declaration",
-                key.display()
-            )));
-            return errors;
-        };
-        self.validate_element(doc, root, decl, &mut errors);
+            Err(e) => errors.push(ValidationError::new(format!("no root element: {e}"))),
+        }
+        let span = doc.node_span(root);
+        for error in &mut errors {
+            if error.span.is_none() {
+                error.span = span.clone();
+            }
+        }
         errors
     }
 
@@ -307,10 +334,15 @@ impl Schema {
         self.is_valid(doc)
     }
 
-    /// Parses and validates an XML string.
+    /// Parses and validates an XML string. Structural findings gain the
+    /// 1-based `line`/`column` of their source `span.start`.
     pub fn validate_xml(&self, xml: &str) -> Result<Vec<ValidationError>> {
         let doc = Document::parse(xml.as_bytes())?;
-        Ok(self.validate(&doc))
+        let mut errors = self.validate(&doc);
+        for error in &mut errors {
+            error.fill_position(xml.as_bytes());
+        }
+        Ok(errors)
     }
 
     /// Number of schema component declarations indexed (global
@@ -387,6 +419,23 @@ impl Schema {
         decl: &ElementDecl,
         errors: &mut Vec<ValidationError>,
     ) {
+        let mark = errors.len();
+        self.validate_element_inner(doc, id, decl, errors);
+        let span = doc.node_span(id);
+        for error in &mut errors[mark..] {
+            if error.span.is_none() {
+                error.span = span.clone();
+            }
+        }
+    }
+
+    fn validate_element_inner(
+        &self,
+        doc: &Document,
+        id: NodeId,
+        decl: &ElementDecl,
+        errors: &mut Vec<ValidationError>,
+    ) {
         if decl.abstract_ {
             errors.push(ValidationError::new(format!(
                 "element {} is abstract",
@@ -441,10 +490,12 @@ impl Schema {
                             .map(NameKey::from_qname)
                             .map(|k| k.display())
                             .unwrap_or_else(|_| "?".into());
-                        errors.push(ValidationError::new(format!(
+                        let mut error = ValidationError::new(format!(
                             "unexpected element {extra} in {}",
                             decl.qname.display()
-                        )));
+                        ));
+                        error.span = doc.node_span(children[pos]);
+                        errors.push(error);
                     }
                 }
                 None if !children.is_empty() => {
@@ -638,10 +689,12 @@ impl Schema {
                 match wc.process {
                     ProcessContents::Strict => {
                         let Some(decl) = self.elements.get(&key) else {
-                            errors.push(ValidationError::new(format!(
+                            let mut error = ValidationError::new(format!(
                                 "element {}: not declared (strict)",
                                 key.display()
-                            )));
+                            ));
+                            error.span = doc.node_span(child);
+                            errors.push(error);
                             return Match::Failed;
                         };
                         *pos += 1;
@@ -778,6 +831,7 @@ fn native_validate(native: &NativeSchema, doc: &Document) -> Vec<ValidationError
                 line,
                 column,
                 path,
+                span: None,
             });
         }
     } else {

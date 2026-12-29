@@ -332,6 +332,68 @@ results table, parser semantics, error taxonomy and memory matrix.
 - `.github/workflows/scorecard.yml` runs OpenSSF Scorecard weekly and on default-branch pushes, publishes results to [api.scorecard.dev](https://scorecard.dev/viewer/?uri=github.com/moxml/moxml-rs) and uploads SARIF to GitHub code scanning.
 - The full supply-chain story and reporting policy are in [moxml/moxml-ruby SECURITY.md](https://github.com/moxml/moxml-ruby/blob/main/SECURITY.md).
 
+## Source spans and diagnostics
+
+Positions are 1-based: `line` splits on `\n` and `column` counts
+Unicode scalar values from the line start; byte offsets and spans are
+half-open ranges into the bytes passed to the parser (a leading UTF-8
+BOM counts as input bytes). Missing engine data is `None`, never a
+guessed placeholder.
+
+```rust
+use moxml::document::{line_column, Document};
+use moxml::xsd::Schema;
+
+let source = b"<a>\n  <b>\n</a>";
+match Document::parse(source) {
+    Err(e) => {
+        assert_eq!(e.offset(), Some(13));
+        assert_eq!(e.line_column(source), Some((3, 4)));
+    }
+    Ok(_) => unreachable!(),
+}
+assert_eq!(line_column(source, 6), (2, 3));
+
+// XSD structural findings carry the offending element's byte span;
+// validate_xml fills line/column from span.start.
+let schema = Schema::compile(xsd_source)?;
+for finding in schema.validate_xml("<note>\n  <wrong/>\n</note>")? {
+    let _ = (finding.line, finding.column, finding.path, finding.span);
+}
+```
+
+- `moxml::document::line_column(source, offset)` — the shared 1-based
+  helper (same contract as the Python, Ruby and TypeScript tiers).
+- `Error::Malformed { at, message }` keeps its shape and Display text;
+  `Error::offset()` returns the byte offset and
+  `Error::line_column(source)` the 1-based position for malformed
+  input (`None` for non-positional errors such as `DoctypeForbidden`).
+- `ParseDiagnostic` (recover mode) carries `at`, `line` and `column`
+  (`line`/`column` are `None` when the diagnostic is not positional).
+- `xsd::ValidationError` carries `message`, `line`, `column`, `path`
+  and `span` (the offending element's byte range for structural
+  findings); `Schema::validate_xml` fills `line`/`column` from
+  `span.start`. Native-engine findings carry `line`/`column` where the
+  engine reports them.
+- `schematron::Location` carries `path`, `span`, `line`, `column`
+  (populated by the `validate_xml` entry points).
+- Node spans: `Document::node_span`, `node_source_span`,
+  `start_tag_span`, `end_tag_span`, `attribute_spans`,
+  `attribute_value_span`; `ElementRow::span` and
+  `ElementRow::attribute_spans`.
+
+Cross-runtime capability matrix (1-based line/column; byte spans are
+half-open ranges into the bytes passed to the parser):
+
+| Location face | moxml-rs | moxml-py | moxml-ruby | moxml-ts |
+|---|---|---|---|---|
+| Parse error line/column | `Error::line_column(source)` | `MoxmlError.line` / `.column` | `ParseError#line` / `#column` where engine reports | `ParseError.line` / `.column` |
+| Parse error byte offset | `Error::offset()` | `MoxmlError.offset` | `ParseError#offset` where engine reports | `ParseError.offset` |
+| Recover diagnostics | `ParseDiagnostic.line` / `.column` | — | `parse_diagnostics` entries with `:line` / `:column` where engine reports | — |
+| Node full byte spans | `Document::node_span` / `node_source_span` / `attribute_spans`; `ElementRow.span` | `Document.node_span` / `node_source_span` / `attribute_spans`; `element_rows()` `span` / `attribute_spans` | `Node#source_span` nil (`source_spans: false` capability gate) | not exposed |
+| Node start byte offset | `Document::start_tag_span` | `Document.start_tag_span` | `Node#byte_offset` (leptris only) | not exposed |
+| Validation findings | XSD `line`/`column`/`path`/`span`; Schematron `location`; RELAX NG `line`/`column` | XSD/RELAX NG dicts `line`/`column`/`path` | XSD `line`/`column`/`path` where engine reports | `Schema.validate` returns string rows only |
+
 ## Roadmap
 
 See [docs/architecture.md](docs/architecture.md) for the layered architecture and phased plan (shared across moxml, moxml-rs, moxml-ts).
