@@ -326,6 +326,41 @@ pub fn evaluate_with_variables(
     evaluate_inner(doc, node, expression, namespaces, variables)
 }
 
+/// A document serialized and parsed once for repeated XPath evaluation.
+///
+/// Every free evaluation call rebuilds the engine document from the
+/// moxml arena; an evaluator keeps that prepared document (and the
+/// arena node mapping) alive so a validation pass can evaluate many
+/// expressions without re-serializing the tree each time. The
+/// snapshot is taken at [`XPathEvaluator::new`]; later mutations of
+/// the document are not seen. Not thread-safe (one evaluation at a
+/// time, as with the free functions).
+pub struct XPathEvaluator {
+    ctx: EvaluationContext,
+}
+
+impl XPathEvaluator {
+    /// Prepares `doc` for repeated evaluation.
+    pub fn new(doc: &Document) -> Result<XPathEvaluator> {
+        Ok(XPathEvaluator {
+            ctx: build_eval_context(doc)?,
+        })
+    }
+
+    /// Evaluates `expression` with `context` as the XPath context node
+    /// (`None` = document root), namespace bindings and variables.
+    pub fn evaluate(
+        &self,
+        doc: &Document,
+        context: Option<NodeId>,
+        expression: &str,
+        namespaces: &HashMap<String, String>,
+        variables: &HashMap<String, XPathVariable>,
+    ) -> Result<XPathValue> {
+        evaluate_prepared(&self.ctx, doc, context, expression, namespaces, variables)
+    }
+}
+
 fn evaluate_inner(
     doc: &Document,
     context: Option<NodeId>,
@@ -337,6 +372,20 @@ fn evaluate_inner(
         return Err(Error::XPath("empty expression".into()));
     }
     let ctx = build_eval_context(doc)?;
+    evaluate_prepared(&ctx, doc, context, expression, namespaces, variables)
+}
+
+fn evaluate_prepared(
+    ctx: &EvaluationContext,
+    doc: &Document,
+    context: Option<NodeId>,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+    variables: &HashMap<String, XPathVariable>,
+) -> Result<XPathValue> {
+    if expression.trim().is_empty() {
+        return Err(Error::XPath("empty expression".into()));
+    }
     let expr = CString::new(expression).map_err(|_| Error::XPath("NUL in expression".into()))?;
 
     let mut context_elem: *mut ffi::LeptrisElement = ptr::null_mut();
@@ -448,7 +497,7 @@ fn evaluate_inner(
         let message = unsafe { ffi::last_error() };
         return Err(Error::XPath(message));
     }
-    let value = unsafe { read_result(&ctx, result, doc) };
+    let value = unsafe { read_result(ctx, result, doc) };
     unsafe { ffi::leptris_xpath_result_free(result) };
     value
 }

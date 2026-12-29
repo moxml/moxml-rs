@@ -15,6 +15,7 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | HTML parse (leptris-rs) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
 | HTML serialize (leptris-rs) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
 | XSD structural validation | `moxml::xsd::{Schema, compile_xsd}`; `Schema::compile`, `validate`, `is_valid`, `validate_xml` |
+| Schematron validation | `moxml::schematron::{SchematronSchema, ValidateOptions, Finding, FindingKind, Location, ValidationSummary, QueryBinding}`; `SchematronSchema::parse`, `parse_str`, `parse_file`, `validate`, `validate_xml`, `validate_with_options`, `validate_xml_with_options`, `check`, `check_xml`, `is_valid`, `is_valid_xml` |
 | canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `Document::canonicalize_exclusive`, `canonicalize_exclusive_with(&ExclusiveOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml, canonicalize_exclusive, canonicalize_exclusive_xml}` |
 | canonical digest | `Document::canonical_digest`, `canonical_digest_with(&CanonicalizeOptions)`; `moxml::c14n::{canonical_digest, canonical_digest_xml}` |
 | handle layer (convenience) | `NodeId`: `root`, `name`, `attributes`, `children`, `text`, `parent`, `append_element/text/cdata`, `set_attribute`, `declare_namespace` |
@@ -26,6 +27,47 @@ Row contract: rows are in pre-order; `ordinal` is the row index (root 0);
 unprefixed attributes are in no namespace. `span` and `attribute_spans`
 carry parse-source provenance and are excluded from row equality so
 engine tiers without source offsets compare equal.
+
+## Schematron validation (moxml-rs#883)
+
+`moxml::schematron` is a native ISO/IEC 19757-3 validator built over the
+document arena and the crate's XPath 1.0 engine (no Saxon/XSLT pipeline).
+A compiled `SchematronSchema` validates any number of documents:
+
+- `SchematronSchema::parse(&[u8])` / `parse_str(&str)` compile a schema;
+  `parse_file(path)` also resolves `sch:include href` and
+  `sch:extends href` local fragments relative to the schema file (cycle
+  detected).
+- `validate(&Document) -> Result<Vec<Finding>>`, `validate_xml(&[u8])`,
+  `validate_with_options(&Document, &ValidateOptions)` (phase id,
+  `#DEFAULT`, `#ALL`), and the `check*` / `is_valid*` summary shortcuts.
+- `Finding`: `kind` (`FindingKind::Assert` failed or `Report` fired),
+  `pattern_id`, `pattern_title`, `rule_id`, `rule_context`,
+  `assertion_id`, `role`, `flag`, `test`, rendered `message`, and
+  `location` (`path`, source-byte `span`, and `line`/`column` populated
+  by the `validate_xml` entry points).
+- `ValidationSummary`: `valid` (zero failed asserts; reports are
+  informational), `failed_assertions`, `reports`, `total`.
+- `PatternInfo` / `PhaseInfo` expose compiled pattern metadata (`id`,
+  `title`, `documents`, `active`, `is_a`, rule count) and phase
+  activations.
+
+Schema vocabulary: patterns (first-rule-wins per node, abstract patterns
+via `is-a` + `param`), rules (`context` including `/`, attributes, text,
+comment, PI; abstract rules via `extends rule`, same-pattern), `assert` /
+`report` (message content with `sch:name` / `sch:value-of`), `ns` (plus
+schema-root `xmlns` prefixes), phases with `defaultPhase` and phase
+`let`s, and `let` variables at schema/pattern/rule scope with ISO 2016
+shadowing and pattern-to-pattern visibility. `queryBinding` accepts the
+XPath 1.0 bindings (`xslt`, `xslt1`, `xpath`, `xpath1`); `xslt2` /
+`xpath2` / unknown bindings fail loudly at parse time.
+
+Limitations: XPath 1.0 only (no XPath 2.0 constructs or XSLT functions
+such as `key()`/`document()`); `let` values are scalar (node-set values
+coerce to string value); element-content `sch:let` is rejected;
+non-element context tests evaluate through a value/name proxy on the
+owner/parent element; `pattern/@documents` is recorded but subordinate
+documents are not loaded; findings are structured instead of SVRL.
 
 ## Source byte ranges (moxml-rs#51)
 
