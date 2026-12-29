@@ -1,0 +1,445 @@
+//! The cross-runtime identity gate (moxml/moxml-ruby#878): every row
+//! of the language-neutral identity corpus (tests/identity-corpus.json
+//! in moxml/moxml-testsuite, vendored at tests/data/identity-corpus.json)
+//! must answer through the model exactly as the committed model
+//! answers expect. Families: roundtrip, xpath, c14n, error_taxonomy,
+//! entity_namespace. Set IDENTITY_CORPUS to run against another copy
+//! of the corpus, and IDENTITY_RESULTS to write the per-family verdict
+//! JSON the testsuite certifier consumes.
+
+use moxml::c14n::CanonicalizeOptions;
+use moxml::document::{Document, Error, NodeId, NodeKind};
+use moxml::xpath::XPathValue;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+const RUNTIME: &str = "rust";
+
+fn corpus_path() -> std::path::PathBuf {
+    match std::env::var("IDENTITY_CORPUS") {
+        Ok(path) => std::path::PathBuf::from(path),
+        Err(_) => std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/identity-corpus.json"
+        )),
+    }
+}
+
+fn kind_name(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Element => "element",
+        NodeKind::Text | NodeKind::CData => "text",
+        NodeKind::Comment => "comment",
+        NodeKind::ProcessingInstruction => "processing_instruction",
+        NodeKind::EntityReference => "entity_reference",
+    }
+}
+
+/// The corpus's canonical node path: root element `/qname`, descendant
+/// elements `/parent/qname[n]` (1-based among same-qname siblings),
+/// text/CDATA `text()[n]`, comments `comment()[n]`, PIs
+/// `processing-instruction()[n]`.
+fn node_path(doc: &Document, id: NodeId) -> Result<String, Error> {
+    let mut segments: Vec<String> = Vec::new();
+    let mut cur = id;
+    loop {
+        let kind = doc.node_kind(cur)?;
+        let parent = doc.parent(cur)?;
+        let parent_is_element = match parent {
+            Some(p) => doc.node_kind(p)? == NodeKind::Element,
+            None => false,
+        };
+        let seg = match kind {
+            NodeKind::Element => {
+                let qname = doc.name(cur)?.qualified();
+                if parent_is_element {
+                    let mut index = 1;
+                    let mut prev = doc.previous_sibling(cur)?;
+                    while let Some(sib) = prev {
+                        if doc.node_kind(sib)? == NodeKind::Element
+                            && doc.name(sib)?.qualified() == qname
+                        {
+                            index += 1;
+                        }
+                        prev = doc.previous_sibling(sib)?;
+                    }
+                    format!("{qname}[{index}]")
+                } else {
+                    qname
+                }
+            }
+            NodeKind::Text
+            | NodeKind::CData
+            | NodeKind::Comment
+            | NodeKind::ProcessingInstruction => {
+                let test = match kind {
+                    NodeKind::Text | NodeKind::CData => "text()",
+                    NodeKind::Comment => "comment()",
+                    _ => "processing-instruction()",
+                };
+                let mut index = 1;
+                let mut prev = doc.previous_sibling(cur)?;
+                while let Some(sib) = prev {
+                    let sk = doc.node_kind(sib)?;
+                    let same = match kind {
+                        NodeKind::Text | NodeKind::CData => {
+                            sk == NodeKind::Text || sk == NodeKind::CData
+                        }
+                        NodeKind::Comment => sk == NodeKind::Comment,
+                        NodeKind::ProcessingInstruction => sk == NodeKind::ProcessingInstruction,
+                        _ => false,
+                    };
+                    if same {
+                        index += 1;
+                    }
+                    prev = doc.previous_sibling(sib)?;
+                }
+                format!("{test}[{index}]")
+            }
+            NodeKind::EntityReference => return Err(Error::InvalidNode),
+        };
+        segments.push(seg);
+        match parent {
+            Some(p) if doc.node_kind(p)? == NodeKind::Element => cur = p,
+            _ => break,
+        }
+    }
+    segments.reverse();
+    Ok(format!("/{}", segments.join("/")))
+}
+
+fn map_error_message(message: &str) -> &'static str {
+    let m = message.to_lowercase();
+    if m.contains("empty input")
+        || m.contains("input is empty")
+        || m.contains("empty document")
+        || m.contains("expected the document element")
+    {
+        return "empty_document";
+    }
+    if m.contains("mismatch") || m.contains("does not match") || m.contains("missing end tag") {
+        return "mismatched_tag";
+    }
+    "malformed"
+}
+
+fn map_error(err: &Error) -> &'static str {
+    match err {
+        Error::Malformed { message, .. } => map_error_message(message),
+        Error::Encoding => "invalid_encoding",
+        Error::DoctypeForbidden => "doctype_forbidden",
+        Error::ExternalEntity => "external_entity",
+        Error::EntityLimit => "entity_limit",
+        Error::UndefinedEntity(_) => "undefined_entity",
+        Error::DepthLimit => "depth_limit",
+        Error::UnboundPrefix(_) => "unbound_prefix",
+        Error::DuplicateAttribute(_) => "duplicate_attribute",
+        Error::InvalidName(_) => "invalid_name",
+        Error::InvalidContent(_) => "invalid_content",
+        _ => "malformed",
+    }
+}
+
+fn element_observations(doc: &Document, id: NodeId) -> Result<(Vec<Value>, Vec<Value>), Error> {
+    let mut elements = Vec::new();
+    let mut attributes = Vec::new();
+    let mut stack = vec![id];
+    while let Some(el) = stack.pop() {
+        let path = node_path(doc, el)?;
+        let name = doc.name(el)?.qualified();
+        let namespace = doc
+            .namespace_uri(el)?
+            .filter(|uri| !uri.is_empty())
+            .map(Value::from)
+            .unwrap_or(Value::Null);
+        let text = doc.descendant_text(el)?;
+        elements.push(json!({
+            "path": path,
+            "name": name,
+            "namespace": namespace,
+            "text": text,
+        }));
+        for attr in doc.attributes(el)? {
+            let attr_ns = attr
+                .name
+                .namespace
+                .as_deref()
+                .filter(|uri| !uri.is_empty())
+                .map(Value::from)
+                .unwrap_or(Value::Null);
+            attributes.push(json!({
+                "owner": path,
+                "name": attr.name.local.clone(),
+                "namespace": attr_ns,
+                "value": attr.value,
+            }));
+        }
+        let children = doc.child_elements(el)?;
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    Ok((elements, attributes))
+}
+
+fn run_family(family: &str, rows: &[Value], failures: &mut Vec<String>) {
+    match family {
+        "roundtrip" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let input = row["input"].as_str().expect("input");
+                let want = row["output"].as_str().expect("output");
+                match Document::parse(input.as_bytes()) {
+                    Ok(doc) => match doc.to_xml() {
+                        Ok(got) => {
+                            if got != want {
+                                failures.push(format!("{id}: got {got:?}, want {want:?}"));
+                            }
+                        }
+                        Err(e) => failures.push(format!("{id}: serialize errored: {e}")),
+                    },
+                    Err(e) => failures.push(format!("{id}: parse errored: {e}")),
+                }
+            }
+        }
+        "xpath" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let xml = row["xml"].as_str().expect("xml");
+                let expr = row["expression"].as_str().expect("expression");
+                let expected = &row["result"];
+                let doc = match Document::parse(xml.as_bytes()) {
+                    Ok(doc) => doc,
+                    Err(e) => {
+                        failures.push(format!("{id}: parse errored: {e}"));
+                        continue;
+                    }
+                };
+                let value = match doc.xpath(expr) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        failures.push(format!("{id}: xpath errored: {e}"));
+                        continue;
+                    }
+                };
+                match expected["type"].as_str().expect("result type") {
+                    "nodeset" => match value {
+                        XPathValue::NodeSet(nodes) => {
+                            let mut got_rows = Vec::new();
+                            let mut ok = true;
+                            for node in &nodes {
+                                let Some(node_id) = node.node else {
+                                    failures.push(format!(
+                                        "{id}: nodeset contains a synthetic node ({:?})",
+                                        node.kind
+                                    ));
+                                    ok = false;
+                                    break;
+                                };
+                                let kind = match doc.node_kind(node_id) {
+                                    Ok(k) => kind_name(k),
+                                    Err(e) => {
+                                        failures.push(format!("{id}: node kind errored: {e}"));
+                                        ok = false;
+                                        break;
+                                    }
+                                };
+                                let path = match node_path(&doc, node_id) {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        failures.push(format!("{id}: node path errored: {e}"));
+                                        ok = false;
+                                        break;
+                                    }
+                                };
+                                got_rows.push(json!({
+                                    "path": path,
+                                    "kind": kind,
+                                    "value": node.value.clone().unwrap_or_default(),
+                                }));
+                            }
+                            if ok {
+                                let got = Value::Array(got_rows);
+                                if got != expected["nodes"] {
+                                    failures.push(format!(
+                                        "{id}: got {}, want {}",
+                                        got, expected["nodes"]
+                                    ));
+                                }
+                            }
+                        }
+                        other => failures.push(format!("{id}: got {other:?}, want nodeset")),
+                    },
+                    "boolean" => {
+                        let want = expected["value"].as_bool().expect("boolean");
+                        match value {
+                            XPathValue::Boolean(b) if b == want => {}
+                            other => {
+                                failures.push(format!("{id}: got {other:?}, want boolean {want}"))
+                            }
+                        }
+                    }
+                    "number" => {
+                        let want = expected["value"].as_f64().expect("number");
+                        match value {
+                            XPathValue::Number(n) if n == want => {}
+                            other => {
+                                failures.push(format!("{id}: got {other:?}, want number {want}"))
+                            }
+                        }
+                    }
+                    "string" => {
+                        let want = expected["value"].as_str().expect("string");
+                        match value {
+                            XPathValue::String(s) if s == want => {}
+                            other => {
+                                failures.push(format!("{id}: got {other:?}, want string {want:?}"))
+                            }
+                        }
+                    }
+                    other => failures.push(format!("{id}: unknown result type {other}")),
+                }
+            }
+        }
+        "c14n" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let input = row["input"].as_str().expect("input");
+                let with_comments = row["with_comments"].as_bool().expect("with_comments");
+                let want_canonical = row["canonical"].as_str().expect("canonical");
+                let want_digest = row["digest"].as_str().expect("digest");
+                let doc = match Document::parse(input.as_bytes()) {
+                    Ok(doc) => doc,
+                    Err(e) => {
+                        failures.push(format!("{id}: parse errored: {e}"));
+                        continue;
+                    }
+                };
+                let opts = CanonicalizeOptions { with_comments };
+                match doc.canonicalize_with(&opts) {
+                    Ok(got) => {
+                        if got != want_canonical {
+                            failures.push(format!(
+                                "{id}: canonical got {got:?}, want {want_canonical:?}"
+                            ));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{id}: canonicalize errored: {e}")),
+                }
+                match doc.canonical_digest_with(&opts) {
+                    Ok(got) => {
+                        if got != want_digest {
+                            failures
+                                .push(format!("{id}: digest got {got:?}, want {want_digest:?}"));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{id}: digest errored: {e}")),
+                }
+            }
+        }
+        "error_taxonomy" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let input = row["input"].as_str().expect("input");
+                let want = row["code"].as_str().expect("code");
+                match Document::parse(input.as_bytes()) {
+                    Ok(_) => failures.push(format!("{id}: parsed without error, want code {want}")),
+                    Err(e) => {
+                        let got = map_error(&e);
+                        if got != want {
+                            failures.push(format!("{id}: got code {got}, want {want} ({e})"));
+                        }
+                    }
+                }
+            }
+        }
+        "entity_namespace" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let xml = row["xml"].as_str().expect("xml");
+                let doc = match Document::parse(xml.as_bytes()) {
+                    Ok(doc) => doc,
+                    Err(e) => {
+                        failures.push(format!("{id}: parse errored: {e}"));
+                        continue;
+                    }
+                };
+                match element_observations(&doc, doc.root()) {
+                    Ok((elements, attributes)) => {
+                        let got_elements = Value::Array(elements);
+                        let got_attributes = Value::Array(attributes);
+                        if got_elements != row["elements"] {
+                            failures.push(format!(
+                                "{id}: elements got {}, want {}",
+                                got_elements, row["elements"]
+                            ));
+                        }
+                        if got_attributes != row["attributes"] {
+                            failures.push(format!(
+                                "{id}: attributes got {}, want {}",
+                                got_attributes, row["attributes"]
+                            ));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{id}: observation errored: {e}")),
+                }
+            }
+        }
+        other => failures.push(format!("unknown family {other}")),
+    }
+}
+
+#[test]
+fn identity_corpus_answers_every_family() {
+    let raw = std::fs::read_to_string(corpus_path()).expect("identity corpus is readable");
+    let corpus: Value = serde_json::from_str(&raw).expect("identity corpus is valid JSON");
+    let families = corpus["cases"].as_object().expect("cases object");
+    assert!(
+        !families.is_empty(),
+        "an empty identity corpus can never look like a pass"
+    );
+
+    let mut all_failures: Vec<String> = Vec::new();
+    let mut results: BTreeMap<String, String> = BTreeMap::new();
+
+    for (family, rows) in families {
+        let rows = rows.as_array().expect("family rows array");
+        let mut failures = Vec::new();
+        run_family(family, rows, &mut failures);
+        results.insert(
+            family.clone(),
+            if failures.is_empty() {
+                "pass".into()
+            } else {
+                "fail".into()
+            },
+        );
+        for failure in &failures {
+            all_failures.push(format!("[{family}] {failure}"));
+        }
+    }
+
+    if let Ok(path) = std::env::var("IDENTITY_RESULTS") {
+        let mut out = serde_json::Map::new();
+        out.insert(
+            RUNTIME.to_string(),
+            Value::Object(
+                results
+                    .into_iter()
+                    .map(|(k, v)| (k, Value::String(v)))
+                    .collect(),
+            ),
+        );
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(&Value::Object(out)).unwrap(),
+        )
+        .expect("identity results write");
+    }
+
+    assert!(
+        all_failures.is_empty(),
+        "identity corpus divergences:\n{}",
+        all_failures.join("\n")
+    );
+}

@@ -29,6 +29,11 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo fmt --check
 
+  identity:
+    uses: moxml/moxml-testsuite/.github/workflows/identity.yml@main
+    with:
+      moxml_rs_ref: ${{ github.sha }}
+
   leptris-engine:
     strategy:
       fail-fast: false
