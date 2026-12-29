@@ -180,6 +180,48 @@ fn default_policy_rejects_any_doctype() {
 }
 
 #[test]
+fn policy_overrides_keep_the_safe_default_for_omitted_knobs() {
+    let defaults = ParserPolicy::default();
+    assert_eq!(ParserPolicy::with_overrides(None, None, None), defaults);
+
+    let all = ParserPolicy::with_overrides(Some(true), Some(4096), Some(8));
+    assert!(all.allow_doctype);
+    assert_eq!(all.max_entity_expansion, 4096);
+    assert_eq!(all.max_depth, 8);
+
+    let doctype_only = ParserPolicy::with_overrides(Some(true), None, None);
+    assert!(doctype_only.allow_doctype);
+    assert_eq!(
+        doctype_only.max_entity_expansion,
+        defaults.max_entity_expansion
+    );
+    assert_eq!(doctype_only.max_depth, defaults.max_depth);
+
+    // The default profile is the safe one: DOCTYPE off, 1 MiB expansion
+    // cap, 256 nesting levels.
+    assert!(!defaults.allow_doctype);
+    assert_eq!(defaults.max_entity_expansion, 1 << 20);
+    assert_eq!(defaults.max_depth, 256);
+
+    // The overrides are the policy the engine enforces.
+    let deep = format!("{}{}", "<a>".repeat(9), "</a>".repeat(9));
+    assert_eq!(
+        Document::parse_with(deep.as_bytes(), &all).unwrap_err(),
+        Error::DepthLimit
+    );
+    let bounded = ParserPolicy::with_overrides(Some(true), Some(10_000), Some(256));
+    assert_eq!(
+        Document::parse_with(LAUGHS.as_bytes(), &bounded).unwrap_err(),
+        Error::EntityLimit
+    );
+    let no_doctype = ParserPolicy::with_overrides(Some(false), None, None);
+    assert_eq!(
+        Document::parse_with(b"<!DOCTYPE a><a/>", &no_doctype).unwrap_err(),
+        Error::DoctypeForbidden
+    );
+}
+
+#[test]
 fn external_entities_are_never_resolved_even_when_doctype_allowed() {
     let p = ParserPolicy {
         allow_doctype: true,
