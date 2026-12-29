@@ -39,6 +39,8 @@ pub enum Error {
     Xslt(String),
     /// RELAX NG compilation or validation failed.
     RelaxNg(String),
+    /// Schematron schema compilation or validation failed.
+    Schematron(String),
 }
 
 impl fmt::Display for Error {
@@ -62,6 +64,7 @@ impl fmt::Display for Error {
             Error::Css(m) => write!(f, "CSS selector error: {m}"),
             Error::Xslt(m) => write!(f, "XSLT error: {m}"),
             Error::RelaxNg(m) => write!(f, "RELAX NG error: {m}"),
+            Error::Schematron(m) => write!(f, "Schematron error: {m}"),
         }
     }
 }

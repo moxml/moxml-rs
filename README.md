@@ -13,10 +13,11 @@ The normative contract is the moxml processing model: [`docs/_references/process
 - **Model + harmonization layer in Rust**: SchemaRules (strict/negative wildcards, xsi:nil, pattern-facet dismissal with the XSD-regex dialect translator, substitution-group analysis, builtin lexical table, structured error rows, schema-set compilation semantics), document order, error taxonomy.
 - **Document + canonicalization**: parse/read/build/serialize (`document`) and Inclusive C14N 1.0/1.1 plus Exclusive C14N 1.0 (`c14n`), with the canonical SHA-256 digest, node-set subset canonicalization (`canonicalize_subset`, `canonicalize_subset_nodes`, `canonicalize_node`), equivalence helpers, and the canonical SHA-256 digest, pinned against Ruby moxml/canon vectors. Serialization follows the Ruby facade's committed contract (long-form empty elements by default; short form via `SerializeOptions::expand_empty = false`, declaration/DOCTYPE/prolog/epilog preservation, `indent_text`, line endings, subtree/fragment serialization). Source byte spans (`node_span`, `node_source_span`, `attribute_spans`, and `ElementRow::span`) carry parse-source provenance; `Document::build` and `ElementSpec` drop are iterative with no depth ceiling.
 - **Ruby-parity document model**: declarations/DOCTYPE/entities (`ParseConfig`, `EntityMode::Expand/Keep/Disabled`, custom entities, recovery diagnostics, base URI), detached node creation and mutation (`append_child`, `insert_before/after`, `replace_node`, `remove_node`, `set_content`, `set_node_name`, attributes/namespaces helpers), prolog/epilog, XML fragments (`parse_fragment`, `append_fragment`) and fluent `builder::Builder` (document + fragment modes). Parser and evaluator faces are native-gated.
-- **XPath 1.0 + CSS** (`xpath`, `css`): full XPath 1.0 evaluation through libleptris with arena node mapping, namespace bindings, variables, document/element contexts, plus the shared CSS selector → XPath translator (`css`, `at_css`, scoped variants).
+- **XPath 1.0 + CSS** (`xpath`, `css`): full XPath 1.0 evaluation through libleptris with arena node mapping, namespace bindings, variables, document/element contexts, `xpath::XPathEvaluator` for repeated evaluation against one prepared document, plus the shared CSS selector → XPath translator (`css`, `at_css`, scoped variants).
 - **SAX, streaming, materializer**: `sax::Handler` / `parse` / `parse_events`; pull `Reader` (elements, text, synthesized end markers, depth, attributes, `outer_xml`); `iterparse` (top-level/full document); `Materializer` post-order records; `Plan` and `StructPlan` typed-bottom-up materializers.
 - **HTML processing-model face** (native, backed by leptris-rs): `Document::parse_html` / `parse_html4` / `parse_html_with`, `parse_html_fragment` / `parse_html_fragment_with` (`HtmlFragment`), and `Document::to_html` / `to_html_with` / `to_xhtml` / `to_xhtml_with`, backed by leptris-rs's HTML lanes and the HTML serialization method.
 - **XSD / RELAX NG / XSLT**: `Schema::compile` / `compile_xsd` / `compile_file` / `compile_set` with named and inline types, content models, attributes, strict/lax/skip wildcards, substitution groups, built-in lexical checks, structured findings (line/column/path); `relaxng::Schema` (source, file, structured/strings errors); `xslt::Stylesheet` (compile, transform to string or Document, top-level params).
+- **Schematron** (`schematron`): native ISO/IEC 19757-3 validation over the model — no Saxon or XSLT pipeline: `SchematronSchema::parse` / `parse_file` / `validate` / `validate_xml` / `validate_with_options` / `check`, patterns with first-rule-wins, `assert`/`report`, `ns`, `let` variables at schema/phase/pattern/rule scope, phases with `defaultPhase` and `#DEFAULT`/`#ALL`, abstract patterns (`is-a` + `param`) and abstract rules (`extends`), local `include`/`extends href` resolution, `queryBinding` XPath 1.0 (XPath 2.0 bindings refused loudly), structured `Finding` (pattern/rule/assertion/test/message, node path, source span, line/column) and `ValidationSummary`.
 - **XML Signature** (`signature`): W3C xmldsig-core model/parser/serializer + sign/verify with RSA PKCS#1 (SHA-1/224/256/384/512), HMAC (with `HMACOutputLength`), ECDSA (P-256/P-384/P-521), DSA (SHA-1/SHA-256), enveloped-signature and base64 transforms, canonicalization transform selection, reference resolution (`""`, `#id`, XPointer), KeyInfo extraction (X509Certificate SPKI, RSA/DSA/EC KeyValue, KeyName map), and PEM/DER/component key loading.
 - **Utilities**: `XmlEmitter` (canonical escaping/CDATA/declaration/DOCTYPE rendering) and `XmlUtils` (lexical validators and entity encoding).
 - **Engine family interface**: `moxml::leptris` / `moxml::yeptris` / `moxml::teptris` re-export the three engine crates intact; `moxml::json` and `moxml::yaml` wrap yeptris-rs and `moxml::toml` wraps teptris-rs; `LeptrisEngine` is the leptris-rs XML/HTML backend.
@@ -24,6 +25,83 @@ The normative contract is the moxml processing model: [`docs/_references/process
 The Rust runner exercises all seven conformance families (177 cases, schema 5): builtin lexical, XSD regex translation, schema wildcards, entity registry, serialization, C14N and XSD structural.
 
 Non-goals (v1): quick-xml or DOM/xmldom-style alternate XML backends (may join later, only behind the same cross-backend conformance gates).
+
+## Schematron validation
+
+`moxml::schematron` validates documents against ISO/IEC 19757-3 Schematron
+schemas natively over the moxml model and its XPath 1.0 engine — no Saxon,
+no XSLT pipeline. A schema compiles once and validates any number of
+documents, returning structured findings:
+
+```rust
+use moxml::document::Document;
+use moxml::schematron::{SchematronSchema, ValidateOptions};
+
+let schema = SchematronSchema::parse(br#"
+  <schema xmlns="http://purl.oclc.org/dsdl/schematron">
+    <phase id="ids-only">
+      <active pattern="ids"/>
+    </phase>
+    <pattern id="ids">
+      <rule context="item">
+        <let name="id" value="@id"/>
+        <assert id="id-unique" role="error"
+                test="count(//*[@id = $id]) = 1">
+          duplicate id <value-of select="$id"/>
+        </assert>
+      </rule>
+    </pattern>
+  </schema>"#).unwrap();
+
+let xml = b"<root>\n  <item id=\"a\"/>\n  <item id=\"a\"/>\n</root>";
+let findings = schema.validate_xml(xml).unwrap();
+let finding = &findings[0];
+assert_eq!(finding.pattern_id.as_deref(), Some("ids"));
+assert_eq!(finding.assertion_id.as_deref(), Some("id-unique"));
+assert_eq!(finding.role.as_deref(), Some("error"));
+assert_eq!(finding.message, "duplicate id a");
+assert_eq!(finding.location.path, "/root[1]/item[1]");
+assert_eq!(finding.location.line, Some(2));
+
+let doc = Document::parse(b"<root><item id=\"a\"/></root>").unwrap();
+assert!(schema.check(&doc).unwrap().valid);
+// Explicit phase selection (overrides defaultPhase; #DEFAULT and #ALL are
+// recognized, unknown ids error).
+let _findings = schema
+    .validate_with_options(&doc, &ValidateOptions::with_phase("ids-only"))
+    .unwrap();
+```
+
+`schematron::Finding` carries the pattern id/title, rule id/context,
+assertion id, `role`, `flag`, `test`, rendered message (`sch:name` and
+`sch:value-of` expanded), and the matched node's location (XPath-like
+path, source byte span, and 1-based line/column from the `validate_xml`
+entry points). `ValidationSummary` counts failed assertions and fired
+reports; as in ISO Schematron, fired reports are informational and do not
+make a document invalid.
+
+Supported vocabulary: `sch:ns` (plus schema-root `xmlns` prefixes),
+`sch:pattern` (`id`, `title`, `documents`, `abstract`/`abstract="true"`,
+`is-a` + `param`), `sch:phase` (`sch:active`, phase `let`) with
+`defaultPhase`, `sch:rule` (`context`, first-rule-wins per pattern per
+node, `abstract`), `sch:extends rule` (same-pattern abstract rules,
+recursive, cycles rejected), `sch:assert`/`sch:report` (`id`, `test`,
+`role`, `flag`, message content with `sch:name`/`sch:value-of`), and
+`sch:let` at schema/phase/pattern/rule scope. `queryBinding` accepts the
+XPath 1.0 bindings (`xslt`, `xslt1`, `xpath`, `xpath1`) and refuses
+`xslt2`/`xpath2`/unknown bindings explicitly. Rule contexts match
+elements, attributes, text, comment, processing instructions and the
+document node (`/`). `sch:include href` and `sch:extends href` resolve
+local fragments relative to the schema file under
+`SchematronSchema::parse_file`.
+
+Documented limitations (see the `moxml::schematron` module docs): the
+query language is XPath 1.0 (no XPath 2.0 constructs or XSLT functions);
+`let` values are scalar (node-set values are bound to their string value);
+element-content `sch:let` is refused with an explicit error; non-element
+context tests evaluate through a value proxy on the owner/parent element;
+`sch:pattern/@documents` is recorded but subordinate documents are not
+loaded; findings replace SVRL serialization.
 
 ## Feature combinations
 
