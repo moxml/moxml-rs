@@ -325,6 +325,13 @@ assertions). Peak buffers are independent of input size (debug tests:
 [docs/streaming-pipeline.md](docs/streaming-pipeline.md) for the full
 results table, parser semantics, error taxonomy and memory matrix.
 
+## Supply chain
+
+- Releases publish to crates.io through GitHub OIDC (`rust-lang/crates-io-auth-action@v1` in `.github/workflows/release.yml`); no long-lived registry token is stored.
+- `.github/workflows/sbom.yml` generates a CycloneDX SBOM (`sbom.cdx.json`, Syft) weekly, on demand and on releases, uploads it as the `sbom-cyclonedx` workflow artifact and attaches it to GitHub releases.
+- `.github/workflows/scorecard.yml` runs OpenSSF Scorecard weekly and on default-branch pushes, publishes results to [api.scorecard.dev](https://scorecard.dev/viewer/?uri=github.com/moxml/moxml-rs) and uploads SARIF to GitHub code scanning.
+- The full supply-chain story and reporting policy are in [moxml/moxml-ruby SECURITY.md](https://github.com/moxml/moxml-ruby/blob/main/SECURITY.md).
+
 ## Roadmap
 
 See [docs/architecture.md](docs/architecture.md) for the layered architecture and phased plan (shared across moxml, moxml-rs, moxml-ts).
