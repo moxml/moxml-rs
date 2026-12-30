@@ -3,13 +3,19 @@
 //! in moxml/moxml-testsuite, vendored at tests/data/identity-corpus.json)
 //! must answer through the model exactly as the committed model
 //! answers expect. Families: roundtrip, xpath, c14n, error_taxonomy,
-//! entity_namespace. Set IDENTITY_CORPUS to run against another copy
-//! of the corpus, and IDENTITY_RESULTS to write the per-family verdict
-//! JSON the testsuite certifier consumes.
+//! entity_namespace, html5, xsd, relaxng, xslt, streaming_c14n,
+//! schematron. Set IDENTITY_CORPUS to run against another copy of the
+//! corpus, and IDENTITY_RESULTS to write the per-family verdict JSON
+//! the testsuite certifier consumes.
 
 use moxml::c14n::CanonicalizeOptions;
 use moxml::document::{Document, Error, NodeId, NodeKind};
+use moxml::pipeline::Pipeline;
+use moxml::schematron::{FindingKind, SchematronSchema, ValidateOptions as SchematronOptions};
 use moxml::xpath::XPathValue;
+use moxml::xsd::Schema as XsdSchema;
+use moxml::xslt::Stylesheet;
+use moxml::{relaxng, schematron};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -382,6 +388,191 @@ fn run_family(family: &str, rows: &[Value], failures: &mut Vec<String>) {
                         }
                     }
                     Err(e) => failures.push(format!("{id}: observation errored: {e}")),
+                }
+            }
+        }
+        "html5" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let input = row["input"].as_str().expect("input");
+                let want = row["output"].as_str().expect("output");
+                match Document::parse_html(input.as_bytes()) {
+                    Ok(doc) => match doc.to_html() {
+                        Ok(got) => {
+                            if got != want {
+                                failures.push(format!("{id}: got {got:?}, want {want:?}"));
+                            }
+                        }
+                        Err(e) => failures.push(format!("{id}: to_html errored: {e}")),
+                    },
+                    Err(e) => failures.push(format!("{id}: parse_html errored: {e}")),
+                }
+            }
+        }
+        "xsd" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let schema = row["schema"].as_str().expect("schema");
+                let xml = row["xml"].as_str().expect("xml");
+                let want = row["valid"].as_bool().expect("valid");
+                let compiled = match XsdSchema::compile(schema) {
+                    Ok(compiled) => compiled,
+                    Err(e) => {
+                        failures.push(format!("{id}: schema compile errored: {e}"));
+                        continue;
+                    }
+                };
+                match Document::parse(xml.as_bytes()) {
+                    Ok(doc) => {
+                        let got = compiled.is_valid(&doc);
+                        if got != want {
+                            failures.push(format!("{id}: valid got {got}, want {want}"));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{id}: parse errored: {e}")),
+                }
+            }
+        }
+        "relaxng" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let schema = row["schema"].as_str().expect("schema");
+                let xml = row["xml"].as_str().expect("xml");
+                let want = row["valid"].as_bool().expect("valid");
+                let compiled = match relaxng::Schema::compile(schema) {
+                    Ok(compiled) => compiled,
+                    Err(e) => {
+                        failures.push(format!("{id}: schema compile errored: {e}"));
+                        continue;
+                    }
+                };
+                match Document::parse(xml.as_bytes()) {
+                    Ok(doc) => match compiled.validate_errors(&doc) {
+                        Ok(errors) => {
+                            let got = errors.is_empty();
+                            if got != want {
+                                failures.push(format!("{id}: valid got {got}, want {want}"));
+                            }
+                        }
+                        Err(e) => failures.push(format!("{id}: validate errored: {e}")),
+                    },
+                    Err(e) => failures.push(format!("{id}: parse errored: {e}")),
+                }
+            }
+        }
+        "xslt" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let stylesheet = row["stylesheet"].as_str().expect("stylesheet");
+                let xml = row["xml"].as_str().expect("xml");
+                let want = row["output"].as_str().expect("output");
+                let sheet = match Stylesheet::compile(stylesheet) {
+                    Ok(sheet) => sheet,
+                    Err(e) => {
+                        failures.push(format!("{id}: stylesheet compile errored: {e}"));
+                        continue;
+                    }
+                };
+                match Document::parse(xml.as_bytes()) {
+                    Ok(doc) => match sheet.apply_to_string(&doc) {
+                        Ok(got) => {
+                            if got != want {
+                                failures.push(format!("{id}: got {got:?}, want {want:?}"));
+                            }
+                        }
+                        Err(e) => failures.push(format!("{id}: transform errored: {e}")),
+                    },
+                    Err(e) => failures.push(format!("{id}: parse errored: {e}")),
+                }
+            }
+        }
+        "streaming_c14n" => {
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let input = row["input"].as_str().expect("input");
+                let with_comments = row["with_comments"].as_bool().expect("with_comments");
+                let want_canonical = row["canonical"].as_str().expect("canonical");
+                let want_digest = row["digest"].as_str().expect("digest");
+                let pipeline = Pipeline::new().with_comments(with_comments);
+                let mut output: Vec<u8> = Vec::new();
+                match pipeline.canonicalize(input.as_bytes(), &mut output) {
+                    Ok(_) => match String::from_utf8(output) {
+                        Ok(got) => {
+                            if got != want_canonical {
+                                failures.push(format!(
+                                    "{id}: canonical got {got:?}, want {want_canonical:?}"
+                                ));
+                            }
+                        }
+                        Err(e) => failures.push(format!("{id}: canonical not UTF-8: {e}")),
+                    },
+                    Err(e) => failures.push(format!("{id}: canonicalize errored: {e}")),
+                }
+                match pipeline.digest(input.as_bytes()) {
+                    Ok((got, _stats)) => {
+                        if got != want_digest {
+                            failures
+                                .push(format!("{id}: digest got {got:?}, want {want_digest:?}"));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{id}: digest errored: {e}")),
+                }
+            }
+        }
+        "schematron" => {
+            if !schematron::supported() {
+                failures.push("schematron validator is not available in this build".into());
+                return;
+            }
+            for row in rows {
+                let id = row["id"].as_str().unwrap_or("?");
+                let schema = row["schema"].as_str().expect("schema");
+                let xml = row["xml"].as_str().expect("xml");
+                let want = row["findings"].as_array().expect("findings");
+                let compiled = match SchematronSchema::parse(schema.as_bytes()) {
+                    Ok(compiled) => compiled,
+                    Err(e) => {
+                        failures.push(format!("{id}: schema compile errored: {e}"));
+                        continue;
+                    }
+                };
+                let options = match row.get("phase").and_then(Value::as_str) {
+                    Some(phase) => SchematronOptions::with_phase(phase),
+                    None => SchematronOptions::new(),
+                };
+                let findings = match compiled.validate_xml_with_options(xml.as_bytes(), &options) {
+                    Ok(findings) => findings,
+                    Err(e) => {
+                        failures.push(format!("{id}: validate errored: {e}"));
+                        continue;
+                    }
+                };
+                let got: Vec<Value> = findings
+                    .iter()
+                    .map(|finding| {
+                        json!({
+                            "kind": match finding.kind {
+                                FindingKind::Assert => "assert",
+                                FindingKind::Report => "report",
+                            },
+                            "pattern_id": finding.pattern_id.as_deref(),
+                            "rule_context": finding.rule_context.as_str(),
+                            "assertion_id": finding.assertion_id.as_deref(),
+                            "role": finding.role.as_deref(),
+                            "test": finding.test.as_str(),
+                            "message": finding.message.as_str(),
+                            "path": finding.location.path.as_str(),
+                            "line": finding.location.line,
+                            "column": finding.location.column,
+                        })
+                    })
+                    .collect();
+                if Value::Array(got.clone()) != Value::Array(want.clone()) {
+                    failures.push(format!(
+                        "{id}: findings got {}, want {}",
+                        Value::Array(got),
+                        Value::Array(want.clone())
+                    ));
                 }
             }
         }
