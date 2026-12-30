@@ -191,6 +191,15 @@ cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu \
   directly with no injected whitespace (`src/xpath.rs`), pinned by the
   `xpath::tests::prolog_*` unit tests and the differential corpus seed
   `06-comments-pis.xml`.
+- **HTML tag-id table lazy-init race (fixed).** The `tsan` lane found a
+  data race in the vendored libleptris HTML parser: `h_id_luts_init`
+  fills the tag-id lookup tables behind a non-atomic `static int done`
+  guard, so concurrent `Document::parse_html` / `parse_html4` calls
+  racing on the cold cache read partially initialized tables. moxml now
+  serializes the first HTML parse through `std::sync::Once` in
+  `src/document/leptris_engine.rs` (`initialize_html_tables`), pinned
+  by `html_face::concurrent_first_html_parse_is_thread_safe` under
+  ThreadSanitizer.
 - **Known dispositions** (pinned in `differential/dispositions.tsv`):
   DOCTYPE external subset/entity refusal (`moxml-policy`), markup inside
   an internal entity replacement value (`moxml-limitation`), the

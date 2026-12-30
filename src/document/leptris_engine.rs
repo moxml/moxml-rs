@@ -7,7 +7,7 @@
 //! tracked upstream (leptris/leptris#2386).
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 
 use leptris::{NodeKind, ParseOptions};
 
@@ -131,11 +131,25 @@ fn convert_document(ldoc: &leptris::Document, max_levels: usize) -> Result<Docum
     Ok(out)
 }
 
+/// libleptris fills its HTML tag-id lookup tables on first use behind a
+/// non-atomic one-shot guard (`h_id_luts_init` in html_parse.c). Run one
+/// parse through `std::sync::Once` so concurrent callers never read the
+/// tables while another thread is writing them.
+fn initialize_html_tables() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ = leptris::Document::parse_html(
+            b"<!DOCTYPE html><html><head></head><body><p>x</p></body></html>",
+        );
+    });
+}
+
 /// HTML parse through leptris (moxml-rs#37): WHATWG or HTML4 lane.
 pub(super) fn parse_html(html: &[u8], options: &HtmlParseOptions) -> Result<Document> {
     if std::str::from_utf8(html).is_err() {
         return Err(Error::Encoding);
     }
+    initialize_html_tables();
     let ldoc = match options.mode {
         HtmlParseMode::Whatwg => leptris::Document::parse_html(html),
         HtmlParseMode::Html4 => leptris::Document::parse_html4(html),
