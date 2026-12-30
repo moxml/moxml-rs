@@ -412,9 +412,9 @@ key set every moxml runtime reports (`parse`, `dom`, `xpath`, `xpath2`,
 `css`, `xsd`, `xsd_set`, `relaxng`, `schematron`, `xslt`, `c14n`,
 `streaming`, `digest`, `html`, `signature`, `source_spans`,
 `parse_error_positions`, `recover_diagnostics`, `untrusted_profile`,
-`data_plane_rows`, `unified`). Native builds serve every face except
-the XPath 2.0 lane; wasm builds report the native-gated faces as
-`false`.
+`data_plane_rows`, `unified`, `yaml`, `json`, `toml`). Native builds serve
+every face except the XPath 2.0 lane; wasm builds report the native-gated
+faces as `false`.
 
 Cross-runtime feature matrix (moxml#922):
 

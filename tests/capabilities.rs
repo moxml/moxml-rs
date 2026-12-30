@@ -32,6 +32,9 @@ fn capability_report_carries_every_model_face() {
             "untrusted_profile",
             "data_plane_rows",
             "unified",
+            "yaml",
+            "json",
+            "toml",
         ]
     );
 }
