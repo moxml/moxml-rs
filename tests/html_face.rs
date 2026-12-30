@@ -230,3 +230,37 @@ fn xhtml_serialization_pairs_nonvoid_and_selfcloses_voids() {
         .unwrap();
     assert_eq!(via_html, out);
 }
+
+#[test]
+fn concurrent_first_html_parse_is_thread_safe() {
+    // Regression for the libleptris h_id_luts_init lazy-init race: when
+    // the tag-id lookup tables are cold, threads that parse HTML
+    // simultaneously must not observe partially filled tables (the tsan
+    // lane runs this binary under ThreadSanitizer).
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for index in 0..8 {
+        let barrier = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            let input = b"<!DOCTYPE html><html><body><select><option>a</option></select><template><dd>x</dd></template><table><tr><td>c</td></tr></table></body></html>";
+            let doc = if index % 2 == 0 {
+                Document::parse_html(input).expect("parse_html")
+            } else {
+                Document::parse_html4(input).expect("parse_html4")
+            };
+            (index % 2, doc.to_html().expect("to_html"))
+        }));
+    }
+    let mut by_lane = [Vec::new(), Vec::new()];
+    for handle in handles {
+        let (lane, output) = handle.join().expect("parse thread");
+        by_lane[lane].push(output);
+    }
+    for lane in &by_lane {
+        assert_eq!(lane.len(), 4);
+        for output in lane {
+            assert_eq!(output, &lane[0]);
+        }
+    }
+}
