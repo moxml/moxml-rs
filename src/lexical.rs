@@ -278,7 +278,7 @@ fn zone(s: &str) -> bool {
     let (Some(h), Some(m)) = (hh.parse::<u32>().ok(), mm.parse::<u32>().ok()) else {
         return false;
     };
-    (h <= 13 && m <= 59) || (h == 14 && m == 0)
+    h <= 13 && m <= 59
 }
 
 fn two_digits(s: &str, low: u32, high: u32) -> Option<u32> {
@@ -650,7 +650,7 @@ fn base64_binary(s: &str) -> bool {
     if stripped.is_empty() {
         return true;
     }
-    if stripped.len() % 4 != 0 {
+    if !stripped.len().is_multiple_of(4) {
         return false;
     }
     let quanta: Vec<&[u8]> = stripped.as_bytes().chunks(4).collect();
