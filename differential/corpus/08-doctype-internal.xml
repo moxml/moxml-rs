@@ -1,0 +1,7 @@
+<!DOCTYPE note [
+  <!ELEMENT note (to,from)>
+  <!ELEMENT to (#PCDATA)>
+  <!ELEMENT from (#PCDATA)>
+  <!ATTLIST note id CDATA #IMPLIED>
+]>
+<note id="n1"><to>Tove</to><from>Jani</from></note>

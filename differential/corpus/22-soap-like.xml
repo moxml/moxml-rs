@@ -1,0 +1,4 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:hd="urn:header">
+  <soap:Header><hd:Origin>moxml</hd:Origin></soap:Header>
+  <soap:Body><hd:Request id="1"><hd:Value>42</hd:Value></hd:Request></soap:Body>
+</soap:Envelope>
