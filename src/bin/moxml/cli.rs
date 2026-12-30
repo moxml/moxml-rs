@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 
 use moxml::c14n::{self, CanonicalizeOptions, ExclusiveOptions};
 use moxml::document::{Document, Error as DocError, NodeId, NodeKind, SerializeOptions};
+use moxml::formatter;
 use moxml::relaxng;
 use moxml::schematron;
 use moxml::signature::{self, Key, SingleVerificationResult, VerificationCode};
@@ -27,6 +28,9 @@ struct CommandSpec {
     help: &'static str,
     positionals: &'static str,
     positional_count: usize,
+    /// When true the positional count is a minimum and any number of
+    /// further positionals is accepted (`fmt [FILE...]`).
+    variable_positionals: bool,
     flags: &'static [&'static str],
     value_options: &'static [&'static str],
     repeatable: &'static [&'static str],
@@ -37,6 +41,7 @@ const XPATH_SPEC: CommandSpec = CommandSpec {
     help: help::XPATH_HELP,
     positionals: "<expression> <file|->",
     positional_count: 2,
+    variable_positionals: false,
     flags: &["--json"],
     value_options: &["--ns"],
     repeatable: &["--ns"],
@@ -47,6 +52,7 @@ const VALIDATE_SPEC: CommandSpec = CommandSpec {
     help: help::VALIDATE_HELP,
     positionals: "<file|->",
     positional_count: 1,
+    variable_positionals: false,
     flags: &["--json"],
     value_options: &["--xsd", "--relaxng", "--schematron", "--phase"],
     repeatable: &[],
@@ -57,6 +63,7 @@ const C14N_SPEC: CommandSpec = CommandSpec {
     help: help::C14N_HELP,
     positionals: "<file|->",
     positional_count: 1,
+    variable_positionals: false,
     flags: &["--with-comments", "--exclusive"],
     value_options: &[],
     repeatable: &[],
@@ -67,6 +74,7 @@ const DIGEST_SPEC: CommandSpec = CommandSpec {
     help: help::DIGEST_HELP,
     positionals: "<file|->",
     positional_count: 1,
+    variable_positionals: false,
     flags: &["--with-comments", "--exclusive"],
     value_options: &[],
     repeatable: &[],
@@ -77,6 +85,7 @@ const DIFF_SPEC: CommandSpec = CommandSpec {
     help: help::DIFF_HELP,
     positionals: "<a> <b>",
     positional_count: 2,
+    variable_positionals: false,
     flags: &["--json"],
     value_options: &[],
     repeatable: &[],
@@ -87,8 +96,36 @@ const FORMAT_SPEC: CommandSpec = CommandSpec {
     help: help::FORMAT_HELP,
     positionals: "<file|->",
     positional_count: 1,
+    variable_positionals: false,
     flags: &[],
     value_options: &["--indent"],
+    repeatable: &[],
+};
+
+const FMT_SPEC: CommandSpec = CommandSpec {
+    usage: help::FMT_USAGE,
+    help: help::FMT_HELP,
+    positionals: "[FILE...]",
+    positional_count: 0,
+    variable_positionals: true,
+    flags: &[
+        "--attribute-wrap",
+        "--sort-attributes",
+        "--preserve-whitespace",
+        "--check",
+    ],
+    value_options: &["--indent"],
+    repeatable: &[],
+};
+
+const LSP_SPEC: CommandSpec = CommandSpec {
+    usage: help::LSP_USAGE,
+    help: help::LSP_HELP,
+    positionals: "",
+    positional_count: 0,
+    variable_positionals: false,
+    flags: &["--stdio"],
+    value_options: &[],
     repeatable: &[],
 };
 
@@ -97,6 +134,7 @@ const VERIFY_SPEC: CommandSpec = CommandSpec {
     help: help::VERIFY_HELP,
     positionals: "<signed-xml>",
     positional_count: 1,
+    variable_positionals: false,
     flags: &["--json"],
     value_options: &["--key"],
     repeatable: &[],
@@ -218,6 +256,8 @@ fn dispatch(args: &[String]) -> Result<i32, CliError> {
         "digest" => cmd_digest(&args[1..]),
         "diff" => cmd_diff(&args[1..]),
         "format" => cmd_format(&args[1..]),
+        "fmt" => cmd_fmt(&args[1..]),
+        "lsp" => cmd_lsp(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         other => Err(CliError::usage(
             format!("unknown command '{other}'"),
@@ -299,16 +339,28 @@ fn parse_args(args: &[String], spec: &CommandSpec) -> Result<Option<Parsed>, Cli
         parsed.positionals.push(arg.clone());
         index += 1;
     }
-    if parsed.positionals.len() != spec.positional_count {
-        return Err(CliError::usage(
+    let positionals_ok = if spec.variable_positionals {
+        parsed.positionals.len() >= spec.positional_count
+    } else {
+        parsed.positionals.len() == spec.positional_count
+    };
+    if !positionals_ok {
+        let message = if spec.variable_positionals {
+            format!(
+                "expected at least {} positional argument(s) ({}), got {}",
+                spec.positional_count,
+                spec.positionals,
+                parsed.positionals.len()
+            )
+        } else {
             format!(
                 "expected {} positional argument(s) ({}), got {}",
                 spec.positional_count,
                 spec.positionals,
                 parsed.positionals.len()
-            ),
-            spec.usage,
-        ));
+            )
+        };
+        return Err(CliError::usage(message, spec.usage));
     }
     Ok(Some(parsed))
 }
@@ -1159,6 +1211,107 @@ fn cmd_format(args: &[String]) -> Result<i32, CliError> {
         .map_err(|e| CliError::runtime(e.to_string()))?;
     print_text(&output);
     Ok(0)
+}
+
+// ---------------------------------------------------------------------------
+// fmt
+// ---------------------------------------------------------------------------
+
+fn cmd_fmt(args: &[String]) -> Result<i32, CliError> {
+    let Some(parsed) = parse_args(args, &FMT_SPEC)? else {
+        return Ok(0);
+    };
+    let indent = match parsed.value("--indent") {
+        None => 2,
+        Some(raw) => match raw.parse::<usize>() {
+            Ok(value) if value <= formatter::MAX_INDENT => value,
+            Ok(_) => {
+                return Err(CliError::usage(
+                    format!("--indent must be between 0 and {}", formatter::MAX_INDENT),
+                    help::FMT_USAGE,
+                ))
+            }
+            Err(_) => {
+                return Err(CliError::usage(
+                    format!("invalid --indent value '{raw}': expected a non-negative integer"),
+                    help::FMT_USAGE,
+                ))
+            }
+        },
+    };
+    let options = formatter::Options {
+        indent,
+        attribute_wrap: parsed.flag("--attribute-wrap"),
+        sort_attributes: parsed.flag("--sort-attributes"),
+        preserve_whitespace: parsed.flag("--preserve-whitespace"),
+    };
+    let check = parsed.flag("--check");
+    let files = &parsed.positionals;
+
+    if files.is_empty() || (files.len() == 1 && files[0] == "-") {
+        let bytes = read_input("-")?;
+        let formatted = format_for_cli("-", &bytes, &options)?;
+        if check {
+            return Ok(if formatted.as_bytes() == bytes.as_slice() {
+                0
+            } else {
+                1
+            });
+        }
+        write_stdout(&formatted);
+        return Ok(0);
+    }
+    if files.iter().any(|file| file == "-") {
+        return Err(CliError::usage(
+            "standard input '-' cannot be combined with file arguments",
+            help::FMT_USAGE,
+        ));
+    }
+    let mut unformatted: Vec<&str> = Vec::new();
+    for file in files {
+        let bytes = std::fs::read(file)
+            .map_err(|error| CliError::runtime(format!("cannot read '{file}': {error}")))?;
+        let formatted = format_for_cli(file, &bytes, &options)?;
+        if formatted.as_bytes() == bytes.as_slice() {
+            continue;
+        }
+        if check {
+            unformatted.push(file);
+        } else {
+            std::fs::write(file, formatted.as_bytes())
+                .map_err(|error| CliError::runtime(format!("cannot write '{file}': {error}")))?;
+        }
+    }
+    if check {
+        if unformatted.is_empty() {
+            return Ok(0);
+        }
+        let mut text = unformatted.join("\n");
+        text.push('\n');
+        write_stdout(&text);
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+fn format_for_cli(
+    path: &str,
+    bytes: &[u8],
+    options: &formatter::Options,
+) -> Result<String, CliError> {
+    formatter::format_bytes(bytes, options)
+        .map_err(|error| CliError::runtime(format!("cannot parse {}: {error}", input_label(path))))
+}
+
+// ---------------------------------------------------------------------------
+// lsp
+// ---------------------------------------------------------------------------
+
+fn cmd_lsp(args: &[String]) -> Result<i32, CliError> {
+    let Some(_parsed) = parse_args(args, &LSP_SPEC)? else {
+        return Ok(0);
+    };
+    Ok(moxml::lsp::run_stdio())
 }
 
 // ---------------------------------------------------------------------------

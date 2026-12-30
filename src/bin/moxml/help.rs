@@ -18,6 +18,8 @@ Commands:
   digest <file|->                 Print the canonical SHA-256 digest
   diff <a> <b>                    Report structural differences between two documents
   format <file|->                 Pretty-print a document
+  fmt [options] [FILE...]         Deterministically format XML (in place, stdout, or --check)
+  lsp [--stdio]                   Run the schema-aware XML language server
   verify <signed-xml>             Verify XML Signature (xmldsig-core) elements
 
 Global options:
@@ -231,6 +233,72 @@ Examples:
   moxml format doc.xml --indent 4
 ";
 
+pub const FMT_USAGE: &str = "Usage: moxml fmt [--indent <n>] [--attribute-wrap] [--sort-attributes] [--preserve-whitespace] [--check] [FILE...]";
+
+pub const FMT_HELP: &str = "\
+Deterministically pretty-print XML documents.
+
+Usage:
+  moxml fmt [options] [FILE...]
+
+Arguments:
+  [FILE...]           Files to format in place; omit (or pass `-`) to read
+                      standard input and write standard output
+
+Options:
+  --indent <n>        Spaces per indentation level (default: 2; 0 disables
+                      indentation; maximum 64)
+  --attribute-wrap    Put every attribute of a block-level element on its own
+                      indented line
+  --sort-attributes   Sort attributes (not namespace declarations) by name
+  --preserve-whitespace
+                      Do not add or remove whitespace anywhere
+  --check             Do not write files; exit 1 when any input is not
+                      already formatted and print the unformatted file names
+  -h, --help          Show this help
+
+Formatting is idempotent: formatting formatted output yields the same bytes.
+Element-only content is indented; mixed content, text-only content and
+elements carrying xml:space=\"preserve\" keep their content verbatim; CDATA
+sections are never altered; comments and processing instructions stay in
+place; empty elements serialize as <a/>.
+
+Exit status: 0 success (with --check: everything is formatted), 1 on a
+parse/read/write error or unformatted input under --check, 2 usage error.
+
+Examples:
+  moxml fmt doc.xml
+  moxml fmt --indent 4 --attribute-wrap doc.xml
+  cat doc.xml | moxml fmt -
+  moxml fmt --check src/*.xml
+";
+
+pub const LSP_USAGE: &str = "Usage: moxml lsp [--stdio]";
+
+pub const LSP_HELP: &str = "\
+Run the schema-aware XML language server over stdin/stdout (LSP 3.17).
+
+Usage:
+  moxml lsp [--stdio]
+
+Options:
+  --stdio             Accepted for editor configuration compatibility (stdio
+                      is the only transport)
+  -h, --help          Show this help
+
+The server speaks Content-Length framed JSON-RPC on stdin/stdout and logs
+errors to stderr. It publishes well-formedness diagnostics plus XSD, RELAX
+NG and ISO Schematron validation findings, and serves completion, hover,
+documentSymbol, foldingRange, formatting and quick-fix codeAction requests.
+Schemas are discovered from xsi:schemaLocation /
+xsi:noNamespaceSchemaLocation, XML catalogs and workspace configuration
+(workspace/didChangeConfiguration). See docs/lsp.md for editor setup.
+
+Examples:
+  moxml lsp
+  moxml lsp --stdio
+";
+
 pub const VERIFY_USAGE: &str = "Usage: moxml verify <signed-xml> [--key <pem-file>] [--json]";
 
 pub const VERIFY_HELP: &str = "\
@@ -279,6 +347,8 @@ pub fn subcommand_help(command: &str) -> Option<&'static str> {
         "digest" => Some(DIGEST_HELP),
         "diff" => Some(DIFF_HELP),
         "format" => Some(FORMAT_HELP),
+        "fmt" => Some(FMT_HELP),
+        "lsp" => Some(LSP_HELP),
         "verify" => Some(VERIFY_HELP),
         _ => None,
     }

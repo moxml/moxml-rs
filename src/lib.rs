@@ -45,7 +45,11 @@ pub mod xsd_regex;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod formats;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod formatter;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod leptris_ffi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lsp;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native_raw;
 #[cfg(not(target_arch = "wasm32"))]

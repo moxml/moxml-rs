@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- a multi-line
+     comment -->
+<root id="r1">
+  <group>
+    <item id="i1">one</item>
+    <item id="i2">two</item>
+  </group>
+  <!-- single -->
+</root>

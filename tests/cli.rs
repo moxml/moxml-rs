@@ -63,7 +63,7 @@ fn help_and_version() {
     let text = stdout(&help);
     assert!(text.contains("moxml — command-line tool for the moxml XML processing model"));
     for command in [
-        "xpath", "validate", "c14n", "digest", "diff", "format", "verify",
+        "xpath", "validate", "c14n", "digest", "diff", "format", "fmt", "lsp", "verify",
     ] {
         assert!(text.contains(command), "help missing {command}: {text}");
     }
@@ -81,7 +81,7 @@ fn help_and_version() {
     assert_eq!(command_help.status.code(), Some(0));
     assert!(stdout(&command_help).contains("Evaluate an XPath 1.0 expression"));
     for command in [
-        "xpath", "validate", "c14n", "digest", "diff", "format", "verify",
+        "xpath", "validate", "c14n", "digest", "diff", "format", "fmt", "lsp", "verify",
     ] {
         let output = run(&[command, "--help"]);
         assert_eq!(output.status.code(), Some(0), "{command} --help");
@@ -914,4 +914,114 @@ fn verify_signature_with_and_without_key() {
     let bad_key_result = run(&["verify", path_str(&signed), "--key", path_str(&bad_key)]);
     assert_eq!(bad_key_result.status.code(), Some(1));
     assert!(stderr(&bad_key_result).contains("invalid key"));
+}
+
+#[test]
+fn fmt_stdin_and_options() {
+    let default = run_stdin(&["fmt", "-"], b"<root><a id=\"1\"/><b>two</b></root>");
+    assert_eq!(default.status.code(), Some(0));
+    assert_eq!(
+        stdout(&default),
+        "<root>\n  <a id=\"1\"/>\n  <b>two</b>\n</root>\n"
+    );
+
+    let no_file = run_stdin(&["fmt"], b"<root><a/></root>");
+    assert_eq!(no_file.status.code(), Some(0));
+    assert_eq!(stdout(&no_file), "<root>\n  <a/>\n</root>\n");
+
+    let four = run_stdin(&["fmt", "--indent", "4", "-"], b"<root><a/></root>");
+    assert_eq!(four.status.code(), Some(0));
+    assert_eq!(stdout(&four), "<root>\n    <a/>\n</root>\n");
+
+    let wrap = run_stdin(
+        &["fmt", "--attribute-wrap", "--sort-attributes", "-"],
+        b"<root><a z=\"1\" a=\"2\"/></root>",
+    );
+    assert_eq!(wrap.status.code(), Some(0));
+    assert_eq!(
+        stdout(&wrap),
+        "<root>\n  <a\n    a=\"2\"\n    z=\"1\"/>\n</root>\n"
+    );
+
+    let preserve = run_stdin(
+        &["fmt", "--preserve-whitespace", "-"],
+        b"<root> <a/> </root>\n",
+    );
+    assert_eq!(preserve.status.code(), Some(0));
+    assert_eq!(stdout(&preserve), "<root> <a/> </root>\n");
+
+    let check_ok = run_stdin(&["fmt", "--check", "-"], b"<root>\n  <a/>\n</root>\n");
+    assert_eq!(check_ok.status.code(), Some(0));
+    assert_eq!(stdout(&check_ok), "");
+
+    let check_dirty = run_stdin(&["fmt", "--check", "-"], b"<root><a/></root>");
+    assert_eq!(check_dirty.status.code(), Some(1));
+    assert_eq!(stdout(&check_dirty), "");
+
+    let invalid_indent = run_stdin(&["fmt", "--indent", "x", "-"], b"<root/>");
+    assert_eq!(invalid_indent.status.code(), Some(2));
+    assert!(stderr(&invalid_indent).contains("invalid --indent value"));
+
+    let too_large = run_stdin(&["fmt", "--indent", "65", "-"], b"<root/>");
+    assert_eq!(too_large.status.code(), Some(2));
+    assert!(stderr(&too_large).contains("--indent must be between 0 and 64"));
+
+    let broken = run_stdin(&["fmt", "-"], b"<root>");
+    assert_eq!(broken.status.code(), Some(1));
+    assert!(stderr(&broken).contains("cannot parse standard input"));
+
+    let unknown = run_stdin(&["fmt", "--bogus", "-"], b"<root/>");
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(stderr(&unknown).contains("unknown option '--bogus'"));
+}
+
+#[test]
+fn fmt_in_place_and_check_files() {
+    let doc = write_file("fmt_in_place.xml", "<root><a/></root>");
+    let in_place = run(&["fmt", path_str(&doc)]);
+    assert_eq!(in_place.status.code(), Some(0));
+    assert_eq!(stdout(&in_place), "");
+    assert_eq!(
+        fs::read_to_string(&doc).unwrap(),
+        "<root>\n  <a/>\n</root>\n"
+    );
+
+    let check_clean = run(&["fmt", "--check", path_str(&doc)]);
+    assert_eq!(check_clean.status.code(), Some(0));
+    assert_eq!(stdout(&check_clean), "");
+
+    let messy = write_file("fmt_messy.xml", "<root><a/></root>");
+    let check_dirty = run(&["fmt", "--check", path_str(&messy)]);
+    assert_eq!(check_dirty.status.code(), Some(1));
+    assert_eq!(stdout(&check_dirty), format!("{}\n", path_str(&messy)));
+    // --check never rewrites the file.
+    assert_eq!(fs::read_to_string(&messy).unwrap(), "<root><a/></root>");
+
+    // Multiple files: only the unformatted one is reported.
+    let clean = write_file("fmt_clean.xml", "<root>\n  <a/>\n</root>\n");
+    let multi = run(&["fmt", "--check", path_str(&clean), path_str(&messy)]);
+    assert_eq!(multi.status.code(), Some(1));
+    assert_eq!(stdout(&multi), format!("{}\n", path_str(&messy)));
+
+    let formatted_multi = run(&["fmt", path_str(&clean), path_str(&messy)]);
+    assert_eq!(formatted_multi.status.code(), Some(0));
+    assert_eq!(
+        fs::read_to_string(&messy).unwrap(),
+        "<root>\n  <a/>\n</root>\n"
+    );
+
+    let mixed_stdin = run_stdin(&["fmt", path_str(&clean), "-"], b"<root/>");
+    assert_eq!(mixed_stdin.status.code(), Some(2));
+    assert!(stderr(&mixed_stdin).contains("cannot be combined"));
+
+    let broken = write_file("fmt_broken.xml", "<root>");
+    let invalid = run(&["fmt", path_str(&broken)]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(stderr(&invalid).contains("cannot parse"));
+
+    let help = run(&["fmt", "--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(stdout(&help).contains("Deterministically pretty-print"));
+    assert_eq!(stdout(&run(&["help", "fmt"])), stdout(&help));
+    assert!(stdout(&run(&["help", "lsp"])).contains("language server"));
 }
