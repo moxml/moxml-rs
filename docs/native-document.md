@@ -231,6 +231,33 @@ Schemas outside this tier-1 subset validate laxly — the face never
 false-reports. The `xsd_structural` conformance family runs row-for-row
 through `tests/conformance.rs`.
 
+Schema compilation applies the Schema Component Constraints (#916):
+`Schema::compile`, `compile_file` and `compile_set` reject schemas
+with naming, occurrence, wildcard, annotation, identity-constraint,
+derivation, facet, reference, include/import and content-model
+violations through `moxml::xsd_constraints::check_schema` (the pure
+Rust mirror of moxml/moxml-ruby's `SchemaCheck`; findings are
+`"<rule>: <message>"` strings). Engine compile-error classes the
+facade re-evaluates (unsupported-pattern, UPA, facet applicability
+and lexical value, identity-constraint XPath subset, substitution
+group, derivation, annotation/include/import source errors) are
+classified by `xsd::untrusted_engine_error` and refuted when the
+constraint checker finds no violation, so valid schemas the engine
+rejects still compile. Engine lexical findings that schema pattern
+facets accept are dismissed.
+
+Schema version selection is exposed through `xsd::SchemaVersion`
+(`Auto`, `Xsd10`, `Xsd11`; `SchemaVersion::parse("auto" | "1.0" |
+"1.1")`) and the `compile_with_version`, `compile_file_with_version`
+and `compile_set_with_version` entry points; `Schema::version()`
+reports the effective version (`Auto` follows `vc:minVersion="1.1"`
+or `@version="1.1"`). XSD 1.1 core constructs — `xs:assert`,
+`xs:assertion`, `xs:alternative` conditional type assignment,
+`xs:openContent`/`xs:defaultOpenContent`, `xs:override` and the
+`explicitTimezone` facet — compile under the 1.1 selection, and the
+explicit 1.1 selection arms the engine's 1.1 processor dialect
+(`leptris_xsd_set_processor_dialect`).
+
 ## Feature combinations (native and wasm32)
 
 | Build | Features | Contents |
