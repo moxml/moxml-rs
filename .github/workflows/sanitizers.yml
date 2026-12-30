@@ -3,9 +3,13 @@
 #   asan-ubsan  Rust tests instrumented with AddressSanitizer
 #               (-Zsanitizer=address -Zbuild-std) while the vendored
 #               libleptris C engine is compiled with
-#               -fsanitize=address,undefined (via CFLAGS/CC=clang); the
-#               undefined-behavior runtime is linked into the test
-#               binaries with -C link-arg=-fsanitize=undefined.
+#               -fsanitize=address,undefined (via CFLAGS/CC=clang).
+#               Rust's ASan runtime (librustc-nightly_rt.asan.a) already
+#               carries the UBSan handlers, so the C objects' __ubsan_*
+#               references resolve against it; do not pass
+#               -fsanitize=undefined to the linker, which would also
+#               link clang's libclang_rt.ubsan_standalone and collide
+#               on duplicate __ubsan_* symbols.
 #   tsan        Rust tests instrumented with ThreadSanitizer
 #               (-Zsanitizer=thread -Zbuild-std) and the C engine with
 #               -fsanitize=thread, covering the crate, its FFI surfaces
@@ -58,7 +62,7 @@ jobs:
         env:
           CC: clang
           CXX: clang++
-          RUSTFLAGS: "-Zsanitizer=address -C linker=clang -C link-arg=-fsanitize=undefined"
+          RUSTFLAGS: "-Zsanitizer=address -C linker=clang"
           CFLAGS: "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
           CXXFLAGS: "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
           ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=1"
