@@ -41,6 +41,7 @@ pub mod xml_emitter;
 pub mod xml_utils;
 pub mod xpath;
 pub mod xsd;
+pub mod xsd_constraints;
 pub mod xsd_regex;
 
 #[cfg(not(target_arch = "wasm32"))]
