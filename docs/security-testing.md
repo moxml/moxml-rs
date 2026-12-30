@@ -134,7 +134,13 @@ compiled with matching sanitizer runtimes.
 
 | Job | Rust | C engine (libleptris/leptris) | Tests |
 | --- | --- | --- | --- |
-| `asan-ubsan` | `-Zsanitizer=address`, `-C linker=clang -C link-arg=-fsanitize=undefined` | `CC=clang`, `CFLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g` | `--lib --tests` (whole crate and integration/FFI suites) |
+| `asan-ubsan` | `-Zsanitizer=address`, `-C linker=clang` | `CC=clang`, `CFLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g` | `--lib --tests` (whole crate and integration/FFI suites) |
+
+Rust's ASan runtime (`librustc-nightly_rt.asan.a`) already ships the
+UBSan handlers, so the C objects' `__ubsan_*` references resolve against
+it; do not add `-C link-arg=-fsanitize=undefined` (that links clang's
+`libclang_rt.ubsan_standalone` too and collides on duplicate
+`__ubsan_*` symbols).
 | `tsan` | `-Zsanitizer=thread -C linker=clang` | `CC=clang`, `CFLAGS=-fsanitize=thread -fno-omit-frame-pointer -g` | `--lib` plus the FFI-heavy integration tests: `leptris_engine`, `html_face`, `xsd`, `c14n`, `conformance`, `attack_corpus` |
 
 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1`,
@@ -150,7 +156,7 @@ Local reproduction (Linux):
 rustup toolchain install nightly --component rust-src
 sudo apt-get install -y clang
 CC=clang CFLAGS="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g" \
-RUSTFLAGS="-Zsanitizer=address -C linker=clang -C link-arg=-fsanitize=undefined" \
+RUSTFLAGS="-Zsanitizer=address -C linker=clang" \
 ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
 cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu --lib --tests
 
