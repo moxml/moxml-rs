@@ -1,0 +1,1 @@
+<root a="1" b='two' c="a&amp;b&lt;c&quot;d" d="line1&#10;line2" e="tab&#9;end" f="  spaced  "><child x="" y="&#x41;"/></root>

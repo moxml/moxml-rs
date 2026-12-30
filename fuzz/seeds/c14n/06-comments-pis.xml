@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<!-- leading comment -->
+<?pi-before data?>
+<root><!-- inside --><?pi-inner x y?><a>text</a></root>
+<!-- trailing 1 -->
+<?pi-after?>

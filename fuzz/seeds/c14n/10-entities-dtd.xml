@@ -1,0 +1,2 @@
+<!DOCTYPE root [<!ENTITY who "World"><!ENTITY greet "Hello &who;">]>
+<root attr="&who;"><p>&greet;</p><q>&who; and &who;</q></root>

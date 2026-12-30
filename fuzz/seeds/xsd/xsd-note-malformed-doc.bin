@@ -1,0 +1,10 @@
+8<?xml version="1.0"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="note" type="t_note"/>
+  <xs:complexType name="t_note">
+    <xs:sequence>
+      <xs:element name="to" type="xs:string"/>
+    </xs:sequence>
+    <xs:attribute name="id" type="xs:ID"/>
+  </xs:complexType>
+</xs:schema><note><to>x</note>

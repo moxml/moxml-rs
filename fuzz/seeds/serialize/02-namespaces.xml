@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<root xmlns="urn:default" xmlns:p="urn:p" p:attr="pv">
+  <p:child xmlns:q="urn:q" q:x="1"><q:leaf>text</q:leaf></p:child>
+  <plain>no prefix here</plain>
+</root>

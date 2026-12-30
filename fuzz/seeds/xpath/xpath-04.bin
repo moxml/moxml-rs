@@ -1,0 +1,9 @@
++<?xml version="1.0"?>
+<root xmlns="urn:a" xmlns:p="urn:p" id="r">
+  <item id="i1" value="10">first</item>
+  <item id="i2" value="20">second</item>
+  <p:elem p:id="pe1">prefixed</p:elem>
+  <x:item xmlns:x="urn:x" x:value="30">ex</x:item>
+  <group><item value="5">third</item><other/></group>
+</root>
+//p:elem/@p:id
