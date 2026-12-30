@@ -448,18 +448,20 @@ enum TransformValue {
     Octets(Vec<u8>),
 }
 
-fn find_element_by_id(doc: &Document, id: &str) -> Option<NodeId> {
+fn find_element_by_id(doc: &Document, id: &str) -> SignatureResult<NodeId> {
+    let mut matches = Vec::new();
     let mut stack = vec![doc.root()];
     while let Some(node) = stack.pop() {
         if doc.node_kind(node).ok() == Some(NodeKind::Element) {
-            for attr in doc.attributes(node).ok()? {
+            for attr in doc.attributes(node).map_err(SignatureError::from)? {
                 let is_id_attr = (attr.name.namespace.as_deref()
                     == Some("http://www.w3.org/XML/1998/namespace")
                     && attr.name.local == "id")
                     || ((attr.name.namespace.is_none())
                         && (attr.name.local == "Id" || attr.name.local == "ID"));
                 if is_id_attr && attr.value == id {
-                    return Some(node);
+                    matches.push(node);
+                    break;
                 }
             }
             if let Ok(children) = doc.child_ids(node) {
@@ -469,7 +471,13 @@ fn find_element_by_id(doc: &Document, id: &str) -> Option<NodeId> {
             }
         }
     }
-    None
+    match matches.len() {
+        0 => Err(SignatureError::ReferenceNotFound(format!("#{id}"))),
+        1 => Ok(matches[0]),
+        n => Err(SignatureError::AmbiguousId(format!(
+            "{id:?} matches {n} elements"
+        ))),
+    }
 }
 
 fn resolve_reference(doc: &Document, uri: Option<&str>) -> SignatureResult<TransformValue> {
@@ -496,11 +504,7 @@ fn resolve_reference(doc: &Document, uri: Option<&str>) -> SignatureResult<Trans
         } else {
             fragment.to_string()
         };
-        let node = find_element_by_id(doc, &id).ok_or_else(|| {
-            SignatureError::Malformed(format!(
-                "Reference URI #{id:?} does not resolve to any element"
-            ))
-        })?;
+        let node = find_element_by_id(doc, &id)?;
         return Ok(TransformValue::Node {
             document: doc.clone(),
             root: node,
@@ -531,7 +535,7 @@ fn octets_to_node(bytes: &[u8]) -> SignatureResult<TransformValue> {
     })
 }
 
-fn is_descendant(doc: &Document, node: NodeId, ancestor: NodeId) -> bool {
+pub(crate) fn is_descendant(doc: &Document, node: NodeId, ancestor: NodeId) -> bool {
     let mut current = Some(node);
     while let Some(id) = current {
         if id == ancestor {
@@ -542,12 +546,38 @@ fn is_descendant(doc: &Document, node: NodeId, ancestor: NodeId) -> bool {
     false
 }
 
+/// The transform allowlist: enveloped-signature, base64 and the six
+/// supported canonicalization algorithms. Any other transform —
+/// XPath, XSLT, XInclude, arbitrary extension transforms — is refused
+/// rather than ignored: those can select or rewrite document content in
+/// ways the verifier cannot predict (the XML Signature "transform
+/// confusion" attack surface).
+pub(crate) fn is_allowed_transform(uri: &str) -> bool {
+    uri == ENVELOPED_SIGNATURE || uri == BASE64_TRANSFORM || is_c14n_uri(uri)
+}
+
+/// The document element a reference targets, when it resolves to one
+/// (URI `""`, `#xpointer(/)`, `#id` / `#xpointer(id('id'))`); `None` for
+/// an octet reference (no document subtree is covered).
+pub(crate) fn reference_target(
+    doc: &Document,
+    reference: &Reference,
+) -> SignatureResult<Option<NodeId>> {
+    match resolve_reference(doc, reference.uri.as_deref())? {
+        TransformValue::Node { root, .. } => Ok(Some(root)),
+        TransformValue::Octets(_) => Ok(None),
+    }
+}
+
 fn apply_transform(
     value: TransformValue,
     transform: &Transform,
     signature_element: Option<NodeId>,
 ) -> SignatureResult<TransformValue> {
     let uri = transform.algorithm.as_str();
+    if !is_allowed_transform(uri) {
+        return Err(SignatureError::UnsupportedTransform(uri.to_string()));
+    }
     if uri == ENVELOPED_SIGNATURE {
         let TransformValue::Node { mut document, root } = value else {
             return Err(SignatureError::Transform(
@@ -585,10 +615,7 @@ fn apply_transform(
             .map_err(|e| SignatureError::Canonicalization(e.to_string()))?;
         return Ok(TransformValue::Octets(out.into_bytes()));
     }
-    Err(SignatureError::UnknownAlgorithm {
-        category: "transform".into(),
-        uri: uri.to_string(),
-    })
+    Err(SignatureError::UnsupportedTransform(uri.to_string()))
 }
 
 fn final_octets(reference: &Reference, value: TransformValue) -> SignatureResult<Vec<u8>> {
@@ -764,4 +791,77 @@ pub(crate) fn c14n_signed_info(
     let opts = c14n_options(uri, inclusive_namespaces)?;
     canonicalize_node(document, signed_info_id, &opts)
         .map_err(|e| SignatureError::Canonicalization(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_with(uri: Option<&str>, transforms: Vec<&str>) -> Reference {
+        Reference::new(
+            uri.map(str::to_string),
+            transforms
+                .into_iter()
+                .map(|algorithm| Transform {
+                    algorithm: algorithm.into(),
+                    xpaths: Vec::new(),
+                    inclusive_namespaces: Vec::new(),
+                })
+                .collect(),
+            "http://www.w3.org/2001/04/xmlenc#sha256".into(),
+            String::new(),
+        )
+    }
+
+    #[test]
+    fn transform_allowlist_covers_only_the_supported_algorithms() {
+        for allowed in [
+            ENVELOPED_SIGNATURE,
+            BASE64_TRANSFORM,
+            C14N_10,
+            C14N_10_COMMENTS,
+            C14N_11,
+            C14N_11_COMMENTS,
+            EXC_C14N_10,
+            EXC_C14N_10_COMMENTS,
+        ] {
+            assert!(is_allowed_transform(allowed), "{allowed}");
+        }
+        for refused in [
+            "http://www.w3.org/TR/1999/REC-xpath-19991116",
+            "http://www.w3.org/TR/1999/REC-xslt-19991116",
+            "http://www.w3.org/2001/XInclude",
+            "urn:example:extension",
+        ] {
+            assert!(!is_allowed_transform(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn reference_digest_refuses_an_xpath_transform() {
+        let doc = Document::parse(b"<r><a>1</a></r>").unwrap();
+        let reference = reference_with(
+            None,
+            vec![
+                ENVELOPED_SIGNATURE,
+                "http://www.w3.org/TR/1999/REC-xpath-19991116",
+            ],
+        );
+        let err = compute_reference_digest(&doc, &reference, None).unwrap_err();
+        assert!(
+            matches!(err, SignatureError::UnsupportedTransform(_)),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn reference_resolution_refuses_a_duplicate_id_and_reports_missing_ids() {
+        let doc = Document::parse(br#"<r><a Id="x"/><b Id="x"/></r>"#).unwrap();
+        let duplicate = reference_with(Some("#x"), Vec::new());
+        let err = compute_reference_digest(&doc, &duplicate, None).unwrap_err();
+        assert!(matches!(err, SignatureError::AmbiguousId(_)), "{err}");
+        let missing = reference_with(Some("#nope"), Vec::new());
+        let err = compute_reference_digest(&doc, &missing, None).unwrap_err();
+        assert!(matches!(err, SignatureError::ReferenceNotFound(_)), "{err}");
+    }
 }

@@ -18,7 +18,10 @@ pub const DSIG_MORE_NS: &str = "http://www.w3.org/2001/04/xmldsig-more#";
 /// XML Signature failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureError {
-    UnknownAlgorithm { category: String, uri: String },
+    UnknownAlgorithm {
+        category: String,
+        uri: String,
+    },
     Signing(String),
     Verification(String),
     Transform(String),
@@ -26,6 +29,15 @@ pub enum SignatureError {
     Malformed(String),
     Key(String),
     Unsupported(String),
+    /// A transform is not on the verification allowlist (XPath, XSLT,
+    /// XInclude and extension transforms are refused, never ignored).
+    UnsupportedTransform(String),
+    /// A reference URI (or XPointer) does not resolve to a document
+    /// element.
+    ReferenceNotFound(String),
+    /// A reference Id resolves to more than one element: ambiguous
+    /// resolution is an XML Signature wrapping vector and is refused.
+    AmbiguousId(String),
     Document(String),
 }
 
@@ -42,6 +54,15 @@ impl std::fmt::Display for SignatureError {
             SignatureError::Malformed(m) => write!(f, "malformed signature: {m}"),
             SignatureError::Key(m) => write!(f, "key error: {m}"),
             SignatureError::Unsupported(m) => write!(f, "unsupported: {m}"),
+            SignatureError::UnsupportedTransform(uri) => {
+                write!(f, "unsupported transform: {uri}")
+            }
+            SignatureError::ReferenceNotFound(uri) => {
+                write!(f, "reference does not resolve: {uri}")
+            }
+            SignatureError::AmbiguousId(id) => {
+                write!(f, "ambiguous reference Id: {id}")
+            }
             SignatureError::Document(m) => write!(f, "document error: {m}"),
         }
     }
@@ -62,7 +83,8 @@ mod crypto;
 mod verify;
 
 pub use verify::{
-    verify, verify_with_key_map, ReferenceResult, SingleVerificationResult, VerificationResult,
+    verify, verify_with_key_map, Coverage, ReferenceResult, SingleVerificationResult,
+    VerificationCode, VerificationResult,
 };
 
 /// Options for signing a document.
