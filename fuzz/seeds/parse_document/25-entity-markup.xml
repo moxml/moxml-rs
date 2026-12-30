@@ -1,0 +1,2 @@
+<!DOCTYPE root [<!ENTITY e "<b>bold</b>">]>
+<root>&e;</root>
