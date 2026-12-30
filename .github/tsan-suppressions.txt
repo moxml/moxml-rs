@@ -1,0 +1,22 @@
+# ThreadSanitizer suppressions for the moxml-rs tsan lane.
+#
+# Known upstream engine data race (not moxml code): the vendored libleptris
+# C engine in the leptris crate (leptris 1.10.31, vendor/libleptris) fills
+# its HTML tag-id lookup tables on first use behind a non-atomic one-shot
+# guard:
+#
+#   vendor/libleptris/src/leptris/html/html_parse.c
+#     h_id_luts_init()      "static int done; if (done) return; done = 1; ..."
+#                           then writes h_dd_fence_lut[256] etc.
+#     html_parse_shared()   calls h_id_luts_init() on every parse
+#   Reported race site: html_parse.c:8294 (read of h_dd_fence_lut[oid] in
+#   html_parse_shared while another thread is writing the tables).
+#
+# moxml serializes the first HTML parse through std::sync::Once in
+# src/document/leptris_engine.rs (initialize_html_tables), so the moxml
+# Document::parse_html / parse_html4 API is race-free; this suppression is
+# for the re-exported leptris engine (moxml::leptris) and the remaining
+# engine-internal one-shot init. Remove when leptris makes h_id_luts_init
+# thread-safe (atomic or pthread_once).
+race:html_parse_shared
+race:h_id_luts_init

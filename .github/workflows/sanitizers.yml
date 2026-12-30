@@ -14,6 +14,11 @@
 #               (-Zsanitizer=thread -Zbuild-std) and the C engine with
 #               -fsanitize=thread, covering the crate, its FFI surfaces
 #               (leptris, XSD, HTML, c14n, conformance, attack corpus).
+#               TSAN_OPTIONS carries a narrow suppression file
+#               (.github/tsan-suppressions.txt) for the known upstream
+#               libleptris 1.10.31 HTML tag-id lookup table lazy-init
+#               race in html_parse_shared, so the lane proves moxml's own
+#               code race-free.
 #
 # Both run on Linux with nightly (the sanitizer runtimes and
 # -Zbuild-std need nightly + rust-src). They cover the crate and its
@@ -89,7 +94,7 @@ jobs:
           RUSTFLAGS: "-Zsanitizer=thread -C linker=clang"
           CFLAGS: "-fsanitize=thread -fno-omit-frame-pointer -g"
           CXXFLAGS: "-fsanitize=thread -fno-omit-frame-pointer -g"
-          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1:suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt"
         run: |
           cargo +nightly test -Zbuild-std --target "$SANITIZER_TARGET" \
             --lib \
