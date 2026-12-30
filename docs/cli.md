@@ -15,6 +15,8 @@ Commands:
   digest <file|->                 Print the canonical SHA-256 digest
   diff <a> <b>                    Report structural differences between two documents
   format <file|->                 Pretty-print a document
+  fmt [options] [FILE...]         Deterministically format XML (in place, stdout, or --check)
+  lsp [--stdio]                   Run the schema-aware XML language server
   verify <signed-xml>             Verify XML Signature (xmldsig-core) elements
 ```
 
@@ -254,6 +256,91 @@ preserved; empty elements serialize in long form (`<a></a>`).
 moxml format doc.xml
 moxml format doc.xml --indent 4
 ```
+
+## `moxml fmt`
+
+```
+moxml fmt [--indent <n>] [--attribute-wrap] [--sort-attributes]
+          [--preserve-whitespace] [--check] [FILE...]
+```
+
+Deterministic pretty-printer (`moxml::formatter`). Formatting is
+idempotent (`fmt(fmt(x)) == fmt(x)`) and round-trip safe: re-parsing the
+output yields the same elements, attributes, namespaces and significant
+character data.
+
+Modes:
+
+- `FILE...` — each file is formatted **in place** (a file whose
+  formatted form equals its current contents is not rewritten); no
+  output is printed.
+- no file, or `-` — read standard input and write the formatted document
+  to standard output. `-` cannot be combined with file arguments.
+- `--check` — do not write anything; print the path of each file that is
+  not already formatted (one per line) and exit `1`, or exit `0` when
+  every input is formatted. With standard input `--check` only sets the
+  exit status.
+
+Options:
+
+| option | effect |
+|---|---|
+| `--indent <n>` | Spaces per indentation level (default `2`; `0` disables indentation and whitespace normalisation; maximum `64`). |
+| `--attribute-wrap` | Place every attribute of a block-level element on its own line, indented one level deeper than the element. |
+| `--sort-attributes` | Sort attributes lexicographically by qualified name. Namespace declarations stay first, in document order. |
+| `--preserve-whitespace` | Do not add or remove whitespace anywhere (implies no indentation and no attribute wrapping). |
+
+Whitespace rules:
+
+- Element-only content (elements, comments and processing instructions,
+  with at most whitespace-only text between them) is re-indented: each
+  child goes on its own line and the inter-element whitespace is
+  normalised.
+- Mixed content and text-only content are preserved verbatim.
+- `xml:space="preserve"` disables whitespace normalisation for the
+  element and its descendants; a descendant `xml:space="default"`
+  re-enables formatting inside that descendant.
+- CDATA sections are never altered (a `]]>` inside a section is split
+  as `]]]]><![CDATA[>`).
+- Comments and processing instructions stay in place: on their own
+  lines in element-only content, inline inside mixed content; document
+  prolog/epilog comments and PIs are preserved.
+- Empty elements serialize in short form (`<a/>`); an element containing
+  only whitespace text keeps that text.
+- The XML declaration (as parsed), DOCTYPE (source spelling), prolog and
+  epilog are preserved. Attribute values escape `& < > "`, newline
+  (`&#10;`), carriage return (`&#13;`) and tab (`&#9;`) so values
+  round-trip exactly.
+
+Exit status: `0` success (with `--check`: everything is formatted), `1`
+on a parse/read/write error or unformatted input under `--check`, `2`
+usage error.
+
+```sh
+moxml fmt doc.xml
+moxml fmt --indent 4 --attribute-wrap doc.xml
+cat doc.xml | moxml fmt -
+moxml fmt --check src/*.xml
+```
+
+`moxml format` (single document to stdout, long-form empties) remains
+available for the earlier behaviour.
+
+## `moxml lsp`
+
+```
+moxml lsp [--stdio]
+```
+
+Runs the schema-aware XML language server over stdin/stdout (LSP 3.17,
+`Content-Length`-framed JSON-RPC). It publishes well-formedness
+diagnostics plus XSD, RELAX NG and ISO Schematron findings, and serves
+`completion`, `hover`, `documentSymbol`, `foldingRange`, `formatting`,
+quick-fix `codeAction` and `workspace/didChangeConfiguration`. See
+[lsp.md](lsp.md) for capabilities, configuration and editor setup.
+
+Exit status: `0` after a clean `shutdown`/`exit`, `1` on a protocol or
+I/O error or an `exit` without `shutdown`, `2` usage error.
 
 ## `moxml verify`
 
