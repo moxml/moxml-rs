@@ -1,0 +1,97 @@
+# Sanitizer gates (#925; see docs/security-testing.md).
+#
+#   asan-ubsan  Rust tests instrumented with AddressSanitizer
+#               (-Zsanitizer=address -Zbuild-std) while the vendored
+#               libleptris C engine is compiled with
+#               -fsanitize=address,undefined (via CFLAGS/CC=clang); the
+#               undefined-behavior runtime is linked into the test
+#               binaries with -C link-arg=-fsanitize=undefined.
+#   tsan        Rust tests instrumented with ThreadSanitizer
+#               (-Zsanitizer=thread -Zbuild-std) and the C engine with
+#               -fsanitize=thread, covering the crate, its FFI surfaces
+#               (leptris, XSD, HTML, c14n, conformance, attack corpus).
+#
+# Both run on Linux with nightly (the sanitizer runtimes and
+# -Zbuild-std need nightly + rust-src). They cover the crate and its
+# FFI tests; the Ruby bindings' GC.stress harness lives in moxml-ruby.
+
+name: Sanitizers
+
+on:
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "Cargo.toml"
+      - "build.rs"
+      - ".github/workflows/sanitizers.yml"
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitizers-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SANITIZER_TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  asan-ubsan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Install clang for the C engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+      - name: ASan + UBSan test suite
+        env:
+          CC: clang
+          CXX: clang++
+          RUSTFLAGS: "-Zsanitizer=address -C linker=clang -C link-arg=-fsanitize=undefined"
+          CFLAGS: "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
+          CXXFLAGS: "-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
+          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          cargo +nightly test -Zbuild-std --target "$SANITIZER_TARGET" --lib --tests
+
+  tsan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - name: Install clang for the C engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+      - name: ThreadSanitizer test suite (crate + FFI tests)
+        env:
+          CC: clang
+          CXX: clang++
+          RUSTFLAGS: "-Zsanitizer=thread -C linker=clang"
+          CFLAGS: "-fsanitize=thread -fno-omit-frame-pointer -g"
+          CXXFLAGS: "-fsanitize=thread -fno-omit-frame-pointer -g"
+          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+        run: |
+          cargo +nightly test -Zbuild-std --target "$SANITIZER_TARGET" \
+            --lib \
+            --test leptris_engine \
+            --test html_face \
+            --test xsd \
+            --test c14n \
+            --test conformance \
+            --test attack_corpus

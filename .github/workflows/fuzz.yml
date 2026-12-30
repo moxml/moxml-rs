@@ -1,39 +1,153 @@
-# Bounded cargo-fuzz runs over the parser, C14N and XPath targets
-# (fuzz/README.md). Weekly and on manual dispatch, not on every push:
-# libFuzzer needs nightly and the sanitizer build is slow.
+# Fuzz targets and the differential oracle harness (#925; see
+# fuzz/README.md, differential/README.md and docs/security-testing.md).
+#
+# Nightly (and manual dispatch):
+#   * every cargo-fuzz target runs a bounded mutation soak seeded from
+#     the committed fuzz/seeds/<target>/ plus the persisted corpus
+#     (fuzz/corpus/<target>/, cached between nights and uploaded as an
+#     artifact);
+#   * the differential harness runs a fresh-seed mutation soak against
+#     the oracle engines (libxml2 via lxml, expat via pyexpat) and
+#     fails on any divergence not explained by dispositions.tsv.
+#
+# Pull requests: a short smoke lane (paths-filtered to the parser,
+# serializer, fuzz and differential surfaces) runs every fuzz target
+# for a few seconds and the deterministic seeded differential suite
+# (seed 1, 4 mutants per seed).
+
 name: Fuzz
 
 on:
   schedule:
-    - cron: "23 3 * * 1"
+    - cron: "23 3 * * *"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "src/**"
+      - "fuzz/**"
+      - "differential/**"
+      - "Cargo.toml"
+      - ".github/workflows/fuzz.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: fuzz-${{ github.ref }}
+  group: fuzz-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  FUZZ_TARGETS: parse_document c14n xpath xsd relaxng serialize html xslt
 
 jobs:
   fuzz:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        target: [parse_document, c14n, xpath]
+        target: [parse_document, c14n, xpath, xsd, relaxng, serialize, html, xslt]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
+      - name: Restore persisted corpus
+        uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
       - name: Fuzz ${{ matrix.target }}
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=120 -max_len=8192
+        run: |
+          mkdir -p "fuzz/corpus/${{ matrix.target }}"
+          cp fuzz/seeds/${{ matrix.target }}/* "fuzz/corpus/${{ matrix.target }}/"
+          cargo fuzz run ${{ matrix.target }} -- \
+            -max_total_time=300 -max_len=8192 -rss_limit_mb=4096
+      - name: Upload corpus
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: fuzz/corpus/${{ matrix.target }}
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-artifacts-${{ matrix.target }}
           path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+
+  differential:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install oracle dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-lxml libxml2-utils
+          python3 -I -c "import lxml.etree; print('lxml/libxml2', lxml.etree.LXML_VERSION, lxml.etree.LIBXML_VERSION)"
+          xmllint --version
+      - name: Differential mutation soak (fresh seed nightly)
+        env:
+          MOXML_DIFF_REQUIRE_ORACLES: "1"
+        run: |
+          cargo run --release --manifest-path differential/Cargo.toml \
+            --bin moxml-differential -- \
+            --require-oracles \
+            --seed "${{ github.run_number }}" \
+            --mutants 16 \
+            --time 900 \
+            --report-dir differential-report
+      - name: Upload differential report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: differential-report
+          path: differential-report
+          if-no-files-found: ignore
+
+  smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Short fuzz smoke over every target
+        run: |
+          for target in $FUZZ_TARGETS; do
+            mkdir -p "fuzz/corpus/$target"
+            cp fuzz/seeds/"$target"/* "fuzz/corpus/$target/"
+            echo "::group::fuzz $target"
+            cargo fuzz run "$target" -- -max_total_time=15 -max_len=4096 -rss_limit_mb=4096
+            echo "::endgroup::"
+          done
+      - name: Install differential oracle dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-lxml libxml2-utils
+      - name: Differential smoke (deterministic seed 1, 4 mutants)
+        env:
+          MOXML_DIFF_REQUIRE_ORACLES: "1"
+          MOXML_DIFF_REPORT_DIR: differential-report
+        run: cargo test --manifest-path differential/Cargo.toml --test differential -- --nocapture
+      - name: Differential fuzz-regression replay
+        run: cargo test --manifest-path differential/Cargo.toml --test fuzz_regressions -- --nocapture
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-smoke-artifacts
+          path: |
+            fuzz/artifacts
+            differential-report
           if-no-files-found: ignore
