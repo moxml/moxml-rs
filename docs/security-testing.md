@@ -135,20 +135,26 @@ compiled with matching sanitizer runtimes.
 | Job | Rust | C engine (libleptris/leptris) | Tests |
 | --- | --- | --- | --- |
 | `asan-ubsan` | `-Zsanitizer=address`, `-C linker=clang` | `CC=clang`, `CFLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g` | `--lib --tests` (whole crate and integration/FFI suites) |
+| `tsan` | `-Zsanitizer=thread -C linker=clang` | `CC=clang`, `CFLAGS=-fsanitize=thread -fno-omit-frame-pointer -g` | `--lib` plus the FFI-heavy integration tests: `leptris_engine`, `html_face`, `xsd`, `c14n`, `conformance`, `attack_corpus` |
 
 Rust's ASan runtime (`librustc-nightly_rt.asan.a`) already ships the
 UBSan handlers, so the C objects' `__ubsan_*` references resolve against
 it; do not add `-C link-arg=-fsanitize=undefined` (that links clang's
 `libclang_rt.ubsan_standalone` too and collides on duplicate
 `__ubsan_*` symbols).
-| `tsan` | `-Zsanitizer=thread -C linker=clang` | `CC=clang`, `CFLAGS=-fsanitize=thread -fno-omit-frame-pointer -g` | `--lib` plus the FFI-heavy integration tests: `leptris_engine`, `html_face`, `xsd`, `c14n`, `conformance`, `attack_corpus` |
 
 `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1`,
 `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` and
-`TSAN_OPTIONS=halt_on_error=1` make any finding fatal. The lanes run on
-pull requests touching `src/**`, `tests/**`, `Cargo.toml`, `build.rs`
-or the workflow, on pushes to `main`, weekly on a schedule, and on
-manual dispatch.
+`TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=<repo>/.github/tsan-suppressions.txt`
+make any finding fatal. The TSan suppressions file carries one narrow
+upstream disposition: the vendored libleptris 1.10.31 HTML tag-id lookup
+table lazy-init race (`h_id_luts_init` / `html_parse_shared`,
+`vendor/libleptris/src/leptris/html/html_parse.c:8294`), so the lane
+proves moxml's own code race-free; moxml itself also guards the first
+HTML parse with `std::sync::Once` (see §5). The lanes run on pull
+requests touching `src/**`, `tests/**`, `Cargo.toml`, `build.rs` or the
+workflow, on pushes to `main`, weekly on a schedule, and on manual
+dispatch.
 
 Local reproduction (Linux):
 
@@ -162,7 +168,7 @@ cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu --lib --tests
 
 CC=clang CFLAGS="-fsanitize=thread -fno-omit-frame-pointer -g" \
 RUSTFLAGS="-Zsanitizer=thread -C linker=clang" \
-TSAN_OPTIONS=halt_on_error=1 \
+TSAN_OPTIONS="halt_on_error=1:suppressions=$PWD/.github/tsan-suppressions.txt" \
 cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu \
   --lib --test leptris_engine --test html_face --test xsd --test c14n \
   --test conformance --test attack_corpus
@@ -191,15 +197,21 @@ cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu \
   directly with no injected whitespace (`src/xpath.rs`), pinned by the
   `xpath::tests::prolog_*` unit tests and the differential corpus seed
   `06-comments-pis.xml`.
-- **HTML tag-id table lazy-init race (fixed).** The `tsan` lane found a
-  data race in the vendored libleptris HTML parser: `h_id_luts_init`
-  fills the tag-id lookup tables behind a non-atomic `static int done`
-  guard, so concurrent `Document::parse_html` / `parse_html4` calls
-  racing on the cold cache read partially initialized tables. moxml now
-  serializes the first HTML parse through `std::sync::Once` in
-  `src/document/leptris_engine.rs` (`initialize_html_tables`), pinned
-  by `html_face::concurrent_first_html_parse_is_thread_safe` under
-  ThreadSanitizer.
+- **HTML tag-id table lazy-init race (moxml guarded, upstream
+  disposition).** The `tsan` lane found a data race in the vendored
+  libleptris HTML parser (leptris 1.10.31): `h_id_luts_init` fills the
+  tag-id lookup tables behind a non-atomic `static int done` guard, so
+  concurrent `Document::parse_html` / `parse_html4` calls racing on the
+  cold cache read partially initialized tables
+  (`vendor/libleptris/src/leptris/html/html_parse.c:8294` in
+  `html_parse_shared`). moxml serializes the first HTML parse through
+  `std::sync::Once` in `src/document/leptris_engine.rs`
+  (`initialize_html_tables`), pinned by
+  `html_face::concurrent_first_html_parse_is_thread_safe` under
+  ThreadSanitizer; direct callers of the re-exported `moxml::leptris`
+  engine are covered by the narrow suppression in
+  `.github/tsan-suppressions.txt`, to be removed when leptris makes the
+  initializer thread-safe.
 - **XSLT stylesheet validation (fixed).** The PR smoke fuzz lane found
   an ASan crash in the `xslt` target: a malformed stylesheet with an
   unbound `xsl` prefix reached libleptris's lenient XSLT parser and

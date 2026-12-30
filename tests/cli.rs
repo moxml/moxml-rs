@@ -36,7 +36,17 @@ fn run_stdin(args: &[&str], input: &[u8]) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.as_mut().unwrap().write_all(input).unwrap();
+    if let Some(stdin) = child.stdin.as_mut() {
+        if let Err(err) = stdin.write_all(input) {
+            // The child may reject its arguments and exit before reading
+            // stdin (e.g. `fmt file -`); a BrokenPipe here is expected.
+            assert_eq!(
+                err.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "writing test stdin: {err}"
+            );
+        }
+    }
     child.wait_with_output().unwrap()
 }
 
