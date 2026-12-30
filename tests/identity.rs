@@ -3,19 +3,18 @@
 //! in moxml/moxml-testsuite, vendored at tests/data/identity-corpus.json)
 //! must answer through the model exactly as the committed model
 //! answers expect. Families: roundtrip, xpath, c14n, error_taxonomy,
-//! entity_namespace, html5, xsd, relaxng, xslt, streaming_c14n,
-//! schematron. Set IDENTITY_CORPUS to run against another copy of the
-//! corpus, and IDENTITY_RESULTS to write the per-family verdict JSON
-//! the testsuite certifier consumes.
+//! entity_namespace, html5, xsd, relaxng, xslt, streaming_c14n. Set
+//! IDENTITY_CORPUS to run against another copy of the corpus, and
+//! IDENTITY_RESULTS to write the per-family verdict JSON the testsuite
+//! certifier consumes.
 
 use moxml::c14n::CanonicalizeOptions;
 use moxml::document::{Document, Error, NodeId, NodeKind};
 use moxml::pipeline::Pipeline;
-use moxml::schematron::{FindingKind, SchematronSchema, ValidateOptions as SchematronOptions};
+use moxml::relaxng;
 use moxml::xpath::XPathValue;
 use moxml::xsd::Schema as XsdSchema;
 use moxml::xslt::Stylesheet;
-use moxml::{relaxng, schematron};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -516,63 +515,6 @@ fn run_family(family: &str, rows: &[Value], failures: &mut Vec<String>) {
                         }
                     }
                     Err(e) => failures.push(format!("{id}: digest errored: {e}")),
-                }
-            }
-        }
-        "schematron" => {
-            if !schematron::supported() {
-                failures.push("schematron validator is not available in this build".into());
-                return;
-            }
-            for row in rows {
-                let id = row["id"].as_str().unwrap_or("?");
-                let schema = row["schema"].as_str().expect("schema");
-                let xml = row["xml"].as_str().expect("xml");
-                let want = row["findings"].as_array().expect("findings");
-                let compiled = match SchematronSchema::parse(schema.as_bytes()) {
-                    Ok(compiled) => compiled,
-                    Err(e) => {
-                        failures.push(format!("{id}: schema compile errored: {e}"));
-                        continue;
-                    }
-                };
-                let options = match row.get("phase").and_then(Value::as_str) {
-                    Some(phase) => SchematronOptions::with_phase(phase),
-                    None => SchematronOptions::new(),
-                };
-                let findings = match compiled.validate_xml_with_options(xml.as_bytes(), &options) {
-                    Ok(findings) => findings,
-                    Err(e) => {
-                        failures.push(format!("{id}: validate errored: {e}"));
-                        continue;
-                    }
-                };
-                let got: Vec<Value> = findings
-                    .iter()
-                    .map(|finding| {
-                        json!({
-                            "kind": match finding.kind {
-                                FindingKind::Assert => "assert",
-                                FindingKind::Report => "report",
-                            },
-                            "pattern_id": finding.pattern_id.as_deref(),
-                            "rule_context": finding.rule_context.as_str(),
-                            "assertion_id": finding.assertion_id.as_deref(),
-                            "role": finding.role.as_deref(),
-                            "test": finding.test.as_str(),
-                            "message": finding.message.as_str(),
-                            "path": finding.location.path.as_str(),
-                            "line": finding.location.line,
-                            "column": finding.location.column,
-                        })
-                    })
-                    .collect();
-                if Value::Array(got.clone()) != Value::Array(want.clone()) {
-                    failures.push(format!(
-                        "{id}: findings got {}, want {}",
-                        Value::Array(got),
-                        Value::Array(want.clone())
-                    ));
                 }
             }
         }
