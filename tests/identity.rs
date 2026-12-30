@@ -3,10 +3,10 @@
 //! in moxml/moxml-testsuite, vendored at tests/data/identity-corpus.json)
 //! must answer through the model exactly as the committed model
 //! answers expect. Families: roundtrip, xpath, c14n, error_taxonomy,
-//! entity_namespace, html5, xsd, relaxng, xslt, streaming_c14n. Set
-//! IDENTITY_CORPUS to run against another copy of the corpus, and
-//! IDENTITY_RESULTS to write the per-family verdict JSON the testsuite
-//! certifier consumes.
+//! entity_namespace, html5, xsd, relaxng, xslt, streaming_c14n, yaml,
+//! json, toml. Set IDENTITY_CORPUS to run against another copy of the
+//! corpus, and IDENTITY_RESULTS to write the per-family verdict JSON
+//! the testsuite certifier consumes.
 
 use moxml::c14n::CanonicalizeOptions;
 use moxml::document::{Document, Error, NodeId, NodeKind};
@@ -15,6 +15,7 @@ use moxml::relaxng;
 use moxml::xpath::XPathValue;
 use moxml::xsd::Schema as XsdSchema;
 use moxml::xslt::Stylesheet;
+use moxml::{json, toml, yaml};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -27,6 +28,65 @@ fn corpus_path() -> std::path::PathBuf {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/data/identity-corpus.json"
         )),
+    }
+}
+
+/// The JSON-representable data model the yaml, json and toml rows are
+/// committed in: a YAML/JSON value (yeptris's `Value`) as plain JSON.
+fn yeptris_value_to_json(value: &yaml::Value) -> Result<Value, String> {
+    match value {
+        yaml::Value::Null => Ok(Value::Null),
+        yaml::Value::Bool(b) => Ok(Value::Bool(*b)),
+        yaml::Value::Number(number) => match number {
+            yaml::Number::I64(i) => Ok(json!(i)),
+            yaml::Number::U64(u) => Ok(json!(u)),
+            yaml::Number::F64(f) => serde_json::Number::from_f64(*f)
+                .map(Value::Number)
+                .ok_or_else(|| format!("non-finite number {f}")),
+        },
+        yaml::Value::String(s) => Ok(Value::String(s.clone())),
+        yaml::Value::Sequence(items) => items
+            .iter()
+            .map(yeptris_value_to_json)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        yaml::Value::Mapping(mapping) => {
+            let mut out = serde_json::Map::new();
+            for (key, item) in &mapping.0 {
+                let yaml::Value::String(name) = key else {
+                    return Err(format!("non-string mapping key {key:?}"));
+                };
+                out.insert(name.clone(), yeptris_value_to_json(item)?);
+            }
+            Ok(Value::Object(out))
+        }
+        yaml::Value::Tagged(tagged) => yeptris_value_to_json(&tagged.value),
+    }
+}
+
+/// A TOML value (teptris's `Value`) as plain JSON: tables are objects,
+/// floats keep their numeric value, datetimes their TOML spelling.
+fn toml_value_to_json(value: &toml::Value) -> Result<Value, String> {
+    match value {
+        toml::Value::String(s) => Ok(Value::String(s.clone())),
+        toml::Value::Integer(i) => Ok(json!(i)),
+        toml::Value::Float(f) => serde_json::Number::from_f64(*f)
+            .map(Value::Number)
+            .ok_or_else(|| format!("non-finite number {f}")),
+        toml::Value::Boolean(b) => Ok(Value::Bool(*b)),
+        toml::Value::Datetime(datetime) => Ok(Value::String(datetime.to_string())),
+        toml::Value::Array(items) => items
+            .iter()
+            .map(toml_value_to_json)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        toml::Value::Table(table) => {
+            let mut out = serde_json::Map::new();
+            for (key, item) in table.iter() {
+                out.insert(key.to_string(), toml_value_to_json(item)?);
+            }
+            Ok(Value::Object(out))
+        }
     }
 }
 
@@ -185,6 +245,139 @@ fn element_observations(doc: &Document, id: NodeId) -> Result<(Vec<Value>, Vec<V
         }
     }
     Ok((elements, attributes))
+}
+
+/// The yaml and json families (yeptris values): `value` rows parse to
+/// the committed JSON value and round-trip through the serializer
+/// (bytes are not pinned), `documents` rows answer the ordered YAML
+/// stream, and `reject` rows must fail to parse.
+fn run_yeptris_family(
+    rows: &[Value],
+    failures: &mut Vec<String>,
+    parse: fn(&str) -> yaml::Result<yaml::Value>,
+    serialize: fn(&yaml::Value) -> yaml::Result<String>,
+) {
+    for row in rows {
+        let id = row["id"].as_str().unwrap_or("?");
+        let input = row["input"].as_str().expect("input");
+        if row["reject"].as_bool() == Some(true) {
+            if let Ok(value) = parse(input) {
+                failures.push(format!(
+                    "{id}: parsed without error, want rejection ({value:?})"
+                ));
+            }
+            continue;
+        }
+        if let Some(expected) = row.get("documents") {
+            match yaml::parse_stream(input) {
+                Ok(values) => {
+                    let mut got_rows = Vec::with_capacity(values.len());
+                    let mut ok = true;
+                    for value in &values {
+                        match yeptris_value_to_json(value) {
+                            Ok(got) => got_rows.push(got),
+                            Err(e) => {
+                                failures.push(format!("{id}: {e}"));
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        let got = Value::Array(got_rows);
+                        if &got != expected {
+                            failures.push(format!("{id}: documents got {got}, want {expected}"));
+                        }
+                    }
+                }
+                Err(e) => failures.push(format!("{id}: parse_stream errored: {e}")),
+            }
+            continue;
+        }
+        let expected = &row["value"];
+        let parsed = match parse(input) {
+            Ok(value) => value,
+            Err(e) => {
+                failures.push(format!("{id}: parse errored: {e}"));
+                continue;
+            }
+        };
+        match yeptris_value_to_json(&parsed) {
+            Ok(got) => {
+                if &got != expected {
+                    failures.push(format!("{id}: got {got}, want {expected}"));
+                    continue;
+                }
+            }
+            Err(e) => {
+                failures.push(format!("{id}: {e}"));
+                continue;
+            }
+        }
+        match serialize(&parsed).and_then(|text| parse(&text)) {
+            Ok(back) => match yeptris_value_to_json(&back) {
+                Ok(got) => {
+                    if &got != expected {
+                        failures.push(format!("{id}: round-trip got {got}, want {expected}"));
+                    }
+                }
+                Err(e) => failures.push(format!("{id}: round-trip {e}")),
+            },
+            Err(e) => failures.push(format!("{id}: round-trip errored: {e}")),
+        }
+    }
+}
+
+/// The toml family: `value` rows parse to the committed JSON value
+/// (the root table) and round-trip through the serializer (bytes are
+/// not pinned); `reject` rows must fail to parse.
+fn run_toml_family(rows: &[Value], failures: &mut Vec<String>) {
+    for row in rows {
+        let id = row["id"].as_str().unwrap_or("?");
+        let input = row["input"].as_str().expect("input");
+        if row["reject"].as_bool() == Some(true) {
+            if let Ok(value) = toml::parse(input) {
+                failures.push(format!(
+                    "{id}: parsed without error, want rejection ({value:?})"
+                ));
+            }
+            continue;
+        }
+        let expected = &row["value"];
+        let parsed = match toml::parse(input) {
+            Ok(value) => value,
+            Err(e) => {
+                failures.push(format!("{id}: parse errored: {e}"));
+                continue;
+            }
+        };
+        match toml_value_to_json(&parsed) {
+            Ok(got) => {
+                if &got != expected {
+                    failures.push(format!("{id}: got {got}, want {expected}"));
+                    continue;
+                }
+            }
+            Err(e) => {
+                failures.push(format!("{id}: {e}"));
+                continue;
+            }
+        }
+        match toml::serialize(&parsed) {
+            Ok(text) => match toml::parse(&text) {
+                Ok(back) => match toml_value_to_json(&back) {
+                    Ok(got) => {
+                        if &got != expected {
+                            failures.push(format!("{id}: round-trip got {got}, want {expected}"));
+                        }
+                    }
+                    Err(e) => failures.push(format!("{id}: round-trip {e}")),
+                },
+                Err(e) => failures.push(format!("{id}: round-trip errored: {e}")),
+            },
+            Err(e) => failures.push(format!("{id}: serialize errored: {e}")),
+        }
+    }
 }
 
 fn run_family(family: &str, rows: &[Value], failures: &mut Vec<String>) {
@@ -518,6 +711,9 @@ fn run_family(family: &str, rows: &[Value], failures: &mut Vec<String>) {
                 }
             }
         }
+        "yaml" => run_yeptris_family(rows, failures, yaml::parse, yaml::serialize),
+        "json" => run_yeptris_family(rows, failures, json::parse, json::serialize),
+        "toml" => run_toml_family(rows, failures),
         other => failures.push(format!("unknown family {other}")),
     }
 }
