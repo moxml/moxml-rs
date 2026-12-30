@@ -106,7 +106,7 @@ pub struct Schema {
     elements: HashMap<NameKey, ElementDecl>,
     attributes: HashMap<NameKey, AttributeDecl>,
     complex_types: HashMap<NameKey, ComplexType>,
-    simple_types: HashMap<NameKey, NameKey>,
+    simple_types: HashMap<NameKey, SimpleTypeDecl>,
     version: String,
     path: Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -515,7 +515,7 @@ impl Schema {
             )));
         }
         let text = doc.text(id).unwrap_or_default();
-        if let Some(type_key) = decl.inline_simple_base.as_ref().or(decl.type_ref.as_ref()) {
+        if let Some(type_key) = decl.simple_base() {
             self.validate_simple_value(type_key, &text, &decl.qname, errors);
         }
     }
@@ -542,8 +542,10 @@ impl Schema {
             }
             return;
         }
-        if let Some(base) = self.simple_types.get(type_key) {
-            self.validate_simple_value(base, value, element, errors);
+        if let Some(decl) = self.simple_types.get(type_key) {
+            if let Some(base) = &decl.base {
+                self.validate_simple_value(base, value, element, errors);
+            }
         }
     }
 
@@ -561,7 +563,7 @@ impl Schema {
             }
             let key = NameKey::from_qname(&attr.name);
             if let Some(decl) = ct.attributes.iter().find(|a| a.qname == key) {
-                if let Some(tk) = decl.inline_simple_base.as_ref().or(decl.type_ref.as_ref()) {
+                if let Some(tk) = decl.simple_base() {
                     self.validate_simple_value(tk, &attr.value, &key, errors);
                 }
                 continue;
@@ -577,9 +579,7 @@ impl Schema {
                 match wc.process {
                     ProcessContents::Strict => {
                         if let Some(decl) = self.attributes.get(&key) {
-                            if let Some(tk) =
-                                decl.inline_simple_base.as_ref().or(decl.type_ref.as_ref())
-                            {
+                            if let Some(tk) = decl.simple_base() {
                                 self.validate_simple_value(tk, &attr.value, &key, errors);
                             }
                         } else {
@@ -591,9 +591,7 @@ impl Schema {
                     }
                     ProcessContents::Lax => {
                         if let Some(decl) = self.attributes.get(&key) {
-                            if let Some(tk) =
-                                decl.inline_simple_base.as_ref().or(decl.type_ref.as_ref())
-                            {
+                            if let Some(tk) = decl.simple_base() {
                                 self.validate_simple_value(tk, &attr.value, &key, errors);
                             }
                         }
@@ -850,6 +848,323 @@ fn native_validate(native: &NativeSchema, doc: &Document) -> Vec<ValidationError
     errors
 }
 
+/// Read-only description of an XSD element declaration, for completion
+/// and hover (exposed for tooling such as `moxml::lsp`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ElementInfo {
+    /// Local name of the element.
+    pub name: String,
+    /// Namespace of the declaration (`targetNamespace` when qualified).
+    pub namespace: Option<String>,
+    /// Referenced type name (`xs:string`, a schema type, or the base of
+    /// an inline `xs:simpleType`); `None` for an anonymous complex type.
+    pub type_name: Option<String>,
+    /// `xs:annotation/xs:documentation` text, when present.
+    pub documentation: Option<String>,
+    /// Allowed child element local names in content-model order
+    /// (substitution-group members included).
+    pub children: Vec<String>,
+    /// Attribute declarations on this element, in declaration order.
+    pub attributes: Vec<AttributeInfo>,
+    /// Enumeration facet values for a simple-typed element.
+    pub enumerations: Vec<String>,
+}
+
+/// Read-only description of an XSD attribute declaration.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AttributeInfo {
+    /// Local name of the attribute.
+    pub name: String,
+    /// Namespace of the declaration, when the attribute is qualified.
+    pub namespace: Option<String>,
+    /// Whether the attribute is `use="required"`.
+    pub required: bool,
+    /// Referenced (or inline base) type name.
+    pub type_name: Option<String>,
+    /// `xs:annotation/xs:documentation` text, when present.
+    pub documentation: Option<String>,
+    /// Enumeration facet values of the attribute's simple type.
+    pub enumerations: Vec<String>,
+}
+
+impl Schema {
+    /// Local names of the globally declared elements, sorted.
+    pub fn root_elements(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.elements.keys().map(|key| key.local.clone()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Completion/hover description of an element declaration, matched
+    /// by local name (global declarations first, then inline
+    /// declarations in content models).
+    pub fn element_info(&self, local: &str) -> Option<ElementInfo> {
+        let decl = self.find_element_decl(local)?;
+        let complex = decl.inline_complex.as_deref().or_else(|| {
+            decl.type_ref
+                .as_ref()
+                .and_then(|key| self.complex_types.get(key))
+        });
+        let type_name = decl
+            .type_ref
+            .as_ref()
+            .or_else(|| {
+                decl.inline_simple
+                    .as_ref()
+                    .and_then(|decl| decl.base.as_ref())
+            })
+            .map(|key| self.display_type_name(key));
+        let mut info = ElementInfo {
+            name: decl.qname.local.clone(),
+            namespace: decl.qname.ns.clone(),
+            type_name,
+            documentation: decl.documentation.clone(),
+            ..ElementInfo::default()
+        };
+        if let Some(ct) = complex {
+            info.children = self.child_element_names(ct);
+            info.attributes = ct
+                .attributes
+                .iter()
+                .map(|attribute| self.attribute_info(attribute))
+                .collect();
+            if info.documentation.is_none() {
+                info.documentation = ct.documentation.clone();
+            }
+        } else {
+            if let Some(inline) = &decl.inline_simple {
+                info.enumerations = inline.enumerations.clone();
+                if info.documentation.is_none() {
+                    info.documentation = inline.documentation.clone();
+                }
+            }
+            if info.enumerations.is_empty() {
+                if let Some(key) = decl.simple_base() {
+                    info.enumerations = self.simple_type_enumerations(key);
+                }
+            }
+            if info.documentation.is_none() {
+                if let Some(base) = decl.simple_base() {
+                    info.documentation = self
+                        .simple_types
+                        .get(base)
+                        .and_then(|simple| simple.documentation.clone());
+                }
+            }
+        }
+        Some(info)
+    }
+
+    /// Enumeration facet values declared by the named simple type (a
+    /// schema simple type or `xs:NAME` builtin; unknown types answer
+    /// empty).
+    pub fn enumerations(&self, type_name: &str) -> Vec<String> {
+        let key = if let Some(local) = type_name.strip_prefix("xs:") {
+            NameKey {
+                ns: Some(XSD_NS.to_string()),
+                local: local.to_string(),
+            }
+        } else {
+            let candidate = NameKey {
+                ns: self.target_namespace.clone(),
+                local: type_name.to_string(),
+            };
+            if self.simple_types.contains_key(&candidate) {
+                candidate
+            } else {
+                self.simple_types
+                    .keys()
+                    .find(|key| key.local == type_name)
+                    .cloned()
+                    .unwrap_or(candidate)
+            }
+        };
+        self.simple_type_enumerations(&key)
+    }
+
+    fn display_type_name(&self, key: &NameKey) -> String {
+        if key.ns.as_deref() == Some(XSD_NS) {
+            format!("xs:{}", key.local)
+        } else {
+            key.local.clone()
+        }
+    }
+
+    /// Follows a named simple type's restriction chain and returns the
+    /// enumeration values it declares (cycle safe).
+    fn simple_type_enumerations(&self, key: &NameKey) -> Vec<String> {
+        let mut seen: Vec<NameKey> = Vec::new();
+        let mut current = Some(key.clone());
+        while let Some(candidate) = current {
+            if seen.contains(&candidate) {
+                break;
+            }
+            seen.push(candidate.clone());
+            let Some(decl) = self.simple_types.get(&candidate) else {
+                break;
+            };
+            if !decl.enumerations.is_empty() {
+                return decl.enumerations.clone();
+            }
+            current = decl.base.clone();
+        }
+        Vec::new()
+    }
+
+    fn attribute_info(&self, decl: &AttributeDecl) -> AttributeInfo {
+        let inline = decl.inline_simple.as_ref();
+        let type_key = inline
+            .and_then(|simple| simple.base.as_ref())
+            .or(decl.type_ref.as_ref());
+        let mut enumerations = inline
+            .map(|simple| simple.enumerations.clone())
+            .unwrap_or_default();
+        if enumerations.is_empty() {
+            if let Some(key) = type_key {
+                enumerations = self.simple_type_enumerations(key);
+            }
+        }
+        let documentation = decl
+            .documentation
+            .clone()
+            .or_else(|| inline.and_then(|simple| simple.documentation.clone()))
+            .or_else(|| {
+                type_key
+                    .and_then(|key| self.simple_types.get(key))
+                    .and_then(|simple| simple.documentation.clone())
+            });
+        AttributeInfo {
+            name: decl.qname.local.clone(),
+            namespace: decl.qname.ns.clone(),
+            required: decl.required,
+            type_name: type_key.map(|key| self.display_type_name(key)),
+            documentation,
+            enumerations,
+        }
+    }
+
+    fn child_element_names(&self, ct: &ComplexType) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(content) = &ct.content {
+            self.collect_particle_names(content, &mut names);
+        }
+        names
+    }
+
+    fn collect_particle_names(&self, particle: &Particle, names: &mut Vec<String>) {
+        match &particle.kind {
+            ParticleKind::Element(decl) => {
+                push_unique(names, decl.qname.local.clone());
+                self.push_substitution_members(&decl.qname, names);
+            }
+            ParticleKind::Ref(key) => {
+                if let Some(decl) = self.elements.get(key) {
+                    push_unique(names, decl.qname.local.clone());
+                    self.push_substitution_members(key, names);
+                } else {
+                    push_unique(names, key.local.clone());
+                }
+            }
+            ParticleKind::Any(_) => {}
+            ParticleKind::Sequence(particles)
+            | ParticleKind::Choice(particles)
+            | ParticleKind::All(particles) => {
+                for particle in particles {
+                    self.collect_particle_names(particle, names);
+                }
+            }
+        }
+    }
+
+    fn push_substitution_members(&self, head: &NameKey, names: &mut Vec<String>) {
+        let mut members: Vec<&NameKey> = self
+            .elements
+            .iter()
+            .filter(|(_, decl)| decl.substitution_group.as_ref() == Some(head))
+            .map(|(key, _)| key)
+            .collect();
+        members.sort_by(|a, b| a.local.cmp(&b.local).then_with(|| a.ns.cmp(&b.ns)));
+        for member in members {
+            push_unique(names, member.local.clone());
+        }
+    }
+
+    fn find_element_decl(&self, local: &str) -> Option<&ElementDecl> {
+        let mut globals: Vec<&ElementDecl> = self
+            .elements
+            .values()
+            .filter(|decl| decl.qname.local == local)
+            .collect();
+        globals.sort_by(|a, b| a.qname.ns.cmp(&b.qname.ns));
+        if let Some(decl) = globals.first() {
+            return Some(decl);
+        }
+        let mut type_keys: Vec<&NameKey> = self.complex_types.keys().collect();
+        type_keys.sort_by(|a, b| a.local.cmp(&b.local).then_with(|| a.ns.cmp(&b.ns)));
+        for key in type_keys {
+            if let Some(decl) = self.find_in_complex(&self.complex_types[key], local) {
+                return Some(decl);
+            }
+        }
+        let mut element_keys: Vec<&NameKey> = self.elements.keys().collect();
+        element_keys.sort_by(|a, b| a.local.cmp(&b.local).then_with(|| a.ns.cmp(&b.ns)));
+        for key in element_keys {
+            if let Some(decl) = self.find_in_decl(&self.elements[key], local) {
+                return Some(decl);
+            }
+        }
+        None
+    }
+
+    fn find_in_decl<'a>(&'a self, decl: &'a ElementDecl, local: &str) -> Option<&'a ElementDecl> {
+        decl.inline_complex
+            .as_deref()
+            .and_then(|ct| self.find_in_complex(ct, local))
+    }
+
+    fn find_in_complex<'a>(&'a self, ct: &'a ComplexType, local: &str) -> Option<&'a ElementDecl> {
+        ct.content
+            .as_ref()
+            .and_then(|particle| self.find_in_particle(particle, local))
+    }
+
+    fn find_in_particle<'a>(
+        &'a self,
+        particle: &'a Particle,
+        local: &str,
+    ) -> Option<&'a ElementDecl> {
+        match &particle.kind {
+            ParticleKind::Element(decl) => {
+                if decl.qname.local == local {
+                    Some(decl.as_ref())
+                } else {
+                    self.find_in_decl(decl, local)
+                }
+            }
+            ParticleKind::Ref(key) => {
+                if key.local == local {
+                    self.elements.get(key)
+                } else {
+                    None
+                }
+            }
+            ParticleKind::Any(_) => None,
+            ParticleKind::Sequence(particles)
+            | ParticleKind::Choice(particles)
+            | ParticleKind::All(particles) => particles
+                .iter()
+                .find_map(|particle| self.find_in_particle(particle, local)),
+        }
+    }
+}
+
+fn push_unique(names: &mut Vec<String>, name: String) {
+    if !names.contains(&name) {
+        names.push(name);
+    }
+}
+
 /// Compiles a schema (convenience alias for [`Schema::compile`]).
 pub fn compile_xsd(xsd: &str) -> Result<Schema> {
     Schema::compile(xsd)
@@ -903,11 +1218,12 @@ impl NameKey {
 struct ElementDecl {
     qname: NameKey,
     type_ref: Option<NameKey>,
-    inline_simple_base: Option<NameKey>,
+    inline_simple: Option<SimpleTypeDecl>,
     inline_complex: Option<Box<ComplexType>>,
     abstract_: bool,
     nillable: bool,
     substitution_group: Option<NameKey>,
+    documentation: Option<String>,
 }
 
 impl ElementDecl {
@@ -915,21 +1231,50 @@ impl ElementDecl {
         ElementDecl {
             qname,
             type_ref: None,
-            inline_simple_base: None,
+            inline_simple: None,
             inline_complex: None,
             abstract_: false,
             nillable: false,
             substitution_group: None,
+            documentation: None,
         }
     }
+
+    /// The simple-type base this declaration validates against (inline
+    /// `xs:simpleType` first, then the referenced type).
+    fn simple_base(&self) -> Option<&NameKey> {
+        self.inline_simple
+            .as_ref()
+            .and_then(|decl| decl.base.as_ref())
+            .or(self.type_ref.as_ref())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct SimpleTypeDecl {
+    base: Option<NameKey>,
+    enumerations: Vec<String>,
+    documentation: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 struct AttributeDecl {
     qname: NameKey,
     type_ref: Option<NameKey>,
-    inline_simple_base: Option<NameKey>,
+    inline_simple: Option<SimpleTypeDecl>,
     required: bool,
+    documentation: Option<String>,
+}
+
+impl AttributeDecl {
+    /// The simple-type base this attribute validates against (inline
+    /// `xs:simpleType` first, then the referenced type).
+    fn simple_base(&self) -> Option<&NameKey> {
+        self.inline_simple
+            .as_ref()
+            .and_then(|decl| decl.base.as_ref())
+            .or(self.type_ref.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -937,6 +1282,7 @@ struct ComplexType {
     content: Option<Particle>,
     attributes: Vec<AttributeDecl>,
     any_attribute: Option<WildcardDecl>,
+    documentation: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1047,15 +1393,13 @@ impl<'a> SchemaParser<'a> {
                     }
                 }
                 "simpleType" => {
-                    if let (Some(name), Some(base)) = (
-                        self.attr_value(child, "name"),
-                        self.parse_simple_type_base(child, &child_scope)?,
-                    ) {
+                    if let Some(name) = self.attr_value(child, "name") {
+                        let decl = self.parse_simple_type(child, &child_scope)?;
                         let key = NameKey {
                             ns: self.schema.target_namespace.clone(),
                             local: name,
                         };
-                        self.schema.simple_types.insert(key, base);
+                        self.schema.simple_types.insert(key, decl);
                     }
                 }
                 _ => {}
@@ -1101,6 +1445,7 @@ impl<'a> SchemaParser<'a> {
         decl.substitution_group = self
             .attr_value(id, "substitutionGroup")
             .map(|v| self.resolve_qname(&v, scope));
+        decl.documentation = self.documentation_of(id)?;
         for child in element_children(self.doc, id) {
             let n = self.doc.name(child)?;
             if n.namespace.as_deref() != Some(XSD_NS) {
@@ -1113,7 +1458,7 @@ impl<'a> SchemaParser<'a> {
                         Some(Box::new(self.parse_complex_type(child, &child_scope)?));
                 }
                 "simpleType" => {
-                    decl.inline_simple_base = self.parse_simple_type_base(child, &child_scope)?;
+                    decl.inline_simple = Some(self.parse_simple_type(child, &child_scope)?);
                 }
                 _ => {}
             }
@@ -1143,48 +1488,99 @@ impl<'a> SchemaParser<'a> {
             type_ref: self
                 .attr_value(id, "type")
                 .map(|v| self.resolve_qname(&v, scope)),
-            inline_simple_base: None,
+            inline_simple: None,
             required: self.attr_value(id, "use").as_deref() == Some("required"),
+            documentation: None,
         };
+        decl.documentation = self.documentation_of(id)?;
         for child in element_children(self.doc, id) {
             let n = self.doc.name(child)?;
             if n.namespace.as_deref() == Some(XSD_NS) && n.local == "simpleType" {
                 let child_scope = self.extend_scope(scope, child)?;
-                decl.inline_simple_base = self.parse_simple_type_base(child, &child_scope)?;
+                decl.inline_simple = Some(self.parse_simple_type(child, &child_scope)?);
             }
         }
         Ok(decl)
     }
 
-    fn parse_simple_type_base(&mut self, id: NodeId, scope: &Scope) -> Result<Option<NameKey>> {
+    fn parse_simple_type(&self, id: NodeId, scope: &Scope) -> Result<SimpleTypeDecl> {
+        let mut decl = SimpleTypeDecl {
+            base: None,
+            enumerations: Vec::new(),
+            documentation: self.documentation_of(id)?,
+        };
         for child in element_children(self.doc, id) {
             let n = self.doc.name(child)?;
             if n.namespace.as_deref() != Some(XSD_NS) {
                 continue;
             }
+            if n.local != "restriction" && n.local != "extension" {
+                continue;
+            }
             let child_scope = self.extend_scope(scope, child)?;
-            if n.local == "restriction" || n.local == "extension" {
-                if let Some(base) = self.attr_value(child, "base") {
-                    return Ok(Some(self.resolve_qname(&base, &child_scope)));
+            if let Some(base) = self.attr_value(child, "base") {
+                decl.base = Some(self.resolve_qname(&base, &child_scope));
+            }
+            for facet in element_children(self.doc, child) {
+                let facet_name = self.doc.name(facet)?;
+                if facet_name.namespace.as_deref() != Some(XSD_NS) {
+                    continue;
                 }
-                for sub in element_children(self.doc, child) {
-                    let sn = self.doc.name(sub)?;
-                    if sn.namespace.as_deref() == Some(XSD_NS)
-                        && (sn.local == "restriction" || sn.local == "extension")
-                    {
-                        let sub_scope = self.extend_scope(&child_scope, sub)?;
-                        if let Some(base) = self.attr_value(sub, "base") {
-                            return Ok(Some(self.resolve_qname(&base, &sub_scope)));
+                match facet_name.local.as_str() {
+                    "enumeration" => {
+                        if let Some(value) = self.attr_value(facet, "value") {
+                            decl.enumerations.push(value);
                         }
                     }
+                    "restriction" | "extension" if decl.base.is_none() => {
+                        let facet_scope = self.extend_scope(&child_scope, facet)?;
+                        if let Some(base) = self.attr_value(facet, "base") {
+                            decl.base = Some(self.resolve_qname(&base, &facet_scope));
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
-        Ok(None)
+        Ok(decl)
+    }
+
+    /// Concatenated `xs:annotation/xs:documentation` text of a schema
+    /// component (multiple documentation elements join with a blank
+    /// line); `None` when the component has no documentation.
+    fn documentation_of(&self, id: NodeId) -> Result<Option<String>> {
+        let mut parts: Vec<String> = Vec::new();
+        for child in element_children(self.doc, id) {
+            let name = self.doc.name(child)?;
+            if name.namespace.as_deref() != Some(XSD_NS) || name.local != "annotation" {
+                continue;
+            }
+            for sub in element_children(self.doc, child) {
+                let sub_name = self.doc.name(sub)?;
+                if sub_name.namespace.as_deref() != Some(XSD_NS)
+                    || sub_name.local != "documentation"
+                {
+                    continue;
+                }
+                let text = self.doc.descendant_text(sub)?;
+                let text = text.trim();
+                if !text.is_empty() {
+                    parts.push(text.to_string());
+                }
+            }
+        }
+        Ok(if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("\n\n"))
+        })
     }
 
     fn parse_complex_type(&mut self, id: NodeId, scope: &Scope) -> Result<ComplexType> {
-        let mut ct = ComplexType::default();
+        let mut ct = ComplexType {
+            documentation: self.documentation_of(id)?,
+            ..ComplexType::default()
+        };
         let mut work = vec![(id, scope.clone())];
         while let Some((current, current_scope)) = work.pop() {
             for child in element_children(self.doc, current) {
