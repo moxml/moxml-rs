@@ -1,0 +1,54 @@
+# dispositions.tsv — recorded triage for moxml vs oracle divergences (#925)
+#
+# Columns (tab-separated):
+#   stage    strict | recover | xpath | c14n
+#   key      sha256:<hex> of the input, or a class key:
+#              libxml2-fatal:<domain>:<code>   libxml2 fatal error from the parse
+#              libxml2-error:<domain>:<code>   libxml2 non-fatal error (accepted doc)
+#              libxml2-accepted / libxml2-c14n-error
+#              expat-error:<name> / expat-accepted
+#              moxml-error:<class>             moxml's typed parse/serialize error
+#              moxml-reject / feature:<name>   moxml rejected / input feature
+#              recover-moxml-fallback          moxml recover returned the documented
+#                                              fallback document (<document/>)
+#              recover-moxml-empty / recover-libxml2-empty / recover:libxml2-keeps-tree
+#              xpath-result / xpath-moxml-error / xpath-libxml2-error
+#              c14n-diff / c14n-moxml-error / c14n-oracle-error / c14n:<variant>
+#              any
+#   detail   "*" or the stage detail ("moxml=OK,libxml2=ERR",
+#            "moxml=ERR,expat=OK", "tree-shape", "inclusive10+comments",
+#            "exclusive10", the XPath expression, ...)
+#   disposition  accepted | moxml-policy | moxml-limitation |
+#                libxml2-limitation | libxml2-quirk | followup
+#   reason   one-line justification (with test/issue reference)
+#
+# Rules are matched in file order; the first match wins. An
+# unexplained mismatch fails the run. See differential/README.md.
+#
+# Current dispositions: moxml policy/limitation classes that the
+# differential harness found and documented (external subsets/entities
+# refused; internal-subset declaration skipping; recover fallback
+# document; non-UTF-8 encoding; libleptris document-node parent model;
+# libxml2 NOENT document-string quirk). Fixing any of these is a follow-up
+# that removes the corresponding rule(s) here.
+# --- strict: DOCTYPE policy (moxml refuses external subsets/entities) ---
+# 24-xhtml.xml, 26-doctype-external.xml, 27-doctype-external-entity.xml.
+strict	feature:external-subset	moxml=ERR,libxml2=OK	moxml-policy	moxml never resolves an external subset or external entity (Error::ExternalEntity; XXE defence in src/document/parse.rs); libxml2 accepts the DOCTYPE without loading it (no_network, load_dtd=False).
+strict	feature:external-subset	moxml=ERR,expat=OK	moxml-policy	moxml never resolves an external subset or external entity (Error::ExternalEntity; XXE defence in src/document/parse.rs); expat does not fetch external DTDs/entities and accepts the document.
+# 25-entity-markup.xml: replacement text containing markup.
+strict	moxml-error:malformed:markup-inside-an-entity-value-is-not-supported	moxml=ERR,libxml2=OK	moxml-limitation	The reference reader rejects markup inside an internal entity replacement value (src/document/parse.rs expand); libxml2 expands the replacement text as markup. Follow-up: markup-expanding internal entity reader.
+strict	moxml-error:malformed:markup-inside-an-entity-value-is-not-supported	moxml=ERR,expat=OK	moxml-limitation	The reference reader rejects markup inside an internal entity replacement value (src/document/parse.rs expand); expat expands the replacement text as markup. Follow-up: markup-expanding internal entity reader.
+# --- recover: documented fallback document ---
+recover	recover-moxml-fallback	moxml-fallback	moxml-limitation	moxml recover mode returns the documented rootless <document/> fallback with a diagnostic for malformed input (src/document/parse.rs), while libxml2 XML_PARSE_RECOVER builds a partial tree; recover-tree parity is a follow-up.
+recover	recover:libxml2-keeps-tree	tree-shape	moxml-limitation	Non-UTF-8 input (feature:non-utf8) fails the UTF-8 reader before recovery (Error::Encoding, no fallback document); libxml2 recover decodes the bytes as Latin-1 and keeps a tree.
+# --- xpath: document-node model and libxml2 NOENT quirks ---
+xpath	xpath-result	//*/../*	moxml-limitation	The libleptris engine does not model the XPath document node as the parent of the root element (parent::node() from the root is empty); libxml2 yields the document node, so //*/../* also selects the root.
+xpath	xpath-result	count(//*/..)	moxml-limitation	The libleptris engine does not model the XPath document node as the parent of the root element; libxml2 counts the document node (root count + 1).
+xpath	feature:entity-decl	string(/)	libxml2-quirk	libxml2's document-node string value with XML_PARSE_NOENT entity expansion duplicates entity replacement text / leaks the root attribute value; moxml returns the document string value (text content of the root).
+# --- strict: lax internal-subset declaration skipping (skip_decl) ---
+# 08-doctype-internal.xml#mut3 (mutated "<!ELEMENT" to "<!#PCDATA)>"):
+# moxml skips ELEMENT/ATTLIST/NOTATION declarations without DTD grammar
+# validation, libxml2/expat reject the malformed internal subset.
+strict	libxml2-fatal:1:118	moxml=OK,libxml2=ERR	moxml-limitation	moxml's reference reader skips ELEMENT/ATTLIST/NOTATION declarations inside an internal subset without DTD grammar validation (skip_decl in src/document/parse.rs); libxml2 reports a content error in the internal subset. Follow-up: internal-subset grammar validation.
+strict	moxml-accepted-doctype	moxml=OK,expat=ERR	moxml-limitation	moxml's reference reader skips malformed internal-subset declarations (skip_decl in src/document/parse.rs) where expat rejects the token. Follow-up: internal-subset grammar validation.
+recover	recover-libxml2-empty	tree-shape	moxml-limitation	moxml recovered a tree for an input libxml2 could not parse or recover (same input: lax internal-subset declaration skipping in src/document/parse.rs); libxml2 recover returns no document.

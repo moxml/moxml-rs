@@ -1,0 +1,1 @@
+<a:root xmlns:a="urn:a" xmlns:p="urn:p"><a:item p:id="i1">one</a:item><a:item p:id="i2">two</a:item><x:item xmlns:x="urn:x" x:value="v">x</x:item><a:elem p:id="e1"><a:elem p:id="e2"/></a:elem></a:root>
