@@ -238,6 +238,10 @@ extern "C" {
         out: *mut *const LeptrisXsdErrorRecord,
     ) -> usize;
     pub fn leptris_xsd_version(schema: *mut LeptrisXsdSchema) -> *const c_char;
+    pub fn leptris_xsd_set_processor_dialect(
+        schema: *mut LeptrisXsdSchema,
+        dialect_11: c_int,
+    ) -> c_int;
     pub fn leptris_xsd_declaration_count(schema: *mut LeptrisXsdSchema) -> usize;
 }
 
