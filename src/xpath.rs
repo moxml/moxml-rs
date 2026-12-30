@@ -234,10 +234,23 @@ struct EvaluationContext {
 fn build_eval_context(doc: &Document) -> Result<EvaluationContext> {
     let opts = SerializeOptions {
         xml_declaration: false,
+        preserve_declaration: false,
         include_doctype: false,
         ..SerializeOptions::default()
     };
-    let xml_string = doc.to_xml_with(&opts)?;
+    // Serialize the document-level nodes without the newline separators
+    // `serialize` inserts between prolog/epilog nodes and the root: the
+    // engine reader keeps whitespace after a prolog comment/PI as a
+    // document-level text node, which shifts the arena/raw node mapping
+    // and leaks phantom text nodes into XPath results.
+    let mut xml_string = String::new();
+    for id in doc.prolog() {
+        xml_string.push_str(&doc.to_xml_node_with(*id, &opts)?);
+    }
+    xml_string.push_str(&doc.to_xml_node_with(doc.root(), &opts)?);
+    for id in doc.epilog() {
+        xml_string.push_str(&doc.to_xml_node_with(*id, &opts)?);
+    }
     let xml = CString::new(xml_string).map_err(|_| Error::XPath("NUL in document".into()))?;
     let mut status: ffi::LeptrisStatus = 0;
     let raw_ptr =
@@ -756,4 +769,50 @@ pub fn unprefixed_name_test_expression(expression: &str) -> bool {
         i += 1;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::Document;
+
+    /// Documents with document-level comments/PIs must evaluate with the
+    /// real nodes mapped to arena identity: serialization for the engine
+    /// must not inject whitespace between prolog/epilog nodes and the
+    /// root (which the engine reader keeps as document-level text nodes).
+    #[test]
+    fn prolog_and_epilog_nodes_keep_arena_identity() {
+        let xml = b"<?xml version=\"1.0\"?>\n<!-- leading -->\n<?pi-before data?>\n<root><!-- inside --><?pi-inner x?><a>text</a></root>\n<!-- trailing -->\n<?pi-after?>";
+        let doc = Document::parse(xml).unwrap();
+
+        let root = doc.xpath("/*").unwrap();
+        let nodes = root.nodes().expect("node-set").to_vec();
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].node, Some(doc.root()));
+        assert_eq!(nodes[0].kind, XPathNodeKind::Element);
+
+        assert_eq!(doc.xpath("string(/)").unwrap().to_string_value(), "text");
+        assert_eq!(doc.xpath("count(//text())").unwrap().to_number(), 1.0);
+        assert_eq!(doc.xpath("count(//comment())").unwrap().to_number(), 3.0);
+        assert_eq!(
+            doc.xpath("count(//processing-instruction())")
+                .unwrap()
+                .to_number(),
+            3.0
+        );
+        assert_eq!(doc.xpath("count(//*)").unwrap().to_number(), 2.0);
+
+        let elements = doc.xpath("//*").unwrap();
+        let ids: Vec<NodeId> = elements.node_ids();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], doc.root());
+    }
+
+    #[test]
+    fn prolog_whitespace_is_not_a_text_node() {
+        let doc = Document::parse(b"<?pi target?>\n<root>only</root>").unwrap();
+        assert_eq!(doc.xpath("count(//text())").unwrap().to_number(), 1.0);
+        assert_eq!(doc.xpath("string(/)").unwrap().to_string_value(), "only");
+        assert_eq!(doc.xpath("count(//*)").unwrap().to_number(), 1.0);
+    }
 }
