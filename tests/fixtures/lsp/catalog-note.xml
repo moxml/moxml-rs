@@ -1,0 +1,6 @@
+<note xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:noNamespaceSchemaLocation="urn:example:note-schema" id="n2" priority="low">
+  <to>Alice</to>
+  <from>Bob</from>
+  <body>Resolved through the catalog</body>
+</note>
