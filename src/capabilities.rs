@@ -5,7 +5,7 @@
 //! themselves rather than from version-gate constants.
 
 /// The model's capability names, in report order.
-pub const CAPABILITY_KEYS: [&str; 21] = [
+pub const CAPABILITY_KEYS: [&str; 24] = [
     "parse",
     "dom",
     "xpath",
@@ -27,6 +27,9 @@ pub const CAPABILITY_KEYS: [&str; 21] = [
     "untrusted_profile",
     "data_plane_rows",
     "unified",
+    "yaml",
+    "json",
+    "toml",
 ];
 
 /// Whether a face that needs the native engine stack is served.
@@ -34,7 +37,8 @@ fn native_face(face: &str) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         match face {
-            "css" | "xsd_set" | "streaming" | "html" | "signature" | "unified" => true,
+            "css" | "xsd_set" | "streaming" | "html" | "signature" | "unified"
+            | "yaml" | "json" | "toml" => true,
             "relaxng" => crate::relaxng::supported(),
             "schematron" => crate::schematron::supported(),
             "xslt" => crate::xslt::supported(),
@@ -63,7 +67,7 @@ fn capability(key: &str) -> bool {
         "xpath2" => false,
         "xsd" => crate::xsd::supported(),
         "css" | "xsd_set" | "relaxng" | "schematron" | "xslt" | "streaming" | "html"
-        | "signature" | "unified" => native_face(key),
+        | "signature" | "unified" | "yaml" | "json" | "toml" => native_face(key),
         _ => false,
     }
 }
