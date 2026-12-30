@@ -13,7 +13,7 @@ use moxml::c14n::{self, CanonicalizeOptions, ExclusiveOptions};
 use moxml::document::{Document, Error as DocError, NodeId, NodeKind, SerializeOptions};
 use moxml::relaxng;
 use moxml::schematron;
-use moxml::signature::{self, Key, SingleVerificationResult};
+use moxml::signature::{self, Key, SingleVerificationResult, VerificationCode};
 use moxml::xpath::{self, XPathNode, XPathNodeKind, XPathValue};
 use moxml::xsd;
 
@@ -1196,20 +1196,49 @@ fn cmd_verify(args: &[String]) -> Result<i32, CliError> {
         }
         Err(e) => (false, None, Some(e.to_string())),
     };
-    // A signature that fails without a cryptographic diagnostic could not
-    // be verified: either no key was available (no --key and no usable
-    // KeyInfo) or the signature data is incomplete.
+    // A failed signature carries an explicit outcome code: surface its
+    // diagnostic as the top-level error.
     if !valid && error.is_none() {
         if let Some(result) = &verification {
-            let undiagnosed = result.results.iter().any(|single| {
-                !single.signature_valid && single.error.is_none() && single.references.is_empty()
-            });
-            if undiagnosed {
-                error = Some(if key.is_some() {
-                    "signature verification failed: incomplete signature data".to_string()
-                } else {
-                    "verification key unavailable: pass --key <pem-file> or embed KeyInfo in the signature"
-                        .to_string()
+            if let Some(single) = result.results.iter().find(|single| !single.is_valid()) {
+                error = Some(match single.code {
+                    VerificationCode::KeyUnavailable => {
+                        "verification key unavailable: pass --key <pem-file> or embed KeyInfo in the signature"
+                            .to_string()
+                    }
+                    VerificationCode::MalformedSignature => {
+                        "signature verification failed: incomplete signature data".to_string()
+                    }
+                    VerificationCode::InvalidSignature => {
+                        "signature verification failed: signature value does not verify".to_string()
+                    }
+                    VerificationCode::DigestMismatch => {
+                        "signature verification failed: reference digest mismatch".to_string()
+                    }
+                    VerificationCode::MissingReference => {
+                        "signature verification failed: no reference to verify".to_string()
+                    }
+                    VerificationCode::ReferenceNotFound => {
+                        "signature verification failed: reference does not resolve".to_string()
+                    }
+                    VerificationCode::AmbiguousId => {
+                        "signature verification failed: reference Id is ambiguous".to_string()
+                    }
+                    VerificationCode::UnsupportedTransform => {
+                        "signature verification failed: unsupported transform".to_string()
+                    }
+                    VerificationCode::UnsupportedAlgorithm => {
+                        "signature verification failed: unsupported algorithm".to_string()
+                    }
+                    VerificationCode::PartialCoverage => {
+                        "signature verification failed: signature does not cover the document root"
+                            .to_string()
+                    }
+                    VerificationCode::Valid | VerificationCode::Other => single
+                        .error
+                        .as_ref()
+                        .map(|error| error.to_string())
+                        .unwrap_or_else(|| "signature verification failed".to_string()),
                 });
             }
         }
@@ -1247,6 +1276,15 @@ fn cmd_verify(args: &[String]) -> Result<i32, CliError> {
                         "invalid"
                     }
                 ));
+                if single.code != VerificationCode::Valid {
+                    lines.push(format!("  code: {}", single.code.as_str()));
+                }
+                if !single.coverage.covers_root && single.coverage.unsigned_elements > 0 {
+                    lines.push(format!(
+                        "  unsigned elements: {}",
+                        single.coverage.unsigned_elements
+                    ));
+                }
                 for reference in &single.references {
                     let uri = reference.uri.as_deref().unwrap_or("");
                     lines.push(format!(
@@ -1294,6 +1332,11 @@ fn verification_json(single: &SingleVerificationResult) -> serde_json::Value {
         "signature_id": single.signature_id,
         "valid": single.is_valid(),
         "signature_valid": single.signature_valid,
+        "code": single.code.as_str(),
+        "coverage": {
+            "covers_root": single.coverage.covers_root,
+            "unsigned_elements": single.coverage.unsigned_elements,
+        },
         "error": single.error.as_ref().map(|error| error.to_string()),
         "references": references,
     })

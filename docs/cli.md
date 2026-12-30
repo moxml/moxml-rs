@@ -278,7 +278,10 @@ signature 1: valid
 ```
 
 Invalid references additionally print `expected:` / `computed:` digests;
-per-signature errors and top-level errors print as `error: <message>`.
+a failing signature prints its `code:` (see
+[signature.md](signature.md)) and any `unsigned elements:` count from the
+coverage check; per-signature errors and top-level errors print as
+`error: <message>`.
 
 With `--json`:
 
@@ -293,6 +296,11 @@ With `--json`:
       "signature_id": null,
       "valid": true,
       "signature_valid": true,
+      "code": "valid",
+      "coverage": {
+        "covers_root": true,
+        "unsigned_elements": 0
+      },
       "error": null,
       "references": [
         {
