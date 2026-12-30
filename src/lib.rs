@@ -16,6 +16,7 @@ pub mod builder;
 pub mod c14n;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod c14n_extra;
+pub mod capabilities;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod css;
 pub mod document;
