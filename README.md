@@ -332,6 +332,7 @@ results table, parser semantics, error taxonomy and memory matrix.
 - `.github/workflows/sbom.yml` generates a CycloneDX SBOM (`sbom.cdx.json`, Syft) weekly, on demand and on releases, uploads it as the `sbom-cyclonedx` workflow artifact and attaches it to GitHub releases.
 - `.github/workflows/scorecard.yml` runs OpenSSF Scorecard weekly and on default-branch pushes, publishes results to [api.scorecard.dev](https://scorecard.dev/viewer/?uri=github.com/moxml/moxml-rs) and uploads SARIF to GitHub code scanning.
 - The full supply-chain story and reporting policy are in [moxml/moxml-ruby SECURITY.md](https://github.com/moxml/moxml-ruby/blob/main/SECURITY.md).
+- Continuous defect-finding gates — cargo-fuzz targets (`fuzz/`), the differential oracle harness against libxml2/expat (`differential/`, with `dispositions.tsv`), and the ASan/UBSan/TSan sanitizer workflows — are documented in [docs/security-testing.md](docs/security-testing.md).
 
 ## Source spans and diagnostics
 
