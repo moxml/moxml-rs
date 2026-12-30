@@ -47,7 +47,22 @@ pub fn quote_params(params: &HashMap<String, String>) -> Vec<(String, String)> {
 
 impl Stylesheet {
     /// Compiles an XSLT stylesheet from XML source.
+    ///
+    /// The stylesheet is first parsed with moxml's XML reader: a
+    /// stylesheet is an XML document, and the engine's lenient parser
+    /// can fault on malformed or namespace-ill-formed markup (found by
+    /// the `xslt` fuzzer target). Only well-formed XML reaches the
+    /// engine.
     pub fn compile(source: &str) -> Result<Stylesheet> {
+        let policy = crate::document::ParserPolicy {
+            allow_doctype: true,
+            ..crate::document::ParserPolicy::default()
+        };
+        if let Err(err) = Document::parse_with(source.as_bytes(), &policy) {
+            return Err(Error::Xslt(format!(
+                "stylesheet is not well-formed XML: {err}"
+            )));
+        }
         let cs =
             CString::new(source).map_err(|_| Error::Xslt("NUL in stylesheet source".into()))?;
         let ptr = unsafe { ffi::leptris_xslt_parse(cs.as_ptr(), cs.as_bytes().len()) };
@@ -148,5 +163,43 @@ impl Document {
     /// Compiles a RELAX NG schema.
     pub fn relaxng(schema: &str) -> Result<crate::relaxng::Schema> {
         crate::relaxng::Schema::compile(schema)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = r#"<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/"><out/></xsl:template>
+</xsl:stylesheet>"#;
+
+    #[test]
+    fn valid_stylesheet_compiles() {
+        let sheet = Stylesheet::compile(VALID).unwrap();
+        let doc = Document::parse(b"<root/>").unwrap();
+        assert_eq!(
+            sheet.apply_to_string(&doc).unwrap(),
+            "<?xml version=\"1.0\"?>\n<out/>"
+        );
+    }
+
+    #[test]
+    fn malformed_or_namespace_ill_formed_stylesheet_is_rejected() {
+        // Unbound xsl prefix: the mutated stylesheet from the xslt fuzz
+        // target that reached the engine and crashed there under Linux ASan.
+        let unbound = r#"<xsl:stylesheet version="1.0" xmlls:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"/></xsl:stylesheet>"#;
+        let err = Stylesheet::compile(unbound).unwrap_err();
+        assert!(matches!(err, Error::Xslt(_)), "{err}");
+        assert!(err.to_string().contains("not well-formed XML"));
+
+        let truncated =
+            "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">";
+        let err = Stylesheet::compile(truncated).unwrap_err();
+        assert!(err.to_string().contains("not well-formed XML"));
+
+        // An internal-subset DOCTYPE is still accepted by the policy.
+        let with_doctype = r#"<!DOCTYPE xsl:stylesheet [<!ENTITY e "x">]><xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><out>&e;</out></xsl:template></xsl:stylesheet>"#;
+        assert!(Stylesheet::compile(with_doctype).is_ok());
     }
 }

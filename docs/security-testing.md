@@ -200,6 +200,15 @@ cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu \
   `src/document/leptris_engine.rs` (`initialize_html_tables`), pinned
   by `html_face::concurrent_first_html_parse_is_thread_safe` under
   ThreadSanitizer.
+- **XSLT stylesheet validation (fixed).** The PR smoke fuzz lane found
+  an ASan crash in the `xslt` target: a malformed stylesheet with an
+  unbound `xsl` prefix reached libleptris's lenient XSLT parser and
+  faulted on Linux. `Stylesheet::compile` now parses the stylesheet with
+  moxml's XML reader first (well-formed and namespace-well-formed XML,
+  internal-subset DOCTYPE allowed) and returns `Error::Xslt` for
+  malformed markup before the engine sees it; the crash input is
+  committed as `fuzz/seeds/xslt/xslt-invalid-stylesheet-crash.bin` and
+  covered by `src/xslt.rs` unit tests.
 - **Known dispositions** (pinned in `differential/dispositions.tsv`):
   DOCTYPE external subset/entity refusal (`moxml-policy`), markup inside
   an internal entity replacement value (`moxml-limitation`), the
