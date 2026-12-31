@@ -29,8 +29,8 @@ use crate::xslt;
 pub const TOOL_SCHEMA_VERSION: &str = "1.0";
 
 pub const TOOL_NAMES: &[&str] = &[
-    "capabilities",
     "c14n",
+    "capabilities",
     "diff",
     "format",
     "parse",
@@ -52,20 +52,6 @@ pub fn list() -> Vec<Value> {
     let version_meta = json!({"moxml.toolSchemaVersion": TOOL_SCHEMA_VERSION});
     vec![
         tool(
-            "capabilities",
-            "Capabilities",
-            "Report the server version, tool schema version, supported protocol revisions, \
-             available validators/transforms and explicit unsupported features (DTD validation, \
-             XAdES, merge).",
-            json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false,
-            }),
-            &version_meta,
-        ),
-        tool(
             "c14n",
             "Canonicalize XML",
             "Canonicalize an XML string with C14N 1.0 (inclusive) or Exclusive C14N 1.0 and \
@@ -85,6 +71,20 @@ pub fn list() -> Vec<Value> {
                     "allow_doctype": {"type": "boolean", "default": false}
                 },
                 "required": ["xml"],
+                "additionalProperties": false,
+            }),
+            &version_meta,
+        ),
+        tool(
+            "capabilities",
+            "Capabilities",
+            "Report the server version, tool schema version, supported protocol revisions, \
+             available validators/transforms and explicit unsupported features (DTD validation, \
+             XAdES, merge).",
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {},
                 "additionalProperties": false,
             }),
             &version_meta,
