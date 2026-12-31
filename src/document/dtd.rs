@@ -25,6 +25,8 @@ pub(super) struct DtdState {
     version_11: bool,
     pub(super) entities: HashMap<String, String>,
     pub(super) external_entities: HashSet<String>,
+    pub(super) unparsed_entities: HashSet<String>,
+    pub(super) attr_types: HashMap<String, HashMap<String, bool>>,
     pub(super) parameter_entities: HashMap<String, String>,
     pub(super) external_parameter_entities: HashSet<String>,
     active_pes: HashSet<String>,
@@ -38,6 +40,8 @@ impl DtdState {
             version_11,
             entities: HashMap::new(),
             external_entities: HashSet::new(),
+            unparsed_entities: HashSet::new(),
+            attr_types: HashMap::new(),
             parameter_entities: HashMap::new(),
             external_parameter_entities: HashSet::new(),
             active_pes: HashSet::new(),
@@ -48,10 +52,7 @@ impl DtdState {
 
 /// Parses the internal subset starting at `src` (positioned right after
 /// `[`). Returns the number of bytes consumed before the closing `]`.
-pub(super) fn parse_internal_subset(
-    src: &str,
-    state: &mut DtdState,
-) -> Result<usize, DtdFailure> {
+pub(super) fn parse_internal_subset(src: &str, state: &mut DtdState) -> Result<usize, DtdFailure> {
     let mut parser = DtdParser {
         src,
         pos: 0,
@@ -197,7 +198,76 @@ impl<'a, 'b> DtdParser<'a, 'b> {
                 message: "'<' in attribute default value".into(),
             });
         }
-        self.validate_references(raw, at, false)
+        let mut stack = Vec::new();
+        self.validate_default_refs(raw, at, &mut stack)
+    }
+
+    fn validate_default_refs(
+        &self,
+        raw: &str,
+        at: usize,
+        stack: &mut Vec<String>,
+    ) -> Result<(), DtdFailure> {
+        let mut i = 0usize;
+        while i < raw.len() {
+            let c = raw[i..].chars().next().unwrap();
+            if c == '&' {
+                let Some(rel) = raw[i..].find(';') else {
+                    return Err(DtdFailure::Malformed {
+                        at: at + i,
+                        message: "unterminated reference in attribute default".into(),
+                    });
+                };
+                let semi = i + rel;
+                let body = &raw[i + 1..semi];
+                if let Some(num) = body.strip_prefix('#') {
+                    self.parse_char_ref(num, at + i)?;
+                } else if matches!(body, "amp" | "lt" | "gt" | "quot" | "apos") {
+                    // predefined entities are always available
+                } else {
+                    if body.is_empty() || !valid_dtd_name(body) {
+                        return Err(DtdFailure::Malformed {
+                            at: at + i,
+                            message: "invalid reference in attribute default".into(),
+                        });
+                    }
+                    if stack.iter().any(|n| n == body) {
+                        return Err(DtdFailure::Malformed {
+                            at: at + i,
+                            message: "recursive entity reference in attribute default".into(),
+                        });
+                    }
+                    if stack.len() >= MAX_PE_DEPTH {
+                        return Err(DtdFailure::Malformed {
+                            at: at + i,
+                            message: "entity nesting too deep in attribute default".into(),
+                        });
+                    }
+                    let Some(value) = self.state.entities.get(body) else {
+                        return Err(DtdFailure::Malformed {
+                            at: at + i,
+                            message: format!(
+                                "entity '{body}' in attribute default is not declared before use"
+                            ),
+                        });
+                    };
+                    if value.contains('<') {
+                        return Err(DtdFailure::Malformed {
+                            at: at + i,
+                            message: "'<' in entity replacement text used in attribute default"
+                                .into(),
+                        });
+                    }
+                    stack.push(body.to_string());
+                    self.validate_default_refs(value, at + i, stack)?;
+                    stack.pop();
+                }
+                i = semi + 1;
+                continue;
+            }
+            i += c.len_utf8();
+        }
+        Ok(())
     }
 
     /// Validates an EntityValue: no literal `%` (WFC: PE reference in
@@ -260,41 +330,6 @@ impl<'a, 'b> DtdParser<'a, 'b> {
         // handles references when the entity is used).
         let _ = bytes;
         Ok(out)
-    }
-
-    fn validate_references(&self, raw: &str, at: usize, reject_percent: bool) -> Result<(), DtdFailure> {
-        let mut i = 0usize;
-        while i < raw.len() {
-            let c = raw[i..].chars().next().unwrap();
-            if reject_percent && c == '%' {
-                return Err(DtdFailure::Malformed {
-                    at: at + i,
-                    message: "parameter entity reference in markup declaration".into(),
-                });
-            }
-            if c == '&' {
-                let Some(rel) = raw[i..].find(';') else {
-                    return Err(DtdFailure::Malformed {
-                        at: at + i,
-                        message: "unterminated reference".into(),
-                    });
-                };
-                let semi = i + rel;
-                let body = &raw[i + 1..semi];
-                if let Some(num) = body.strip_prefix('#') {
-                    self.parse_char_ref(num, at + i)?;
-                } else if body.is_empty() || !valid_dtd_name(body) {
-                    return Err(DtdFailure::Malformed {
-                        at: at + i,
-                        message: "invalid reference".into(),
-                    });
-                }
-                i = semi + 1;
-                continue;
-            }
-            i += c.len_utf8();
-        }
-        Ok(())
     }
 
     fn parse_char_ref(&self, body: &str, at: usize) -> Result<char, DtdFailure> {
@@ -385,6 +420,16 @@ impl<'a, 'b> DtdParser<'a, 'b> {
             return Err(DtdFailure::Malformed {
                 at: start,
                 message: "reserved or invalid processing instruction target".into(),
+            });
+        }
+        if self.starts("?>") {
+            self.pos += 2;
+            return Ok(());
+        }
+        if !self.skip_s() {
+            return Err(DtdFailure::Malformed {
+                at: self.pos,
+                message: "expected whitespace after processing instruction target".into(),
             });
         }
         let Some(rel) = self.rest().find("?>") else {
@@ -516,6 +561,9 @@ impl<'a, 'b> DtdParser<'a, 'b> {
             false
         };
         let name = self.name()?.to_string();
+        if name.contains(':') {
+            return self.err("colon in entity name");
+        }
         self.require_s()?;
         if self.starts("SYSTEM") || self.starts("PUBLIC") {
             if !self.state.allow_external {
@@ -523,17 +571,23 @@ impl<'a, 'b> DtdParser<'a, 'b> {
             }
             self.external_id()?;
             let had_s = self.skip_s();
+            let mut unparsed = false;
             if !parameter && self.starts("NDATA") {
                 if !had_s {
                     return self.err("expected whitespace before NDATA");
                 }
                 self.pos += "NDATA".len();
-                if !self.starts(" ") && !self.starts("\t") && !self.starts("\r") && !self.starts("\n") {
+                if !self.starts(" ")
+                    && !self.starts("\t")
+                    && !self.starts("\r")
+                    && !self.starts("\n")
+                {
                     return self.err("expected whitespace after NDATA");
                 }
                 self.require_s()?;
                 self.name()?;
                 self.skip_s();
+                unparsed = true;
             }
             if !self.eat(">") {
                 return self.err("expected '>' after entity declaration");
@@ -541,12 +595,15 @@ impl<'a, 'b> DtdParser<'a, 'b> {
             if parameter {
                 self.state.external_parameter_entities.insert(name);
             } else {
-                self.state.external_entities.insert(name);
+                self.state.external_entities.insert(name.clone());
+                if unparsed {
+                    self.state.unparsed_entities.insert(name);
+                }
             }
         } else {
             let value_at = self.pos;
             let raw = self.quoted_literal()?;
-            let processed = self.validate_entity_value(raw, value_at, parameter)?;
+            let processed = self.validate_entity_value(raw, value_at, true)?;
             self.skip_s();
             if !self.eat(">") {
                 return self.err("expected '>' after entity declaration");
@@ -554,7 +611,7 @@ impl<'a, 'b> DtdParser<'a, 'b> {
             if parameter {
                 self.state.parameter_entities.insert(name, processed);
             } else {
-                self.state.entities.entry(name).or_insert_with(|| raw.to_string());
+                self.state.entities.entry(name).or_insert(processed);
             }
         }
         Ok(())
@@ -574,7 +631,7 @@ impl<'a, 'b> DtdParser<'a, 'b> {
         if !self.starts("(") {
             return self.err("expected EMPTY, ANY or a content model");
         }
-        self.content_model()?;
+        self.content_model(true)?;
         self.skip_s();
         if !self.eat(">") {
             return self.err("expected '>' after ELEMENT declaration");
@@ -582,11 +639,14 @@ impl<'a, 'b> DtdParser<'a, 'b> {
         Ok(())
     }
 
-    fn content_model(&mut self) -> Result<(), DtdFailure> {
+    fn content_model(&mut self, allow_mixed: bool) -> Result<(), DtdFailure> {
         // Current position is at '('.
         self.pos += 1;
         self.skip_s();
         if self.starts("#PCDATA") {
+            if !allow_mixed {
+                return self.err("mixed content #PCDATA is only allowed at the top level");
+            }
             self.pos += "#PCDATA".len();
             let mut names = 0usize;
             loop {
@@ -644,7 +704,7 @@ impl<'a, 'b> DtdParser<'a, 'b> {
 
     fn parse_cp(&mut self) -> Result<(), DtdFailure> {
         if self.starts("(") {
-            self.content_model()?;
+            self.content_model(false)?;
             return Ok(());
         }
         self.name()?;
@@ -659,7 +719,7 @@ impl<'a, 'b> DtdParser<'a, 'b> {
 
     fn attlist_decl(&mut self) -> Result<(), DtdFailure> {
         self.require_s()?;
-        let _element = self.name()?;
+        let element = self.name()?.to_string();
         loop {
             let had_s = self.skip_s();
             if self.eat(">") {
@@ -668,20 +728,25 @@ impl<'a, 'b> DtdParser<'a, 'b> {
             if !had_s {
                 return self.err("expected whitespace before attribute definition");
             }
-            let _attr = self.name()?;
+            let attr = self.name()?.to_string();
             self.require_s()?;
-            self.att_type()?;
+            let tokenized = self.att_type()?;
             self.require_s()?;
             self.default_decl()?;
+            self.state
+                .attr_types
+                .entry(element.clone())
+                .or_default()
+                .insert(attr, tokenized);
         }
     }
 
-    fn att_type(&mut self) -> Result<(), DtdFailure> {
+    fn att_type(&mut self) -> Result<bool, DtdFailure> {
         for kw in [
             "CDATA", "IDREFS", "IDREF", "ID", "ENTITIES", "ENTITY", "NMTOKENS", "NMTOKEN",
         ] {
             if self.keyword(kw) {
-                return Ok(());
+                return Ok(kw != "CDATA");
             }
         }
         if self.keyword("NOTATION") {
@@ -704,7 +769,7 @@ impl<'a, 'b> DtdParser<'a, 'b> {
             if !self.eat(")") {
                 return self.err("expected ')' in NOTATION type");
             }
-            return Ok(());
+            return Ok(true);
         }
         if self.eat("(") {
             self.skip_s();
@@ -722,7 +787,7 @@ impl<'a, 'b> DtdParser<'a, 'b> {
             if !self.eat(")") {
                 return self.err("expected ')' in enumerated attribute type");
             }
-            return Ok(());
+            return Ok(true);
         }
         self.err("illegal attribute type")
     }
@@ -747,7 +812,10 @@ impl<'a, 'b> DtdParser<'a, 'b> {
 
     fn notation_decl(&mut self) -> Result<(), DtdFailure> {
         self.require_s()?;
-        let _name = self.name()?;
+        let name = self.name()?;
+        if name.contains(':') {
+            return self.err("colon in notation name");
+        }
         self.require_s()?;
         if !self.state.allow_external {
             return Err(DtdFailure::ExternalEntity);
@@ -787,4 +855,3 @@ fn valid_dtd_name(s: &str) -> bool {
     }
     it.all(|c| is_name_char(c) || c == ':')
 }
-
