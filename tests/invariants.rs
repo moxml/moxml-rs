@@ -63,7 +63,7 @@ fn gen_doc(rng: &mut Rng, depth: usize, counter: &mut u64) -> String {
             let child_tag = format!("c{}", rng.below(4));
             if rng.below(3) == 0 {
                 children.push_str(&format!(
-                    "<{child_tag} ns:k=\"{}\">t{}</{child_tag}>",
+                    "<{child_tag} xmlns:ns=\"urn:test:ns\" ns:k=\"{}\">t{}</{child_tag}>",
                     *counter % 7,
                     *counter
                 ));
