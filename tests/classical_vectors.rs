@@ -136,7 +136,11 @@ fn classical_fixture_rejects_duplicate_id_and_digest_tampering() {
     let xml = std::fs::read_to_string(fixtures().join(vector["file"].as_str().unwrap())).unwrap();
 
     // Injection of a duplicate Id after signing is a wrapping vector.
-    let duplicate = xml.replace("<ds:Signature", "<Payload Id=\"payload\"/><ds:Signature");
+    let duplicate = xml.replacen(
+        "<Envelope xmlns=\"urn:xmlsec:test\">",
+        "<Envelope xmlns=\"urn:xmlsec:test\"><Payload Id=\"payload\"/>",
+        1,
+    );
     let doc = Document::parse(duplicate.as_bytes()).unwrap();
     let result = verify(&doc, Some(&key)).unwrap();
     let single = &result.results[0];

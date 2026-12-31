@@ -308,6 +308,11 @@ pub(crate) fn sign_bytes(
                 HashAlg::Sha256 => rsa_sign_with::<rsa::sha2::Sha256>(key, data)?,
                 HashAlg::Sha384 => rsa_sign_with::<rsa::sha2::Sha384>(key, data)?,
                 HashAlg::Sha512 => rsa_sign_with::<rsa::sha2::Sha512>(key, data)?,
+                HashAlg::Sha3_224 | HashAlg::Sha3_256 | HashAlg::Sha3_384 | HashAlg::Sha3_512 => {
+                    return Err(SignatureError::Unsupported(
+                        "RSA PKCS#1 v1.5 with SHA-3 is not registered".into(),
+                    ))
+                }
             };
             Ok(out)
         }
@@ -426,6 +431,9 @@ pub(crate) fn verify_bytes(
             HashAlg::Sha256 => rsa_verify_with::<rsa::sha2::Sha256>(key, data, signature),
             HashAlg::Sha384 => rsa_verify_with::<rsa::sha2::Sha384>(key, data, signature),
             HashAlg::Sha512 => rsa_verify_with::<rsa::sha2::Sha512>(key, data, signature),
+            HashAlg::Sha3_224 | HashAlg::Sha3_256 | HashAlg::Sha3_384 | HashAlg::Sha3_512 => Err(
+                SignatureError::Unsupported("RSA PKCS#1 v1.5 with SHA-3 is not registered".into()),
+            ),
         },
         Method::RsaPss(alg) => match alg {
             HashAlg::Sha1 => rsa_pss_verify_with::<rsa_sha1::Sha1>(key, data, signature),
