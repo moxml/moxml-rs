@@ -64,7 +64,7 @@ fn xml_11_character_reference_and_literal_rules() {
 
 #[test]
 fn xml_1_0_name_ranges_reject_non_name_unicode() {
-    assert!(Document::parse("<r><\u{20AC}/></r>".as_bytes()).is_err());
+    assert!(Document::parse("<r><\u{00D7}/></r>".as_bytes()).is_err());
     assert!(Document::parse("<r><a\u{00B7}b/></r>".as_bytes()).is_ok());
     assert!(Document::parse("<r><0node/></r>".as_bytes()).is_err());
 }
