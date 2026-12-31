@@ -3879,6 +3879,98 @@ impl Checker {
         }
     }
 
+    /// The content type's effective mixed flag (XSD 1.0 §3.4.2.3.3,
+    /// XSD 1.1 §3.4.2.3.3): complexContent/@mixed overrides the
+    /// complexType @mixed.
+    fn effective_mixed(&self, type_node: NodeRef) -> bool {
+        let mixed = |n: NodeRef| {
+            matches!(
+                self.plain_attr(n, "mixed").as_deref(),
+                Some("true") | Some("1")
+            )
+        };
+        if let Some(cc) = self
+            .xs_children(type_node)
+            .into_iter()
+            .find(|c| self.local(*c) == "complexContent")
+        {
+            if self.attr_present(cc, "mixed") {
+                return matches!(
+                    self.plain_attr(cc, "mixed").as_deref(),
+                    Some("true") | Some("1")
+                );
+            }
+        }
+        mixed(type_node)
+    }
+
+    /// Whether the content model declared by +holder+ (the
+    /// extension/restriction element, or a complexType) yields no
+    /// effective content: no particle, an empty all/sequence, or an
+    /// empty choice with minOccurs="0" (XSD 1.0 §3.4.2.3.3 cl. 2.1;
+    /// XSD 1.1 adds maxOccurs="0").
+    fn effective_content_empty(&self, holder: NodeRef, version: &str) -> bool {
+        let particle = self.xs_children(holder).into_iter().find(|c| {
+            matches!(
+                self.local(*c).as_str(),
+                "group" | "all" | "choice" | "sequence"
+            )
+        });
+        let Some(particle) = particle else {
+            return true;
+        };
+        if version == "1.1" && self.plain_attr(particle, "maxOccurs").as_deref() == Some("0") {
+            return true;
+        }
+        let name = self.local(particle);
+        if !matches!(name.as_str(), "all" | "sequence" | "choice") {
+            return false;
+        }
+        let kids: Vec<NodeRef> = self
+            .xs_children(particle)
+            .into_iter()
+            .filter(|c| self.local(*c) != "annotation")
+            .collect();
+        if !kids.is_empty() {
+            return false;
+        }
+        name != "choice" || self.plain_attr(particle, "minOccurs").as_deref() == Some("0")
+    }
+
+    /// The content variety of a complexType for the derivation
+    /// constraints: "simple" (simpleContent), "empty", "mixed" or
+    /// "element_only". With no effective content a mixed type still
+    /// specifies the synthesized empty sequence particle, while a
+    /// non-mixed one is empty.
+    fn content_variety(&self, type_node: NodeRef, version: &str) -> &'static str {
+        let kids = self.xs_children(type_node);
+        if kids.iter().any(|c| self.local(*c) == "simpleContent") {
+            return "simple";
+        }
+        let holder = if let Some(cc) = kids
+            .iter()
+            .copied()
+            .find(|c| self.local(*c) == "complexContent")
+        {
+            self.xs_children(cc)
+                .into_iter()
+                .find(|c| matches!(self.local(*c).as_str(), "extension" | "restriction"))
+                .unwrap_or(cc)
+        } else {
+            type_node
+        };
+        let m = self.effective_mixed(type_node);
+        let empty = self.effective_content_empty(holder, version);
+        if !m && empty {
+            return "empty";
+        }
+        if m {
+            "mixed"
+        } else {
+            "element_only"
+        }
+    }
+
     fn check_mixed_consistency(&mut self, type_node: NodeRef, deriv: NodeRef, base: &str) {
         if base.starts_with(&format!("{{{XSD_NS}}}")) {
             return;
@@ -3886,38 +3978,19 @@ impl Checker {
         let Some(base_node) = self.globals.complex_type.get(base).copied() else {
             return;
         };
-        let mixed_of = |n: NodeRef| {
-            matches!(
-                self.plain_attr(n, "mixed").as_deref(),
-                Some("true") | Some("1")
-            )
-        };
-        let base_mixed = mixed_of(base_node);
-        let cc = self
-            .xs_children(type_node)
-            .into_iter()
-            .find(|c| self.local(*c) == "complexContent");
-        let derived_mixed = if let Some(cc) = cc {
-            if self.attr_present(cc, "mixed") {
-                matches!(
-                    self.plain_attr(cc, "mixed").as_deref(),
-                    Some("true") | Some("1")
-                )
-            } else {
-                mixed_of(type_node)
-            }
-        } else {
-            mixed_of(type_node)
-        };
+        let version = self.version_of(type_node);
+        let base_variety = self.content_variety(base_node, &version);
+        let base_mixed = base_variety == "mixed";
+        let derived_mixed = self.effective_mixed(type_node);
         let deriv_name = self.local(deriv);
-        if deriv_name == "extension" && base_mixed != derived_mixed {
-            let has_particle = self.xs_children(deriv).iter().any(|c| {
-                matches!(
-                    self.local(*c).as_str(),
-                    "group" | "all" | "choice" | "sequence"
-                )
-            });
-            if has_particle {
+        if deriv_name == "extension" {
+            // Extension with no effective content inherits the base's
+            // content type (XSD 1.0 §3.4.2.3.3 cl. 3.2.1); an empty or
+            // simple base has no element-only/mixed content to clash
+            // with (cl. 1.4.3.2.1).
+            let inherited = !derived_mixed && self.effective_content_empty(deriv, &version);
+            let comparable = base_variety == "mixed" || base_variety == "element_only";
+            if !inherited && comparable && base_mixed != derived_mixed {
                 self.add(
                     "derivation-ok",
                     "the content type of both the type and its base type must be mixed or element-only",
