@@ -140,3 +140,55 @@ The OR13 vector subset (`tests/fixtures/or13_rfc9231bis/`) and
 context rejection, and sign/verify round trips for ML-DSA-44/65/87 and
 SLH-DSA-SHA2-128f. The classic duplicate-ID wrapping guard
 (`AmbiguousId`) remains unchanged.
+
+## Classical XML Signature algorithms (#96)
+
+The classical signature-method table supports:
+
+- RSA PKCS#1 v1.5: `rsa-sha1`, `rsa-sha224`, `rsa-sha256`, `rsa-sha384`,
+  `rsa-sha512`
+- Fixed RSASSA-PSS SHA-2/SHA-3 URIs (RFC 6931):
+  `#sha{1,224,256,384,512}-rsa-MGF1` and
+  `#sha3-{224,256,384,512}-rsa-MGF1` under
+  `http://www.w3.org/2007/05/xmldsig-more#` (MGF1 with the same digest,
+  salt length = digest length)
+- ECDSA (`ecdsa-sha{1,224,256,384,512}`), DSA (`dsa-sha1`,
+  `dsa-sha256`) and HMAC (`hmac-sha{1,224,256,384,512}`)
+- SHA-3 digest methods (`http://www.w3.org/2007/05/xmldsig-more#sha3-{224,256,384,512}`)
+  for references and PSS signatures; HMAC with SHA-3 remains unsupported
+  and fails closed with `SignatureError::Unsupported`.
+
+`tests/classical_vectors.rs` verifies all 24 OR13
+`rfc9231bis-test-vectors` classical XML signature fixtures (RSA, ECDSA,
+fixed RSA-PSS SHA-2/SHA-3, C14N 1.0 with comments, C14N 1.1 with and
+without comments) and signs/verifies round trips for all nine fixed
+RSA-PSS URIs.
+
+### Root-coverage policy and OR13 fixtures
+
+OR13's classical fixtures sign the `Payload` subtree under an unsigned
+`Envelope` root. moxml-rs intentionally keeps its wrapping-hardening
+policy: `SingleVerificationResult::is_valid()` (and `code == Valid`)
+requires both cryptographic validity and root coverage. These fixtures
+therefore report `signature_and_references_valid() == true` with
+`code == PartialCoverage`; tests assert that policy explicitly rather
+than weakening it. Callers verifying a deliberate subtree signature opt
+in via `signature_and_references_valid()`.
+
+## XML Encryption and XAdES in moxml-rs (decision)
+
+moxml-rs does not implement XML Encryption 1.1 (including ML-KEM XML
+Encryption) or XAdES baseline/RenewedDigestsV2 in this release. Those
+layers remain Ruby-first (moxml-ruby `Moxml::Encryption` and
+`Moxml::Signature::Xades`), while Python inherits the moxml-rs signature
+layer and TypeScript reports `signature: false` in the generated
+capability matrix. This is an explicit supported/unsupported decision,
+not a silent gap; binding XML Encryption/XAdES into Rust/Python is
+tracked in moxml/moxml-rs#96.
+
+## Tests
+
+- `tests/classical_vectors.rs` — 24 OR13 classical fixtures, fixed
+  RSA-PSS SHA-1/SHA-2/SHA-3 sign/verify round trips, duplicate-ID
+  wrapping rejection (`AmbiguousId`), digest tampering
+  (`DigestMismatch`), and C14N 1.0-with-comments / C14N 1.1 fixtures.
