@@ -12,6 +12,7 @@ use crate::c14n_extra::{canonicalize_node, C14nAlgorithm, C14nOptions};
 use crate::document::{Document, NodeId, NodeKind};
 
 use super::model::*;
+use super::pq::{self, PqParam};
 use super::{Key, SignatureError, SignatureResult};
 
 pub(crate) const C14N_10: &str = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
@@ -76,6 +77,7 @@ pub(crate) enum Method {
     Hmac(HashAlg),
     Ecdsa(HashAlg),
     Dsa(HashAlg),
+    Pq(PqParam),
 }
 
 pub(crate) fn signature_method(uri: &str) -> SignatureResult<Method> {
@@ -97,6 +99,9 @@ pub(crate) fn signature_method(uri: &str) -> SignatureResult<Method> {
         "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512" => Method::Ecdsa(HashAlg::Sha512),
         "http://www.w3.org/2000/09/xmldsig#dsa-sha1" => Method::Dsa(HashAlg::Sha1),
         "http://www.w3.org/2009/xmldsig11#dsa-sha256" => Method::Dsa(HashAlg::Sha256),
+        other if pq::is_pq_uri(other) => {
+            Method::Pq(PqParam::from_uri(other).expect("checked PQ URI"))
+        }
         other => {
             return Err(SignatureError::UnknownAlgorithm {
                 category: "signature_method".into(),
@@ -231,9 +236,11 @@ pub(crate) fn sign_bytes(
     hmac_output_length: Option<u32>,
     data: &[u8],
     key: &Key,
+    context: &[u8],
 ) -> SignatureResult<Vec<u8>> {
     let method = signature_method(method_uri)?;
     match method {
+        Method::Pq(_) => pq::sign(method_uri, data, key, context),
         Method::Rsa(alg) => {
             let out = match alg {
                 HashAlg::Sha1 => rsa_sign_with::<rsa_sha1::Sha1>(key, data)?,
@@ -334,9 +341,11 @@ pub(crate) fn verify_bytes(
     data: &[u8],
     key: &Key,
     signature: &[u8],
+    context: &[u8],
 ) -> SignatureResult<bool> {
     let method = signature_method(method_uri)?;
     match method {
+        Method::Pq(_) => pq::verify(method_uri, data, key, signature, context),
         Method::Rsa(alg) => match alg {
             HashAlg::Sha1 => rsa_verify_with::<rsa_sha1::Sha1>(key, data, signature),
             HashAlg::Sha224 => rsa_verify_with::<rsa::sha2::Sha224>(key, data, signature),

@@ -5,12 +5,23 @@ use base64::Engine;
 
 use crate::document::{Document, NodeId, QName, Result as DocResult};
 
+use super::pq::DSIG_MORE_2026_NS;
 use super::{SignatureError, SignatureResult, DSIG11_NS, DSIG_NS};
+
+/// The draft -12 SignatureContext parameter on ds:SignatureMethod.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SignatureContextParam {
+    #[default]
+    Absent,
+    Present(Vec<u8>),
+    Invalid(String),
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlgorithmMethod {
     pub algorithm: String,
     pub hmac_output_length: Option<u32>,
+    pub signature_context: SignatureContextParam,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,9 +242,30 @@ fn parse_algorithm_method(doc: &Document, elem: NodeId) -> DocResult<AlgorithmMe
             hmac_output_length = Some(len);
         }
     }
+    let mut nodes: Vec<(String, Option<String>, String, bool)> = Vec::new();
+    for child in doc.child_ids(elem)? {
+        if doc.node_kind(child)? != crate::document::NodeKind::Element {
+            continue;
+        }
+        if let Ok(q) = doc.name(child) {
+            if q.local == "SignatureContext" && q.namespace.as_deref() == Some(DSIG_MORE_2026_NS) {
+                let has_elements = doc
+                    .child_ids(child)?
+                    .into_iter()
+                    .any(|c| doc.node_kind(c).ok() == Some(crate::document::NodeKind::Element));
+                nodes.push((q.local, q.namespace, text_of(doc, child), has_elements));
+            }
+        }
+    }
+    let signature_context = super::context_policy::parse_children(
+        nodes
+            .iter()
+            .map(|(l, n, t, e)| (l.as_str(), n.as_deref(), t.as_str(), *e)),
+    );
     Ok(AlgorithmMethod {
         algorithm: attr(doc, elem, "Algorithm").unwrap_or_default(),
         hmac_output_length,
+        signature_context,
     })
 }
 
@@ -475,6 +507,15 @@ fn build_algorithm_method(
     if let Some(len) = method.hmac_output_length {
         let len_el = append_ds(doc, id, "HMACOutputLength")?;
         append_text(doc, len_el, &len.to_string())?;
+    }
+    if let SignatureContextParam::Present(bytes) = &method.signature_context {
+        let ctx_el = doc.append_element(
+            id,
+            QName::ns(Some("more26"), "SignatureContext", DSIG_MORE_2026_NS),
+        )?;
+        if !bytes.is_empty() {
+            append_text(doc, ctx_el, &B64.encode(bytes))?;
+        }
     }
     Ok(())
 }

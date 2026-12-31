@@ -5,6 +5,8 @@
 
 mod key;
 mod model;
+pub mod pq;
+pub mod context_policy;
 
 pub use key::{EcdsaCurve, EcdsaMaterial, Key};
 pub use model::*;
@@ -83,8 +85,9 @@ mod crypto;
 mod verify;
 
 pub use verify::{
-    verify, verify_with_key_map, Coverage, ReferenceResult, SingleVerificationResult,
-    VerificationCode, VerificationResult,
+    verify, verify_with_context, verify_with_key_map, verify_with_key_map_and_context,
+    Coverage, ReferenceResult, SingleVerificationResult, VerificationCode,
+    VerificationResult,
 };
 
 /// Options for signing a document.
@@ -97,6 +100,9 @@ pub struct SignOptions {
     pub digest_method: String,
     pub transforms: Vec<String>,
     pub key_info: Option<KeyInfo>,
+    /// Optional SignatureContext for the draft -12 PQ algorithms
+    /// (`Some(vec![])` is an explicit empty context; `None` is absent).
+    pub signature_context: Option<Vec<u8>>,
 }
 
 impl Default for SignOptions {
@@ -109,6 +115,7 @@ impl Default for SignOptions {
             digest_method: "http://www.w3.org/2001/04/xmlenc#sha256".into(),
             transforms: vec!["http://www.w3.org/2000/09/xmldsig#enveloped-signature".into()],
             key_info: None,
+            signature_context: None,
         }
     }
 }
@@ -142,6 +149,11 @@ impl SignOptions {
         self.key_info = Some(key_info);
         self
     }
+    /// Attach a SignatureContext (including an explicit empty context).
+    pub fn signature_context(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.signature_context = Some(bytes.into());
+        self
+    }
 }
 
 /// Builds a signature model for `document` and signs it per spec §3.1.
@@ -150,10 +162,16 @@ pub fn sign(document: &Document, key: &Key, options: &SignOptions) -> SignatureR
         Some(AlgorithmMethod {
             algorithm: options.canonicalization_method.clone(),
             hmac_output_length: None,
+            signature_context: SignatureContextParam::Absent,
         }),
         Some(AlgorithmMethod {
             algorithm: options.signature_method.clone(),
             hmac_output_length: None,
+            signature_context: options
+                .signature_context
+                .as_ref()
+                .map(|b| SignatureContextParam::Present(b.clone()))
+                .unwrap_or(SignatureContextParam::Absent),
         }),
         vec![Reference::new(
             options.reference_uri.clone(),
@@ -195,11 +213,14 @@ pub fn sign(document: &Document, key: &Key, options: &SignOptions) -> SignatureR
         crate::c14n_extra::canonicalize_node(&signed_info_doc, signed_info_doc.root(), &c14n_opts)
             .map_err(|e| SignatureError::Canonicalization(e.to_string()))?;
     let sm = si.signature_method.as_ref().unwrap();
+    let context = context_policy::resolve(&sm.algorithm, &sm.signature_context, None)
+        .map_err(SignatureError::Signing)?;
     let value = crypto::sign_bytes(
         &sm.algorithm,
         sm.hmac_output_length,
         canonical.as_bytes(),
         key,
+        &context,
     )?;
     signature.signature_value = Some(SignatureValue {
         id: None,

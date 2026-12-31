@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::document::{Document, NodeId, NodeKind};
 
+use super::context_policy;
 use super::crypto;
 use super::model::parse_signature;
 use super::model::SignedInfo;
@@ -216,6 +217,7 @@ fn verify_signature_value(
     signature: &super::Signature,
     key: Option<&Key>,
     key_map: &HashMap<String, Key>,
+    application_context: Option<&[u8]>,
 ) -> SignatureResult<SignatureCheck> {
     let Some(signed_info) = &signature.signed_info else {
         return Ok(SignatureCheck::Incomplete("missing SignedInfo"));
@@ -242,12 +244,19 @@ fn verify_signature_value(
     let Some(key) = resolve_verification_key(signature, key, key_map, &mut owned) else {
         return Ok(SignatureCheck::KeyUnavailable);
     };
+    let context = context_policy::resolve(
+        &signature_method.algorithm,
+        &signature_method.signature_context,
+        application_context,
+    )
+    .map_err(SignatureError::Malformed)?;
     let ok = crypto::verify_bytes(
         &signature_method.algorithm,
         signature_method.hmac_output_length,
         canonical.as_bytes(),
         key,
         signature_bytes,
+        &context,
     )?;
     Ok(if ok {
         SignatureCheck::Valid
@@ -396,11 +405,19 @@ fn verify_one(
     signature_element: NodeId,
     key: Option<&Key>,
     key_map: &HashMap<String, Key>,
+    application_context: Option<&[u8]>,
 ) -> SignatureResult<SingleVerificationResult> {
     let signature = parse_signature(document, signature_element)?;
     let signature_id = signature.id.clone();
     let (signature_valid, key_unavailable, mut error) =
-        match verify_signature_value(document, signature_element, &signature, key, key_map) {
+        match verify_signature_value(
+            document,
+            signature_element,
+            &signature,
+            key,
+            key_map,
+            application_context,
+        ) {
             Ok(SignatureCheck::Valid) => (true, false, None),
             Ok(SignatureCheck::Invalid) => (false, false, None),
             Ok(SignatureCheck::KeyUnavailable) => (false, true, None),
@@ -453,6 +470,18 @@ pub fn verify_with_key_map(
     key: Option<&Key>,
     key_map: &HashMap<String, Key>,
 ) -> SignatureResult<VerificationResult> {
+    verify_with_key_map_and_context(document, key, key_map, None)
+}
+
+/// Verify with a key map and an optional expected application context.
+/// `Some(bytes)` requires the embedded SignatureContext to match exactly
+/// (including `Some(&[])` requiring an empty context).
+pub fn verify_with_key_map_and_context(
+    document: &Document,
+    key: Option<&Key>,
+    key_map: &HashMap<String, Key>,
+    application_context: Option<&[u8]>,
+) -> SignatureResult<VerificationResult> {
     let mut namespaces = HashMap::new();
     namespaces.insert("ds".to_string(), DSIG_NS.to_string());
     let signatures = document
@@ -460,7 +489,13 @@ pub fn verify_with_key_map(
         .map_err(|e| SignatureError::Document(e.to_string()))?;
     let mut results = Vec::with_capacity(signatures.len());
     for signature_element in signatures {
-        results.push(verify_one(document, signature_element, key, key_map)?);
+        results.push(verify_one(
+            document,
+            signature_element,
+            key,
+            key_map,
+            application_context,
+        )?);
     }
     Ok(VerificationResult { results })
 }
@@ -469,6 +504,15 @@ pub fn verify_with_key_map(
 /// verification key (auto-extracted from KeyInfo when omitted).
 pub fn verify(document: &Document, key: Option<&Key>) -> SignatureResult<VerificationResult> {
     verify_with_key_map(document, key, &HashMap::new())
+}
+
+/// Verify with an optional application SignatureContext policy.
+pub fn verify_with_context(
+    document: &Document,
+    key: Option<&Key>,
+    application_context: Option<&[u8]>,
+) -> SignatureResult<VerificationResult> {
+    verify_with_key_map_and_context(document, key, &HashMap::new(), application_context)
 }
 
 #[cfg(test)]

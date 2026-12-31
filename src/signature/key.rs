@@ -8,6 +8,7 @@ use rsa::pkcs8::{DecodePrivateKey as _, DecodePublicKey as _};
 use rsa::PrivateKey as RsaPrivateKey;
 use rsa::PublicKey as RsaPublicKey;
 
+use super::pq::{self, PqParam};
 use super::SignatureError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +63,14 @@ pub enum Key {
     Dsa {
         verifying: dsa::VerifyingKey,
         signing: Option<dsa::SigningKey>,
+    },
+    /// Post-quantum ML-DSA / SLH-DSA key material (draft -12).
+    /// Keys are stored as PKCS#8 / SPKI DER and decoded on use so the
+    /// parameter set is always bound to the key's algorithm OID.
+    Pq {
+        param: PqParam,
+        public_der: Option<Vec<u8>>,
+        private_der: Option<Vec<u8>>,
     },
 }
 
@@ -122,6 +131,16 @@ impl std::fmt::Debug for Key {
                     }
                 )
             }
+            Key::Pq { param, private_der, .. } => write!(
+                f,
+                "Key::Pq({}, {})",
+                param.uri(),
+                if private_der.is_some() {
+                    "private"
+                } else {
+                    "public"
+                }
+            ),
         }
     }
 }
@@ -193,6 +212,13 @@ impl Key {
                         signing: Some(key),
                     });
                 }
+                if let Some((param, public_der)) = pq::parse_private_der(&der) {
+                    return Ok(Key::Pq {
+                        param,
+                        public_der,
+                        private_der: Some(der.clone()),
+                    });
+                }
                 Err(SignatureError::Key(
                     "unrecognized private key algorithm".into(),
                 ))
@@ -210,6 +236,13 @@ impl Key {
                     return Ok(Key::Dsa {
                         verifying: key,
                         signing: None,
+                    });
+                }
+                if let Some(param) = pq::parse_public_der(&der) {
+                    return Ok(Key::Pq {
+                        param,
+                        public_der: Some(der.clone()),
+                        private_der: None,
                     });
                 }
                 Err(SignatureError::Key(
@@ -236,6 +269,13 @@ impl Key {
             return Ok(Key::Dsa {
                 verifying: key,
                 signing: None,
+            });
+        }
+        if let Some(param) = pq::parse_public_der(der) {
+            return Ok(Key::Pq {
+                param,
+                public_der: Some(der.to_vec()),
+                private_der: None,
             });
         }
         Err(SignatureError::Key(
@@ -496,6 +536,34 @@ impl Key {
     pub(crate) fn dsa_keys(&self) -> Option<(&dsa::VerifyingKey, Option<&dsa::SigningKey>)> {
         match self {
             Key::Dsa { verifying, signing } => Some((verifying, signing.as_ref())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pq_material(&self) -> Option<(PqParam, Option<&[u8]>)> {
+        match self {
+            Key::Pq {
+                param,
+                private_der,
+                ..
+            } => Some((*param, private_der.as_deref())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pq_material_full(
+        &self,
+    ) -> Option<(PqParam, Option<&[u8]>, Option<&[u8]>)> {
+        match self {
+            Key::Pq {
+                param,
+                public_der,
+                private_der,
+            } => Some((
+                *param,
+                public_der.as_deref(),
+                private_der.as_deref(),
+            )),
             _ => None,
         }
     }
