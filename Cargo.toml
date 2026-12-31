@@ -1,6 +1,6 @@
 [package]
 name = "moxml"
-version = "0.1.21"
+version = "0.1.22"
 edition = "2021"
 rust-version = "1.87"
 description = "The moxml processing model — Rust implementation and full interface for leptris-rs, yeptris-rs and teptris-rs"
