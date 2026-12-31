@@ -1,0 +1,20 @@
+[package]
+name = "moxml-compare"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[dependencies]
+moxml = { path = "../..", default-features = false }
+quick-xml = "0.36"
+roxmltree = "0.21"
+rusty_xml = "0.11.4"
+xmloxide = "0.6.0"
+verilith-xml = "0.1.0"
+
+[[bin]]
+name = "moxml-compare"
+path = "src/main.rs"
+
+[workspace]
+members = ["."]
