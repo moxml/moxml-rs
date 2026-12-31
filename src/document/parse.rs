@@ -57,9 +57,6 @@ pub(super) fn parse_with_config(xml: &[u8], config: &ParseConfig) -> Result<Docu
 /// declared ISO-8859-1 / Windows-1252 / US-ASCII, and plain UTF-8.
 /// Unknown or unavailable encodings stay `Error::Encoding`.
 fn decode_xml_bytes(xml: &[u8]) -> Result<Cow<'_, str>> {
-    if let Ok(text) = std::str::from_utf8(xml) {
-        return Ok(Cow::Borrowed(text));
-    }
     if xml.starts_with(&[0xFF, 0xFE]) {
         return decode_utf16(&xml[2..], true).map(Cow::Owned);
     }
@@ -75,25 +72,37 @@ fn decode_xml_bytes(xml: &[u8]) -> Result<Cow<'_, str>> {
     let encoding = sniff_declared_encoding(xml)
         .unwrap_or_default()
         .to_ascii_lowercase();
+    // Stateful/ASCII-range encodings must be decoded before the UTF-8
+    // fast path: an ISO-2022-JP stream is valid UTF-8 bytes containing
+    // ESC designators that XML would otherwise reject.
     match encoding.as_str() {
-        "iso-8859-1" | "latin1" | "latin-1" => Ok(Cow::Owned(decode_latin1(xml))),
-        "windows-1252" | "cp1252" => Ok(Cow::Owned(decode_windows_1252(xml))),
+        "iso-8859-1" | "latin1" | "latin-1" => return Ok(Cow::Owned(decode_latin1(xml))),
+        "windows-1252" | "cp1252" => return Ok(Cow::Owned(decode_windows_1252(xml))),
         "us-ascii" | "ascii" => {
-            if !xml.is_ascii() {
+            return if !xml.is_ascii() {
                 Err(Error::Encoding)
             } else {
                 std::str::from_utf8(xml)
                     .map(Cow::Borrowed)
                     .map_err(|_| Error::Encoding)
-            }
+            };
         }
         "shift_jis" | "shift-jis" | "sjis" | "x-sjis" | "ms_kanji" | "windows-31j" => {
-            decode_with_encoding(xml, encoding_rs::SHIFT_JIS)
+            return decode_with_encoding(xml, encoding_rs::SHIFT_JIS);
         }
-        "euc-jp" | "euc_jp" | "x-euc-jp" => decode_with_encoding(xml, encoding_rs::EUC_JP),
-        "iso-2022-jp" | "csiso2022jp" => decode_with_encoding(xml, encoding_rs::ISO_2022_JP),
-        _ => Err(Error::Encoding),
+        "euc-jp" | "euc_jp" | "x-euc-jp" => {
+            return decode_with_encoding(xml, encoding_rs::EUC_JP);
+        }
+        "iso-2022-jp" | "csiso2022jp" => {
+            return decode_with_encoding(xml, encoding_rs::ISO_2022_JP);
+        }
+        "" | "utf-8" | "utf8" => {}
+        _ => return Err(Error::Encoding),
     }
+    if let Ok(text) = std::str::from_utf8(xml) {
+        return Ok(Cow::Borrowed(text));
+    }
+    Err(Error::Encoding)
 }
 
 fn decode_with_encoding(xml: &[u8], encoding: &'static encoding_rs::Encoding) -> Result<Cow<'static, str>> {
