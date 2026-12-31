@@ -73,7 +73,7 @@ fn help_and_version() {
     let text = stdout(&help);
     assert!(text.contains("moxml — command-line tool for the moxml XML processing model"));
     for command in [
-        "xpath", "validate", "c14n", "digest", "diff", "format", "fmt", "lsp", "verify",
+        "xpath", "validate", "c14n", "digest", "diff", "format", "fmt", "lsp", "mcp", "verify",
     ] {
         assert!(text.contains(command), "help missing {command}: {text}");
     }
@@ -91,7 +91,7 @@ fn help_and_version() {
     assert_eq!(command_help.status.code(), Some(0));
     assert!(stdout(&command_help).contains("Evaluate an XPath 1.0 expression"));
     for command in [
-        "xpath", "validate", "c14n", "digest", "diff", "format", "fmt", "lsp", "verify",
+        "xpath", "validate", "c14n", "digest", "diff", "format", "fmt", "lsp", "mcp", "verify",
     ] {
         let output = run(&[command, "--help"]);
         assert_eq!(output.status.code(), Some(0), "{command} --help");

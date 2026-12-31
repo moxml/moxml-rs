@@ -20,6 +20,7 @@ Commands:
   format <file|->                 Pretty-print a document
   fmt [options] [FILE...]         Deterministically format XML (in place, stdout, or --check)
   lsp [--stdio]                   Run the schema-aware XML language server
+  mcp [--stdio]                   Run the agent-facing MCP server (JSON-RPC 2.0 on stdio)
   verify <signed-xml>             Verify XML Signature (xmldsig-core) elements
 
 Global options:
@@ -273,6 +274,32 @@ Examples:
   moxml fmt --check src/*.xml
 ";
 
+pub const MCP_USAGE: &str = "Usage: moxml mcp [--stdio]";
+
+pub const MCP_HELP: &str = "\
+Run the agent-facing Model Context Protocol (MCP) server over stdio.
+
+Usage:
+  moxml mcp [--stdio]
+
+The server speaks newline-delimited JSON-RPC 2.0 (MCP stdio transport)
+and exposes deterministic tools for parsing, formatting, source spans,
+validation (XSD, RELAX NG, Schematron) with JSON + SARIF results, XPath,
+XSLT, C14N, structural diff, XMLDSig sign/verify, an XSD schema oracle
+and a capability report.
+
+Options:
+  --stdio             Use the stdio transport (the only transport)
+  -h, --help          Show this help
+
+Safety: XML parsing rejects DOCTYPE by default; external entities and
+network resolution are always refused. Tools never write to the
+filesystem or network. DTD validation, XAdES and merge are not
+supported by this server and are reported explicitly.
+
+Client configuration examples and agent recipes are in docs/mcp.md.
+";
+
 pub const LSP_USAGE: &str = "Usage: moxml lsp [--stdio]";
 
 pub const LSP_HELP: &str = "\
@@ -349,6 +376,7 @@ pub fn subcommand_help(command: &str) -> Option<&'static str> {
         "format" => Some(FORMAT_HELP),
         "fmt" => Some(FMT_HELP),
         "lsp" => Some(LSP_HELP),
+        "mcp" => Some(MCP_HELP),
         "verify" => Some(VERIFY_HELP),
         _ => None,
     }
