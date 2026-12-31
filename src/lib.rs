@@ -21,6 +21,7 @@ pub mod capabilities;
 pub mod css;
 pub mod document;
 pub mod entity_registry;
+pub mod html_tokenizer;
 pub mod lexical;
 pub mod materializer;
 #[cfg(not(target_arch = "wasm32"))]
