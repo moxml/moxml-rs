@@ -1317,6 +1317,56 @@ pub struct AttributeInfo {
     pub enumerations: Vec<String>,
 }
 
+/// Wildcard (`xs:any` / `xs:anyAttribute`) description for schema
+/// introspection.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WildcardInfo {
+    /// `strict`, `lax` or `skip`.
+    pub process_contents: String,
+}
+
+/// One content-model particle (`xs:sequence`, `xs:choice`, `xs:all`,
+/// `xs:element`, `xs:any`) exposed for schema-aware tooling such as the
+/// MCP schema oracle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParticleInfo {
+    /// Particle kind: `sequence`, `choice`, `all`, `element`, `any`.
+    pub kind: String,
+    /// Element local name for `element` particles.
+    pub name: Option<String>,
+    /// Element namespace for `element` particles.
+    pub namespace: Option<String>,
+    /// Referenced/inline type name for `element` particles.
+    pub type_name: Option<String>,
+    /// Element documentation, when present.
+    pub documentation: Option<String>,
+    /// Minimum occurrences (`minOccurs`).
+    pub min_occurs: usize,
+    /// Maximum occurrences (`None` = unbounded).
+    pub max_occurs: Option<usize>,
+    /// Nested particles for sequence/choice/all.
+    pub children: Vec<ParticleInfo>,
+    /// Wildcard process contents for `any` particles.
+    pub process_contents: Option<String>,
+}
+
+/// Read-only model of an XSD element declaration: its [`ElementInfo`]
+/// plus the ordered content-model particle tree and wildcards, for
+/// schema-aware explanations.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ElementModel {
+    /// Name, type, documentation, children and attributes.
+    pub element: ElementInfo,
+    /// Ordered content-model particles (`None` for simple/empty types).
+    pub content: Option<ParticleInfo>,
+    /// `xs:anyAttribute` wildcard, when declared.
+    pub any_attribute: Option<WildcardInfo>,
+    /// Whether the element is `nillable`.
+    pub nillable: bool,
+    /// Whether the element is `abstract`.
+    pub abstract_: bool,
+}
+
 impl Schema {
     /// Local names of the globally declared elements, sorted.
     pub fn root_elements(&self) -> Vec<String> {
@@ -1331,20 +1381,85 @@ impl Schema {
     /// declarations in content models).
     pub fn element_info(&self, local: &str) -> Option<ElementInfo> {
         let decl = self.find_element_decl(local)?;
+        Some(self.element_info_for_decl(decl))
+    }
+
+    /// The schema's `targetNamespace`, when declared.
+    pub fn target_namespace(&self) -> Option<&str> {
+        self.target_namespace.as_deref()
+    }
+
+    /// Rich element model (content-model particles, wildcards and
+    /// flags) for the first declaration matching `local`, global
+    /// declarations first then inline declarations in content models.
+    pub fn element_model(&self, local: &str) -> Option<ElementModel> {
+        let decl = self.find_element_decl(local)?;
+        Some(self.element_model_for_decl(decl))
+    }
+
+    /// Rich element model for a path of element names starting at a
+    /// global declaration (`["invoice", "line"]` follows `invoice` then
+    /// its `line` child declaration). Prefixes and positional
+    /// predicates (`line[2]`) are ignored when resolving local names.
+    pub fn element_model_at_path(&self, path: &[String]) -> Option<ElementModel> {
+        let first = local_path_segment(path.first()?)?;
+        let mut decl = self.find_global_element(&first)?;
+        for segment in &path[1..] {
+            let local = local_path_segment(segment)?;
+            decl = self.find_child_decl(decl, &local)?;
+        }
+        Some(self.element_model_for_decl(decl))
+    }
+
+    fn find_global_element(&self, local: &str) -> Option<&ElementDecl> {
+        let mut globals: Vec<&ElementDecl> = self
+            .elements
+            .values()
+            .filter(|decl| decl.qname.local == local)
+            .collect();
+        globals.sort_by(|a, b| {
+            let a_tns = a.qname.ns == self.target_namespace;
+            let b_tns = b.qname.ns == self.target_namespace;
+            b_tns
+                .cmp(&a_tns)
+                .then_with(|| a.qname.ns.cmp(&b.qname.ns))
+                .then_with(|| a.qname.local.cmp(&b.qname.local))
+        });
+        globals.first().copied()
+    }
+
+    fn find_child_decl<'a>(
+        &'a self,
+        decl: &'a ElementDecl,
+        local: &str,
+    ) -> Option<&'a ElementDecl> {
         let complex = decl.inline_complex.as_deref().or_else(|| {
             decl.type_ref
                 .as_ref()
                 .and_then(|key| self.complex_types.get(key))
-        });
-        let type_name = decl
-            .type_ref
+        })?;
+        let particle = complex.content.as_ref()?;
+        self.find_in_particle(particle, local)
+    }
+
+    fn decl_type_name(&self, decl: &ElementDecl) -> Option<String> {
+        decl.type_ref
             .as_ref()
             .or_else(|| {
                 decl.inline_simple
                     .as_ref()
                     .and_then(|decl| decl.base.as_ref())
             })
-            .map(|key| self.display_type_name(key));
+            .map(|key| self.display_type_name(key))
+    }
+
+    fn element_info_for_decl(&self, decl: &ElementDecl) -> ElementInfo {
+        let complex = decl.inline_complex.as_deref().or_else(|| {
+            decl.type_ref
+                .as_ref()
+                .and_then(|key| self.complex_types.get(key))
+        });
+        let type_name = self.decl_type_name(decl);
         let mut info = ElementInfo {
             name: decl.qname.local.clone(),
             namespace: decl.qname.ns.clone(),
@@ -1383,7 +1498,77 @@ impl Schema {
                 }
             }
         }
-        Some(info)
+        info
+    }
+
+    fn element_model_for_decl(&self, decl: &ElementDecl) -> ElementModel {
+        let complex = decl.inline_complex.as_deref().or_else(|| {
+            decl.type_ref
+                .as_ref()
+                .and_then(|key| self.complex_types.get(key))
+        });
+        ElementModel {
+            element: self.element_info_for_decl(decl),
+            content: complex
+                .and_then(|ct| ct.content.as_ref())
+                .map(|particle| self.particle_info(particle)),
+            any_attribute: complex
+                .and_then(|ct| ct.any_attribute.as_ref())
+                .map(|wildcard| WildcardInfo {
+                    process_contents: process_contents_name(wildcard.process).to_string(),
+                }),
+            nillable: decl.nillable,
+            abstract_: decl.abstract_,
+        }
+    }
+
+    fn particle_info(&self, particle: &Particle) -> ParticleInfo {
+        let mut info = ParticleInfo {
+            kind: String::new(),
+            name: None,
+            namespace: None,
+            type_name: None,
+            documentation: None,
+            min_occurs: particle.min,
+            max_occurs: particle.max,
+            children: Vec::new(),
+            process_contents: None,
+        };
+        match &particle.kind {
+            ParticleKind::Element(decl) => {
+                info.kind = "element".to_string();
+                info.name = Some(decl.qname.local.clone());
+                info.namespace = decl.qname.ns.clone();
+                info.type_name = self.decl_type_name(decl);
+                info.documentation = decl.documentation.clone();
+            }
+            ParticleKind::Ref(key) => {
+                info.kind = "element".to_string();
+                info.name = Some(key.local.clone());
+                info.namespace = key.ns.clone();
+                if let Some(decl) = self.elements.get(key) {
+                    info.type_name = self.decl_type_name(decl);
+                    info.documentation = decl.documentation.clone();
+                }
+            }
+            ParticleKind::Any(wildcard) => {
+                info.kind = "any".to_string();
+                info.process_contents = Some(process_contents_name(wildcard.process).to_string());
+            }
+            ParticleKind::Sequence(particles) => {
+                info.kind = "sequence".to_string();
+                info.children = particles.iter().map(|p| self.particle_info(p)).collect();
+            }
+            ParticleKind::Choice(particles) => {
+                info.kind = "choice".to_string();
+                info.children = particles.iter().map(|p| self.particle_info(p)).collect();
+            }
+            ParticleKind::All(particles) => {
+                info.kind = "all".to_string();
+                info.children = particles.iter().map(|p| self.particle_info(p)).collect();
+            }
+        }
+        info
     }
 
     /// Enumeration facet values declared by the named simple type (a
@@ -1586,6 +1771,32 @@ impl Schema {
                 .iter()
                 .find_map(|particle| self.find_in_particle(particle, local)),
         }
+    }
+}
+
+fn local_path_segment(segment: &str) -> Option<String> {
+    let segment = segment.trim();
+    if segment.is_empty() || segment == "/" || segment.starts_with('@') {
+        return None;
+    }
+    let without_predicate = segment.split('[').next().unwrap_or(segment).trim();
+    let local = without_predicate
+        .rsplit(':')
+        .next()
+        .unwrap_or(without_predicate)
+        .trim();
+    if local.is_empty() {
+        None
+    } else {
+        Some(local.to_string())
+    }
+}
+
+fn process_contents_name(process: ProcessContents) -> &'static str {
+    match process {
+        ProcessContents::Strict => "strict",
+        ProcessContents::Lax => "lax",
+        ProcessContents::Skip => "skip",
     }
 }
 

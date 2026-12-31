@@ -17,6 +17,7 @@ Commands:
   format <file|->                 Pretty-print a document
   fmt [options] [FILE...]         Deterministically format XML (in place, stdout, or --check)
   lsp [--stdio]                   Run the schema-aware XML language server
+  mcp [--stdio]                   Run the agent-facing MCP server (JSON-RPC 2.0 on stdio)
   verify <signed-xml>             Verify XML Signature (xmldsig-core) elements
 ```
 
@@ -411,3 +412,20 @@ error, `2` usage error.
 moxml verify signed.xml
 moxml verify signed.xml --key public.pem --json
 ```
+
+
+## `moxml mcp`
+
+```
+moxml mcp [--stdio]
+```
+
+Runs the agent-facing Model Context Protocol (MCP) server over
+newline-delimited JSON-RPC 2.0 on stdin/stdout. It exposes deterministic
+tools for parsing, formatting, source spans, XSD/RELAX NG/Schematron
+validation (JSON findings plus a SARIF 2.1.0 log), XPath, XSLT, C14N,
+structural diff, XMLDSig sign/verify, an XSD schema oracle and a
+capability report. See [docs/mcp.md](mcp.md) for tool schemas, client
+configuration, safety defaults, the validate → explain → patch →
+revalidate recipe and explicit limitations (DTD validation, XAdES and
+merge are unsupported by moxml-rs and reported as such).

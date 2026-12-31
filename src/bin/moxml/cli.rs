@@ -129,6 +129,17 @@ const LSP_SPEC: CommandSpec = CommandSpec {
     repeatable: &[],
 };
 
+const MCP_SPEC: CommandSpec = CommandSpec {
+    usage: help::MCP_USAGE,
+    help: help::MCP_HELP,
+    positionals: "",
+    positional_count: 0,
+    variable_positionals: false,
+    flags: &["--stdio"],
+    value_options: &[],
+    repeatable: &[],
+};
+
 const VERIFY_SPEC: CommandSpec = CommandSpec {
     usage: help::VERIFY_USAGE,
     help: help::VERIFY_HELP,
@@ -258,6 +269,7 @@ fn dispatch(args: &[String]) -> Result<i32, CliError> {
         "format" => cmd_format(&args[1..]),
         "fmt" => cmd_fmt(&args[1..]),
         "lsp" => cmd_lsp(&args[1..]),
+        "mcp" => cmd_mcp(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         other => Err(CliError::usage(
             format!("unknown command '{other}'"),
@@ -1312,6 +1324,17 @@ fn cmd_lsp(args: &[String]) -> Result<i32, CliError> {
         return Ok(0);
     };
     Ok(moxml::lsp::run_stdio())
+}
+
+// ---------------------------------------------------------------------------
+// mcp
+// ---------------------------------------------------------------------------
+
+fn cmd_mcp(args: &[String]) -> Result<i32, CliError> {
+    let Some(_parsed) = parse_args(args, &MCP_SPEC)? else {
+        return Ok(0);
+    };
+    Ok(moxml::mcp::run_stdio())
 }
 
 // ---------------------------------------------------------------------------

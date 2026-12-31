@@ -1,6 +1,6 @@
 //! The `moxml` command-line binary: `xpath`, `validate`, `c14n`,
-//! `digest`, `diff`, `format` and `verify` over the moxml processing
-//! model.
+//! `digest`, `diff`, `format`, `fmt`, `lsp`, `mcp` and `verify` over the
+//! moxml processing model.
 //!
 //! Native targets only: the processing-model faces it drives (XPath,
 //! RELAX NG, XML Signature, C14N extras) are themselves native-gated.

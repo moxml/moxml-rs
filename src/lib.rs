@@ -53,6 +53,8 @@ pub(crate) mod leptris_ffi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lsp;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod mcp;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native_raw;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod relaxng;
