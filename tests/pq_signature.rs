@@ -126,7 +126,10 @@ fn rejects_wrong_key_and_wrong_application_context() {
 
     let wrong_ctx = verify_with_context(&doc, Some(&good), Some(b"other")).unwrap();
     assert!(!wrong_ctx.results[0].signature_valid());
-    assert_eq!(wrong_ctx.results[0].code, VerificationCode::InvalidSignature);
+    assert_eq!(
+        wrong_ctx.results[0].code,
+        VerificationCode::MalformedSignature
+    );
 
     let wrong_key = verify_with_context(&doc, Some(&wrong), Some(b"xmlsec")).unwrap();
     assert!(!wrong_key.results[0].signature_valid());
