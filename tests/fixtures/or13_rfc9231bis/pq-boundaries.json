@@ -1,0 +1,109 @@
+{
+  "draft": "draft-eastlake-rfc9231bis-xmlsec-uris-12",
+  "vectors": [
+    {
+      "id": "ml-dsa-44-explicit-empty",
+      "file": "pq-boundaries/ml-dsa-44-explicit-empty.xml",
+      "primitive_id": "ml-dsa-44-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI21sLWRzYS00NCI+PG1vcmUyNjpTaWduYXR1cmVDb250ZXh0IHhtbG5zOm1vcmUyNj0iaHR0cDovL3d3dy53My5vcmcvMjAyNi8wOC94bWxkc2lnLW1vcmUjIj48L21vcmUyNjpTaWduYXR1cmVDb250ZXh0PjwvZHM6U2lnbmF0dXJlTWV0aG9kPjxkczpSZWZlcmVuY2UgVVJJPSIjcGF5bG9hZCI+PGRzOlRyYW5zZm9ybXM+PGRzOlRyYW5zZm9ybSBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMDEvMTAveG1sLWV4Yy1jMTRuIyI+PC9kczpUcmFuc2Zvcm0+PC9kczpUcmFuc2Zvcm1zPjxkczpEaWdlc3RNZXRob2QgQWxnb3JpdGhtPSJodHRwOi8vd3d3LnczLm9yZy8yMDAxLzA0L3htbGVuYyNzaGEyNTYiPjwvZHM6RGlnZXN0TWV0aG9kPjxkczpEaWdlc3RWYWx1ZT5kMjJ0RHhjZ0pqMk5vS2crSDhXVjg5REl6REFHZFE2RU9YOWMrVzAxNnpFPTwvZHM6RGlnZXN0VmFsdWU+PC9kczpSZWZlcmVuY2U+PC9kczpTaWduZWRJbmZvPg==",
+      "application_context_hex": ""
+    },
+    {
+      "id": "ml-dsa-44-binary-context",
+      "file": "pq-boundaries/ml-dsa-44-binary-context.xml",
+      "primitive_id": "ml-dsa-44-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI21sLWRzYS00NCI+PG1vcmUyNjpTaWduYXR1cmVDb250ZXh0IHhtbG5zOm1vcmUyNj0iaHR0cDovL3d3dy53My5vcmcvMjAyNi8wOC94bWxkc2lnLW1vcmUjIj5BUCtBRFFwNGJXdz08L21vcmUyNjpTaWduYXR1cmVDb250ZXh0PjwvZHM6U2lnbmF0dXJlTWV0aG9kPjxkczpSZWZlcmVuY2UgVVJJPSIjcGF5bG9hZCI+PGRzOlRyYW5zZm9ybXM+PGRzOlRyYW5zZm9ybSBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMDEvMTAveG1sLWV4Yy1jMTRuIyI+PC9kczpUcmFuc2Zvcm0+PC9kczpUcmFuc2Zvcm1zPjxkczpEaWdlc3RNZXRob2QgQWxnb3JpdGhtPSJodHRwOi8vd3d3LnczLm9yZy8yMDAxLzA0L3htbGVuYyNzaGEyNTYiPjwvZHM6RGlnZXN0TWV0aG9kPjxkczpEaWdlc3RWYWx1ZT5kMjJ0RHhjZ0pqMk5vS2crSDhXVjg5REl6REFHZFE2RU9YOWMrVzAxNnpFPTwvZHM6RGlnZXN0VmFsdWU+PC9kczpSZWZlcmVuY2U+PC9kczpTaWduZWRJbmZvPg==",
+      "application_context_hex": "00ff800d0a786d6c"
+    },
+    {
+      "id": "ml-dsa-44-context-255",
+      "file": "pq-boundaries/ml-dsa-44-context-255.xml",
+      "primitive_id": "ml-dsa-44-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI21sLWRzYS00NCI+PG1vcmUyNjpTaWduYXR1cmVDb250ZXh0IHhtbG5zOm1vcmUyNj0iaHR0cDovL3d3dy53My5vcmcvMjAyNi8wOC94bWxkc2lnLW1vcmUjIj5BQUVDQXdRRkJnY0lDUW9MREEwT0R4QVJFaE1VRlJZWEdCa2FHeHdkSGg4Z0lTSWpKQ1VtSnlncEtpc3NMUzR2TURFeU16UTFOamM0T1RvN1BEMCtQMEJCUWtORVJVWkhTRWxLUzB4TlRrOVFVVkpUVkZWV1YxaFpXbHRjWFY1ZllHRmlZMlJsWm1kb2FXcHJiRzF1YjNCeGNuTjBkWFozZUhsNmUzeDlmbitBZ1lLRGhJV0doNGlKaW91TWpZNlBrSkdTazVTVmxwZVltWnFibkoyZW42Q2hvcU9rcGFhbnFLbXFxNnl0cnErd3NiS3p0TFcydDdpNXVydTh2YjYvd01IQ3c4VEZ4c2ZJeWNyTHpNM096OURSMHRQVTFkYlgyTm5hMjl6ZDN0L2c0ZUxqNU9YbTUranA2dXZzN2U3djhQSHk4L1QxOXZmNCtmcjcvUDMrPC9tb3JlMjY6U2lnbmF0dXJlQ29udGV4dD48L2RzOlNpZ25hdHVyZU1ldGhvZD48ZHM6UmVmZXJlbmNlIFVSST0iI3BheWxvYWQiPjxkczpUcmFuc2Zvcm1zPjxkczpUcmFuc2Zvcm0gQWxnb3JpdGhtPSJodHRwOi8vd3d3LnczLm9yZy8yMDAxLzEwL3htbC1leGMtYzE0biMiPjwvZHM6VHJhbnNmb3JtPjwvZHM6VHJhbnNmb3Jtcz48ZHM6RGlnZXN0TWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8wNC94bWxlbmMjc2hhMjU2Ij48L2RzOkRpZ2VzdE1ldGhvZD48ZHM6RGlnZXN0VmFsdWU+ZDIydER4Y2dKajJOb0tnK0g4V1Y4OURJekRBR2RRNkVPWDljK1cwMTZ6RT08L2RzOkRpZ2VzdFZhbHVlPjwvZHM6UmVmZXJlbmNlPjwvZHM6U2lnbmVkSW5mbz4=",
+      "application_context_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfe"
+    },
+    {
+      "id": "ml-dsa-44-wrapped-signature",
+      "file": "pq-boundaries/ml-dsa-44-wrapped-signature.xml",
+      "primitive_id": "ml-dsa-44-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI21sLWRzYS00NCI+PC9kczpTaWduYXR1cmVNZXRob2Q+PGRzOlJlZmVyZW5jZSBVUkk9IiNwYXlsb2FkIj48ZHM6VHJhbnNmb3Jtcz48ZHM6VHJhbnNmb3JtIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOlRyYW5zZm9ybT48L2RzOlRyYW5zZm9ybXM+PGRzOkRpZ2VzdE1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMDEvMDQveG1sZW5jI3NoYTI1NiI+PC9kczpEaWdlc3RNZXRob2Q+PGRzOkRpZ2VzdFZhbHVlPmQyMnREeGNnSmoyTm9LZytIOFdWODlESXpEQUdkUTZFT1g5YytXMDE2ekU9PC9kczpEaWdlc3RWYWx1ZT48L2RzOlJlZmVyZW5jZT48L2RzOlNpZ25lZEluZm8+",
+      "application_context_hex": ""
+    },
+    {
+      "id": "ml-dsa-44-wrapped-digest",
+      "file": "pq-boundaries/ml-dsa-44-wrapped-digest.xml",
+      "primitive_id": "ml-dsa-44-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI21sLWRzYS00NCI+PC9kczpTaWduYXR1cmVNZXRob2Q+PGRzOlJlZmVyZW5jZSBVUkk9IiNwYXlsb2FkIj48ZHM6VHJhbnNmb3Jtcz48ZHM6VHJhbnNmb3JtIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOlRyYW5zZm9ybT48L2RzOlRyYW5zZm9ybXM+PGRzOkRpZ2VzdE1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMDEvMDQveG1sZW5jI3NoYTI1NiI+PC9kczpEaWdlc3RNZXRob2Q+PGRzOkRpZ2VzdFZhbHVlPiAJCmQyMnREeGNnSmoyTm9LZytIOFdWODlESXpEQUdkUTZFT1g5YytXMDE2ekU9CiA8L2RzOkRpZ2VzdFZhbHVlPjwvZHM6UmVmZXJlbmNlPjwvZHM6U2lnbmVkSW5mbz4=",
+      "application_context_hex": ""
+    },
+    {
+      "id": "slh-dsa-sha2-128f-explicit-empty",
+      "file": "pq-boundaries/slh-dsa-sha2-128f-explicit-empty.xml",
+      "primitive_id": "slh-dsa-sha2-128f-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI3NsaC1kc2Etc2hhMi0xMjhmIj48bW9yZTI2OlNpZ25hdHVyZUNvbnRleHQgeG1sbnM6bW9yZTI2PSJodHRwOi8vd3d3LnczLm9yZy8yMDI2LzA4L3htbGRzaWctbW9yZSMiPjwvbW9yZTI2OlNpZ25hdHVyZUNvbnRleHQ+PC9kczpTaWduYXR1cmVNZXRob2Q+PGRzOlJlZmVyZW5jZSBVUkk9IiNwYXlsb2FkIj48ZHM6VHJhbnNmb3Jtcz48ZHM6VHJhbnNmb3JtIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOlRyYW5zZm9ybT48L2RzOlRyYW5zZm9ybXM+PGRzOkRpZ2VzdE1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMDEvMDQveG1sZW5jI3NoYTI1NiI+PC9kczpEaWdlc3RNZXRob2Q+PGRzOkRpZ2VzdFZhbHVlPmQyMnREeGNnSmoyTm9LZytIOFdWODlESXpEQUdkUTZFT1g5YytXMDE2ekU9PC9kczpEaWdlc3RWYWx1ZT48L2RzOlJlZmVyZW5jZT48L2RzOlNpZ25lZEluZm8+",
+      "application_context_hex": ""
+    },
+    {
+      "id": "slh-dsa-sha2-128f-binary-context",
+      "file": "pq-boundaries/slh-dsa-sha2-128f-binary-context.xml",
+      "primitive_id": "slh-dsa-sha2-128f-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI3NsaC1kc2Etc2hhMi0xMjhmIj48bW9yZTI2OlNpZ25hdHVyZUNvbnRleHQgeG1sbnM6bW9yZTI2PSJodHRwOi8vd3d3LnczLm9yZy8yMDI2LzA4L3htbGRzaWctbW9yZSMiPkFQK0FEUXA0Yld3PTwvbW9yZTI2OlNpZ25hdHVyZUNvbnRleHQ+PC9kczpTaWduYXR1cmVNZXRob2Q+PGRzOlJlZmVyZW5jZSBVUkk9IiNwYXlsb2FkIj48ZHM6VHJhbnNmb3Jtcz48ZHM6VHJhbnNmb3JtIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOlRyYW5zZm9ybT48L2RzOlRyYW5zZm9ybXM+PGRzOkRpZ2VzdE1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMDEvMDQveG1sZW5jI3NoYTI1NiI+PC9kczpEaWdlc3RNZXRob2Q+PGRzOkRpZ2VzdFZhbHVlPmQyMnREeGNnSmoyTm9LZytIOFdWODlESXpEQUdkUTZFT1g5YytXMDE2ekU9PC9kczpEaWdlc3RWYWx1ZT48L2RzOlJlZmVyZW5jZT48L2RzOlNpZ25lZEluZm8+",
+      "application_context_hex": "00ff800d0a786d6c"
+    },
+    {
+      "id": "slh-dsa-sha2-128f-context-255",
+      "file": "pq-boundaries/slh-dsa-sha2-128f-context-255.xml",
+      "primitive_id": "slh-dsa-sha2-128f-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI3NsaC1kc2Etc2hhMi0xMjhmIj48bW9yZTI2OlNpZ25hdHVyZUNvbnRleHQgeG1sbnM6bW9yZTI2PSJodHRwOi8vd3d3LnczLm9yZy8yMDI2LzA4L3htbGRzaWctbW9yZSMiPkFBRUNBd1FGQmdjSUNRb0xEQTBPRHhBUkVoTVVGUllYR0JrYUd4d2RIaDhnSVNJakpDVW1KeWdwS2lzc0xTNHZNREV5TXpRMU5qYzRPVG83UEQwK1AwQkJRa05FUlVaSFNFbEtTMHhOVGs5UVVWSlRWRlZXVjFoWldsdGNYVjVmWUdGaVkyUmxabWRvYVdwcmJHMXViM0J4Y25OMGRYWjNlSGw2ZTN4OWZuK0FnWUtEaElXR2g0aUppb3VNalk2UGtKR1NrNVNWbHBlWW1acWJuSjJlbjZDaG9xT2twYWFucUttcXE2eXRycSt3c2JLenRMVzJ0N2k1dXJ1OHZiNi93TUhDdzhURnhzZkl5Y3JMek0zT3o5RFIwdFBVMWRiWDJObmEyOXpkM3QvZzRlTGo1T1htNStqcDZ1dnM3ZTd2OFBIeTgvVDE5dmY0K2ZyNy9QMys8L21vcmUyNjpTaWduYXR1cmVDb250ZXh0PjwvZHM6U2lnbmF0dXJlTWV0aG9kPjxkczpSZWZlcmVuY2UgVVJJPSIjcGF5bG9hZCI+PGRzOlRyYW5zZm9ybXM+PGRzOlRyYW5zZm9ybSBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMDEvMTAveG1sLWV4Yy1jMTRuIyI+PC9kczpUcmFuc2Zvcm0+PC9kczpUcmFuc2Zvcm1zPjxkczpEaWdlc3RNZXRob2QgQWxnb3JpdGhtPSJodHRwOi8vd3d3LnczLm9yZy8yMDAxLzA0L3htbGVuYyNzaGEyNTYiPjwvZHM6RGlnZXN0TWV0aG9kPjxkczpEaWdlc3RWYWx1ZT5kMjJ0RHhjZ0pqMk5vS2crSDhXVjg5REl6REFHZFE2RU9YOWMrVzAxNnpFPTwvZHM6RGlnZXN0VmFsdWU+PC9kczpSZWZlcmVuY2U+PC9kczpTaWduZWRJbmZvPg==",
+      "application_context_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfe"
+    },
+    {
+      "id": "slh-dsa-sha2-128f-wrapped-signature",
+      "file": "pq-boundaries/slh-dsa-sha2-128f-wrapped-signature.xml",
+      "primitive_id": "slh-dsa-sha2-128f-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI3NsaC1kc2Etc2hhMi0xMjhmIj48L2RzOlNpZ25hdHVyZU1ldGhvZD48ZHM6UmVmZXJlbmNlIFVSST0iI3BheWxvYWQiPjxkczpUcmFuc2Zvcm1zPjxkczpUcmFuc2Zvcm0gQWxnb3JpdGhtPSJodHRwOi8vd3d3LnczLm9yZy8yMDAxLzEwL3htbC1leGMtYzE0biMiPjwvZHM6VHJhbnNmb3JtPjwvZHM6VHJhbnNmb3Jtcz48ZHM6RGlnZXN0TWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8wNC94bWxlbmMjc2hhMjU2Ij48L2RzOkRpZ2VzdE1ldGhvZD48ZHM6RGlnZXN0VmFsdWU+ZDIydER4Y2dKajJOb0tnK0g4V1Y4OURJekRBR2RRNkVPWDljK1cwMTZ6RT08L2RzOkRpZ2VzdFZhbHVlPjwvZHM6UmVmZXJlbmNlPjwvZHM6U2lnbmVkSW5mbz4=",
+      "application_context_hex": ""
+    },
+    {
+      "id": "slh-dsa-sha2-128f-wrapped-digest",
+      "file": "pq-boundaries/slh-dsa-sha2-128f-wrapped-digest.xml",
+      "primitive_id": "slh-dsa-sha2-128f-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI3NsaC1kc2Etc2hhMi0xMjhmIj48L2RzOlNpZ25hdHVyZU1ldGhvZD48ZHM6UmVmZXJlbmNlIFVSST0iI3BheWxvYWQiPjxkczpUcmFuc2Zvcm1zPjxkczpUcmFuc2Zvcm0gQWxnb3JpdGhtPSJodHRwOi8vd3d3LnczLm9yZy8yMDAxLzEwL3htbC1leGMtYzE0biMiPjwvZHM6VHJhbnNmb3JtPjwvZHM6VHJhbnNmb3Jtcz48ZHM6RGlnZXN0TWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8wNC94bWxlbmMjc2hhMjU2Ij48L2RzOkRpZ2VzdE1ldGhvZD48ZHM6RGlnZXN0VmFsdWU+IAkKZDIydER4Y2dKajJOb0tnK0g4V1Y4OURJekRBR2RRNkVPWDljK1cwMTZ6RT0KIDwvZHM6RGlnZXN0VmFsdWU+PC9kczpSZWZlcmVuY2U+PC9kczpTaWduZWRJbmZvPg==",
+      "application_context_hex": ""
+    }
+  ],
+  "negative_vectors": [
+    {
+      "id": "ml-dsa-44-wrong-prehash",
+      "file": "pq-boundaries/ml-dsa-44-wrong-prehash.xml",
+      "primitive_id": "ml-dsa-44-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI21sLWRzYS00NCI+PC9kczpTaWduYXR1cmVNZXRob2Q+PGRzOlJlZmVyZW5jZSBVUkk9IiNwYXlsb2FkIj48ZHM6VHJhbnNmb3Jtcz48ZHM6VHJhbnNmb3JtIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOlRyYW5zZm9ybT48L2RzOlRyYW5zZm9ybXM+PGRzOkRpZ2VzdE1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMDEvMDQveG1sZW5jI3NoYTI1NiI+PC9kczpEaWdlc3RNZXRob2Q+PGRzOkRpZ2VzdFZhbHVlPmQyMnREeGNnSmoyTm9LZytIOFdWODlESXpEQUdkUTZFT1g5YytXMDE2ekU9PC9kczpEaWdlc3RWYWx1ZT48L2RzOlJlZmVyZW5jZT48L2RzOlNpZ25lZEluZm8+",
+      "application_context_hex": "",
+      "wrong_public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIFMjALBglghkgBZQMEAxEDggUhAMJ2PGB2pLOV8h65+NALdyV6OChCxv1BX3LL\nQWhXTQPWoDCuHbUqnaoQAhNSuxGRT6A0vgCrmvFkxGiLOg/CZqRf0PKHuAslxeQ9\n6j9e0Jt0np1tjW5h0BUDSu/Mx8cEQojVKEXVPVE7pUBMOftAuQhGeyfyjhH+8UXl\nPk9AcXDMHrE5HnUmm5/2da96aVSTI208QXheaaksIgsZTtud15eI+YZmIY5uws4I\ngt07DuCEiUWRTYITZBoqp7oWCDdOmcDUtzmF3T2QfniO1PSxxyVwWsFbEPRc1bSu\naSQ1EDkYwfQVBToBvgkYK3+h0jJt+Zq/njo3b91Ars6XlEo/f1AqxEFIotQNx5jm\nYjwRLVU5BFObqNV3ef/Ejw0NMHGFh2ipg4LSKlHBz8B1bKidJW+XWcAWrxQWabAd\nz9E9Vc/PBkRlZ93bBhZt69pBLZolmHwF5bQmUIAntVtAtO9eqIkkUFHdSBcBVi9z\n+llvRS812vAtWbcIVBXmFeFOE906oDizZaGmubie/PXI7zxtgwnSJxFKBa3U8heH\nwWKi9RsyL1/oFwxnyesVi3rMREjDptPLWYHpMl5ZCQwIekxb9Uk3u7x2umDk53HM\n8YNx1bk26cAtjj6ECQmUjZEaHjwYObzbJPQ4AH3zfeWdR3gHUmby8WEVAYP6NP7a\n0zwxHIIlCYNfDicfdBBsWrqwBHfRef3bVPeChkQBqcupcm9BmQ+q3kGRSU4Fafl5\n7tbhrGdtsYohZhk4D5rbgWvtK6bY+ajtvFhqtqTTKtOHUkTVTQZUpXxmXUVotcvK\nca9Zjf9dzsX2rTzc7j19nNXn0sMvGbWvNnnV25RzUKUB99KKdlZcyZ0AjwQ7Jd/S\n1Rjgn7wyfcoISX13wRU5bjcdwoJqjDUhJvBhGcnRLK8oaq0mzFh5FWQhHJvELFx/\nmzP71uzKeiAO4D2Uf5CSfpoow3Ez8MP+xGeiOSkGEhP20uFYOJo0NsjASEtCrwJ9\nyhLCgbgjQrtTcVL+2FAOyPiE7yKIkq67sDzREEcmNsW0J5F1Pyq7zoHFfskwC0Em\nkOeS9tGLOywEoAK6mZ/1ZZOdILB63m5Q/OdXXpSotbgxwkp6UTNUfkuY65wtsk4J\n2+0FD2aCupSeFgtS8kcP4yI5JtFoc+HS0d5M7iQ2VXF6LGmBAge5LqSVXvjZndQs\njS6sHgIdzf9B9Uu3wdYI36R6isIj1vGyrhNgD8TUJmTEosiBrQLKgDp9AoUZzQqf\nO7eDIf7IZ8y1l/yXLHSPDXjmVv3/LJa2HXZL/Tr4kJK9WgPfnBvEvw5Q2Z6Ymrlg\noFixkaRz5YlHC72bXh2xITRYTyY0HVOK2WZ0ecmBQ9OWUn51W7iOPE9Bh0dH+4IS\nYFGPyRJ4RCj1sUSS5WCf85HoZWQ1uwYN1mYp/Rz2ChdvTfzilAr2UGwJMTcOPsY1\nsntLXwLvye2o1mrioExIVtRvw6XGLLnBbvFk3TnwMDsd2ADZSt/x3FWpF2+sL1Ho\nh7oaaeWjKEFXk+wqj+PWyY5+/SqHiUT13fisJ3fM7zimC9igdb1/nlfssTHQvnZC\nyyY5MXekWmCGD80xXcrYu247/CvfoZHwMgOjP2hVf1Un5vstQrF2K9PJk11fPQsX\nizBM9BUkzaAonuXNAEwAx0lEaJaUkTv05TekL8wEYzkKw/SzRhMtVYr9Bv/pvpPo\ntA2zBMNAabuPdKNvrwzcN2vcE4c8F+ds+Zwsjw+LgEgPPiE6vc8=\n-----END PUBLIC KEY-----\n",
+      "prehash": "sha512",
+      "expected": "signature-rejected"
+    },
+    {
+      "id": "slh-dsa-sha2-128f-wrong-prehash",
+      "file": "pq-boundaries/slh-dsa-sha2-128f-wrong-prehash.xml",
+      "primitive_id": "slh-dsa-sha2-128f-empty",
+      "uri": "http://www.w3.org/2026/08/xmldsig-more#slh-dsa-sha2-128f",
+      "canonical_signed_info_base64": "PGRzOlNpZ25lZEluZm8geG1sbnM6ZHM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvMDkveG1sZHNpZyMiPjxkczpDYW5vbmljYWxpemF0aW9uTWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8xMC94bWwtZXhjLWMxNG4jIj48L2RzOkNhbm9uaWNhbGl6YXRpb25NZXRob2Q+PGRzOlNpZ25hdHVyZU1ldGhvZCBBbGdvcml0aG09Imh0dHA6Ly93d3cudzMub3JnLzIwMjYvMDgveG1sZHNpZy1tb3JlI3NsaC1kc2Etc2hhMi0xMjhmIj48L2RzOlNpZ25hdHVyZU1ldGhvZD48ZHM6UmVmZXJlbmNlIFVSST0iI3BheWxvYWQiPjxkczpUcmFuc2Zvcm1zPjxkczpUcmFuc2Zvcm0gQWxnb3JpdGhtPSJodHRwOi8vd3d3LnczLm9yZy8yMDAxLzEwL3htbC1leGMtYzE0biMiPjwvZHM6VHJhbnNmb3JtPjwvZHM6VHJhbnNmb3Jtcz48ZHM6RGlnZXN0TWV0aG9kIEFsZ29yaXRobT0iaHR0cDovL3d3dy53My5vcmcvMjAwMS8wNC94bWxlbmMjc2hhMjU2Ij48L2RzOkRpZ2VzdE1ldGhvZD48ZHM6RGlnZXN0VmFsdWU+ZDIydER4Y2dKajJOb0tnK0g4V1Y4OURJekRBR2RRNkVPWDljK1cwMTZ6RT08L2RzOkRpZ2VzdFZhbHVlPjwvZHM6UmVmZXJlbmNlPjwvZHM6U2lnbmVkSW5mbz4=",
+      "application_context_hex": "",
+      "wrong_public_key_pem": "-----BEGIN PUBLIC KEY-----\nMDAwCwYJYIZIAWUDBAMVAyEAPlPPo4uu6MUcqo2AJD96+9ORXJm3dETaijEFT9Qa\n4uA=\n-----END PUBLIC KEY-----\n",
+      "prehash": "sha512",
+      "expected": "signature-rejected"
+    }
+  ]
+}
