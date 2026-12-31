@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use super::dtd::{self, DtdFailure, DtdState};
 use super::error::{Error, Result};
 use super::{
     is_name_char, is_name_start, is_xml_11_char, is_xml_11_literal_char, is_xml_char, valid_name,
@@ -86,8 +87,21 @@ fn decode_xml_bytes(xml: &[u8]) -> Result<Cow<'_, str>> {
                     .map_err(|_| Error::Encoding)
             }
         }
+        "shift_jis" | "shift-jis" | "sjis" | "x-sjis" | "ms_kanji" | "windows-31j" => {
+            decode_with_encoding(xml, encoding_rs::SHIFT_JIS)
+        }
+        "euc-jp" | "euc_jp" | "x-euc-jp" => decode_with_encoding(xml, encoding_rs::EUC_JP),
+        "iso-2022-jp" | "csiso2022jp" => decode_with_encoding(xml, encoding_rs::ISO_2022_JP),
         _ => Err(Error::Encoding),
     }
+}
+
+fn decode_with_encoding(xml: &[u8], encoding: &'static encoding_rs::Encoding) -> Result<Cow<'static, str>> {
+    let (text, _, had_errors) = encoding.decode(xml);
+    if had_errors {
+        return Err(Error::Encoding);
+    }
+    Ok(Cow::Owned(text.into_owned()))
 }
 
 /// Finds the `encoding` pseudo-attribute value in an ASCII-compatible
@@ -214,6 +228,15 @@ fn decode_windows_1252(bytes: &[u8]) -> String {
             other => char::from(other),
         })
         .collect()
+}
+
+fn valid_encoding_name(s: &str) -> bool {
+    let mut it = s.chars();
+    match it.next() {
+        Some(c) if c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    it.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn parse_inner(
@@ -389,16 +412,19 @@ impl<'a> Parser<'a> {
         let start = self.pos;
         self.pos += "<?xml".len();
         let mut version = String::new();
-        let mut encoding = None;
-        let mut standalone = None;
+        let mut encoding: Option<String> = None;
+        let mut standalone: Option<String> = None;
         loop {
-            self.skip_ws();
+            let had_ws = self.skip_ws();
             if self.starts("?>") {
                 self.pos += 2;
                 break;
             }
             if self.pos >= self.src.len() {
                 return self.err("unterminated XML declaration");
+            }
+            if !had_ws {
+                return self.err("expected whitespace in XML declaration");
             }
             let name = self.name()?.to_string();
             self.skip_ws();
@@ -408,9 +434,30 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             let value = self.quoted()?.to_string();
             match name.as_str() {
-                "version" => version = value,
-                "encoding" => encoding = Some(value),
-                "standalone" => standalone = Some(value),
+                "version" => {
+                    if !version.is_empty() || encoding.is_some() || standalone.is_some() {
+                        return self.err("misplaced or duplicate version in XML declaration");
+                    }
+                    version = value;
+                }
+                "encoding" => {
+                    if version.is_empty() || encoding.is_some() || standalone.is_some() {
+                        return self.err("misplaced or duplicate encoding in XML declaration");
+                    }
+                    if !valid_encoding_name(&value) {
+                        return self.err("invalid encoding name in XML declaration");
+                    }
+                    encoding = Some(value);
+                }
+                "standalone" => {
+                    if version.is_empty() || standalone.is_some() {
+                        return self.err("misplaced or duplicate standalone in XML declaration");
+                    }
+                    if value != "yes" && value != "no" {
+                        return self.err("standalone must be yes or no");
+                    }
+                    standalone = Some(value);
+                }
                 _ => return self.err("unknown XML declaration attribute"),
             }
         }
@@ -547,76 +594,32 @@ impl<'a> Parser<'a> {
         let mut internal_subset = None;
         if self.eat("[") {
             let subset_start = self.pos;
-            loop {
-                self.skip_ws();
-                if self.eat("]") {
-                    internal_subset = Some(self.src[subset_start..self.pos - 1].to_string());
-                    break;
+            let mut state = DtdState::new(
+                self.config.allow_external_references,
+                self.version_11,
+            );
+            let consumed = match dtd::parse_internal_subset(
+                &self.src[subset_start..],
+                &mut state,
+            ) {
+                Ok(n) => n,
+                Err(DtdFailure::ExternalEntity) => return Err(Error::ExternalEntity),
+                Err(DtdFailure::Malformed { at, message }) => {
+                    return Err(Error::Malformed {
+                        at: self.base + subset_start + at,
+                        message,
+                    })
                 }
-                if self.starts("<!--") {
-                    self.comment()?;
-                } else if self.starts("<?") {
-                    self.pi()?;
-                } else if self.starts("<!ENTITY") {
-                    self.pos += "<!ENTITY".len();
-                    if !self.skip_ws() {
-                        return self.err("expected whitespace");
-                    }
-                    let parameter = self.eat("%");
-                    if parameter && !self.skip_ws() {
-                        return self.err("expected whitespace after '%'");
-                    }
-                    let name = self.name()?.to_string();
-                    if !self.skip_ws() {
-                        return self.err("expected whitespace");
-                    }
-                    if self.starts("SYSTEM") || self.starts("PUBLIC") {
-                        if !self.config.allow_external_references {
-                            return Err(Error::ExternalEntity);
-                        }
-                        self.external_id()?;
-                        self.skip_ws();
-                        if !parameter && self.starts("NDATA") {
-                            self.pos += "NDATA".len();
-                            if !self.skip_ws() {
-                                return self.err("expected whitespace after NDATA");
-                            }
-                            self.name()?;
-                            self.skip_ws();
-                        }
-                        if !self.eat(">") {
-                            return self.err("expected '>' after entity declaration");
-                        }
-                        if !parameter {
-                            self.external_entities.insert(name);
-                        }
-                    } else {
-                        let value = self.quoted()?.to_string();
-                        self.skip_ws();
-                        if !self.eat(">") {
-                            return self.err("expected '>' after entity declaration");
-                        }
-                        if !parameter {
-                            self.entities.entry(name).or_insert(value);
-                        }
-                    }
-                } else if self.starts("<!") {
-                    self.skip_decl()?;
-                } else if self.starts("%") {
-                    if !self.config.allow_external_references {
-                        return Err(Error::ExternalEntity);
-                    }
-                    self.pos += 1;
-                    self.skip_ws();
-                    self.name()?;
-                    self.skip_ws();
-                    if !self.eat(";") {
-                        return self.err("expected ';' after parameter entity reference");
-                    }
-                } else {
-                    return self.err("unexpected content in DOCTYPE");
-                }
+            };
+            self.pos = subset_start + consumed;
+            for (name, value) in state.entities {
+                self.entities.entry(name).or_insert(value);
             }
+            self.external_entities.extend(state.external_entities);
+            if !self.eat("]") {
+                return self.err("expected ']' to close internal DTD subset");
+            }
+            internal_subset = Some(self.src[subset_start..self.pos - 1].to_string());
             self.skip_ws();
         }
         if !self.eat(">") {
@@ -645,21 +648,6 @@ impl<'a> Parser<'a> {
                     .as_ref()
                     .is_some_and(|d| d.external_id.is_some() || d.system_id.is_some())
                     && !self.entities.contains_key(name)))
-    }
-
-    /// Skips an ELEMENT/ATTLIST/NOTATION declaration.
-    fn skip_decl(&mut self) -> Result<()> {
-        let mut quote: Option<char> = None;
-        while let Some(c) = self.rest().chars().next() {
-            self.pos += c.len_utf8();
-            match (quote, c) {
-                (Some(q), c) if c == q => quote = None,
-                (None, '"' | '\'') => quote = Some(c),
-                (None, '>') => return Ok(()),
-                _ => {}
-            }
-        }
-        self.err("unterminated declaration")
     }
 
     // -- character data ----------------------------------------------------
