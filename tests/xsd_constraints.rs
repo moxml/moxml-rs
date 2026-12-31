@@ -364,3 +364,112 @@ fn include_target_namespace_mismatch_is_rejected() {
         .expect("schema set compiles");
     assert_eq!(schema.version(), "1.1");
 }
+
+#[test]
+fn mixed_content_extension_rule_matches_effective_content() {
+    // NISO STS shape (#952): an attribute-only extension has no effective
+    // content, so it inherits the mixed content type of its base (XSD 1.0
+    // §3.4.2.3.3 cl. 3.2.1) and cos-ct-extends cl. 1.4.3.2.2.1 does not apply.
+    expect_valid(
+        r###"<xs:complexType name="mixedBase" mixed="true">
+             <xs:sequence minOccurs="0" maxOccurs="unbounded">
+               <xs:element name="em" type="xs:string"/>
+             </xs:sequence>
+           </xs:complexType>
+           <xs:complexType name="derived"><xs:complexContent>
+             <xs:extension base="mixedBase"><xs:attribute name="lang" type="xs:string"/></xs:extension>
+           </xs:complexContent></xs:complexType>
+           <xs:element name="p" type="derived"/>"###,
+    );
+    // A mixed extension of a mixed base stays valid.
+    expect_valid(
+        r###"<xs:complexType name="b" mixed="true"><xs:sequence>
+             <xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType>
+           <xs:complexType name="d" mixed="true"><xs:complexContent>
+             <xs:extension base="b"><xs:sequence><xs:element name="c" type="xs:string"/></xs:sequence></xs:extension>
+           </xs:complexContent></xs:complexType>"###,
+    );
+    // An empty-content extension inherits the mixed base content type.
+    expect_valid(
+        r###"<xs:complexType name="b" mixed="true"><xs:sequence>
+             <xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType>
+           <xs:complexType name="d"><xs:complexContent>
+             <xs:extension base="b"><xs:sequence/></xs:extension>
+           </xs:complexContent></xs:complexType>"###,
+    );
+    // A mixed extension of an empty base is allowed (cl. 1.4.3.2.1).
+    expect_valid(
+        r###"<xs:complexType name="b"><xs:attribute name="x" type="xs:string"/></xs:complexType>
+           <xs:complexType name="d" mixed="true"><xs:complexContent>
+             <xs:extension base="b"><xs:sequence><xs:element name="c" type="xs:string"/></xs:sequence></xs:extension>
+           </xs:complexContent></xs:complexType>"###,
+    );
+    // An element-only extension of a mixed base is rejected.
+    expect_invalid(
+        r###"<xs:complexType name="b" mixed="true"><xs:sequence>
+             <xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType>
+           <xs:complexType name="d"><xs:complexContent>
+             <xs:extension base="b"><xs:sequence><xs:element name="c" type="xs:string"/></xs:sequence></xs:extension>
+           </xs:complexContent></xs:complexType>"###,
+        "derivation-ok",
+    );
+    // A mixed extension of an element-only base is rejected.
+    expect_invalid(
+        r###"<xs:complexType name="b"><xs:sequence>
+             <xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType>
+           <xs:complexType name="d" mixed="true"><xs:complexContent>
+             <xs:extension base="b"><xs:sequence><xs:element name="c" type="xs:string"/></xs:sequence></xs:extension>
+           </xs:complexContent></xs:complexType>"###,
+        "derivation-ok",
+    );
+    // A mixed extension with no particle of an element-only base is
+    // rejected: the synthesized empty sequence is still mixed.
+    expect_invalid(
+        r###"<xs:complexType name="b"><xs:sequence>
+             <xs:element name="a" type="xs:string"/></xs:sequence></xs:complexType>
+           <xs:complexType name="d" mixed="true"><xs:complexContent>
+             <xs:extension base="b"><xs:attribute name="x" type="xs:string"/></xs:extension>
+           </xs:complexContent></xs:complexType>"###,
+        "derivation-ok",
+    );
+}
+
+#[test]
+fn cross_document_attribute_only_extension_of_mixed_base_compiles() {
+    // The NISO STS 1.2 MathML layer extends a mixed base from an
+    // imported schema document with an attribute-only complexContent
+    // extension (m:cn extending m:cn.content). The engine reports the
+    // unprefixed mixed-content compile error; the facade's constraint
+    // checker refutes it and compile_file succeeds.
+    let dir = temp_dir("mixed-ext");
+    let base = dir.join("base.xsd");
+    std::fs::write(
+        &base,
+        r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+             targetNamespace="urn:base" xmlns:b="urn:base"
+             elementFormDefault="qualified">
+           <xs:complexType name="mixedBase" mixed="true">
+             <xs:sequence minOccurs="0" maxOccurs="unbounded">
+               <xs:element name="em" type="xs:string"/>
+             </xs:sequence>
+           </xs:complexType>
+         </xs:schema>"###,
+    )
+    .unwrap();
+    let main = dir.join("main.xsd");
+    std::fs::write(
+        &main,
+        r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+             targetNamespace="urn:main" xmlns:t="urn:main" xmlns:b="urn:base"
+             elementFormDefault="qualified">
+           <xs:import namespace="urn:base" schemaLocation="base.xsd"/>
+           <xs:complexType name="derived"><xs:complexContent>
+             <xs:extension base="b:mixedBase"><xs:attribute name="lang" type="xs:string"/></xs:extension>
+           </xs:complexContent></xs:complexType>
+           <xs:element name="p" type="t:derived"/>
+         </xs:schema>"###,
+    )
+    .unwrap();
+    let schema = Schema::compile_file(&main).expect("cross-document STS-shape schema compiles");
+    assert_eq!(schema.version(), "1.0");
+}
