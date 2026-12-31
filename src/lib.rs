@@ -21,6 +21,8 @@ pub mod capabilities;
 pub mod css;
 pub mod document;
 pub mod entity_registry;
+pub mod html_encoding;
+pub mod html_serializer;
 pub mod html_tokenizer;
 pub mod lexical;
 pub mod materializer;
