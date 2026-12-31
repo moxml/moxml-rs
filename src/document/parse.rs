@@ -2,6 +2,7 @@
 //! policy. Iterative (no recursion on nesting) so depth is a policy
 //! number, not a stack-overflow risk.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -51,16 +52,180 @@ pub(super) fn parse_with_config(xml: &[u8], config: &ParseConfig) -> Result<Docu
     parse_inner(xml, &policy, ReferenceDecodingOptions::default(), config)
 }
 
+/// Decodes an XML entity byte stream to UTF-8: BOM/sniffed UTF-16,
+/// declared ISO-8859-1 / Windows-1252 / US-ASCII, and plain UTF-8.
+/// Unknown or unavailable encodings stay `Error::Encoding`.
+fn decode_xml_bytes(xml: &[u8]) -> Result<Cow<'_, str>> {
+    if let Ok(text) = std::str::from_utf8(xml) {
+        return Ok(Cow::Borrowed(text));
+    }
+    if xml.starts_with(&[0xFF, 0xFE]) {
+        return decode_utf16(&xml[2..], true).map(Cow::Owned);
+    }
+    if xml.starts_with(&[0xFE, 0xFF]) {
+        return decode_utf16(&xml[2..], false).map(Cow::Owned);
+    }
+    if xml.starts_with(&[0x3C, 0x00, 0x3F, 0x00]) {
+        return decode_utf16(xml, true).map(Cow::Owned);
+    }
+    if xml.starts_with(&[0x00, 0x3C, 0x00, 0x3F]) {
+        return decode_utf16(xml, false).map(Cow::Owned);
+    }
+    let encoding = sniff_declared_encoding(xml)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match encoding.as_str() {
+        "iso-8859-1" | "latin1" | "latin-1" => Ok(Cow::Owned(decode_latin1(xml))),
+        "windows-1252" | "cp1252" => Ok(Cow::Owned(decode_windows_1252(xml))),
+        "us-ascii" | "ascii" => {
+            if !xml.is_ascii() {
+                Err(Error::Encoding)
+            } else {
+                std::str::from_utf8(xml)
+                    .map(Cow::Borrowed)
+                    .map_err(|_| Error::Encoding)
+            }
+        }
+        _ => Err(Error::Encoding),
+    }
+}
+
+/// Finds the `encoding` pseudo-attribute value in an ASCII-compatible
+/// XML declaration at the start of the entity.
+fn sniff_declared_encoding(xml: &[u8]) -> Option<String> {
+    let mut pos = 0;
+    if xml.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        pos = 3;
+    }
+    let head = xml.get(pos..xml.len().min(pos + 256))?;
+    if !head.starts_with(b"<?xml") {
+        return None;
+    }
+    let lower: Vec<u8> = head.iter().map(|b| b.to_ascii_lowercase()).collect();
+    let end = lower.windows(2).position(|w| w == b"?>")?;
+    let decl = &lower[..end];
+    let mut i = 0;
+    while i + 8 <= decl.len() {
+        if &decl[i..i + 8] == b"encoding" {
+            let mut j = i + 8;
+            while j < decl.len() && decl[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= decl.len() || decl[j] != b'=' {
+                i += 8;
+                continue;
+            }
+            j += 1;
+            while j < decl.len() && decl[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let quote = *decl.get(j)?;
+            if quote != b'"' && quote != b'\'' {
+                return None;
+            }
+            j += 1;
+            let start = j;
+            while j < decl.len() && decl[j] != quote {
+                j += 1;
+            }
+            if j >= decl.len() {
+                return None;
+            }
+            return String::from_utf8(head.get(start..j)?.to_vec()).ok();
+        }
+        i += 1;
+    }
+    None
+}
+
+fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String> {
+    if !bytes.len().is_multiple_of(2) {
+        return Err(Error::Encoding);
+    }
+    let units = bytes.chunks_exact(2).map(|pair| {
+        if little_endian {
+            u16::from_le_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_be_bytes([pair[0], pair[1]])
+        }
+    });
+    let mut out = String::with_capacity(bytes.len() / 2);
+    let mut iter = units;
+    while let Some(unit) = iter.next() {
+        if (0xD800..=0xDBFF).contains(&unit) {
+            let Some(low) = iter.next() else {
+                return Err(Error::Encoding);
+            };
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return Err(Error::Encoding);
+            }
+            let scalar = 0x10000 + (((unit as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+            let Some(ch) = char::from_u32(scalar) else {
+                return Err(Error::Encoding);
+            };
+            out.push(ch);
+        } else if (0xDC00..=0xDFFF).contains(&unit) {
+            return Err(Error::Encoding);
+        } else {
+            let Some(ch) = char::from_u32(unit as u32) else {
+                return Err(Error::Encoding);
+            };
+            out.push(ch);
+        }
+    }
+    Ok(out)
+}
+
+fn decode_latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80 => '\u{20AC}',
+            0x82 => '\u{201A}',
+            0x83 => '\u{0192}',
+            0x84 => '\u{201E}',
+            0x85 => '\u{2026}',
+            0x86 => '\u{2020}',
+            0x87 => '\u{2021}',
+            0x88 => '\u{02C6}',
+            0x89 => '\u{2030}',
+            0x8A => '\u{0160}',
+            0x8B => '\u{2039}',
+            0x8C => '\u{0152}',
+            0x8E => '\u{017D}',
+            0x91 => '\u{2018}',
+            0x92 => '\u{2019}',
+            0x93 => '\u{201C}',
+            0x94 => '\u{201D}',
+            0x95 => '\u{2022}',
+            0x96 => '\u{2013}',
+            0x97 => '\u{2014}',
+            0x98 => '\u{02DC}',
+            0x99 => '\u{2122}',
+            0x9A => '\u{0161}',
+            0x9B => '\u{203A}',
+            0x9C => '\u{0153}',
+            0x9E => '\u{017E}',
+            0x9F => '\u{0178}',
+            other => char::from(other),
+        })
+        .collect()
+}
+
 fn parse_inner(
     xml: &[u8],
     policy: &ParserPolicy,
     decoding: ReferenceDecodingOptions,
     config: &ParseConfig,
 ) -> Result<Document> {
-    let src = std::str::from_utf8(xml).map_err(|_| Error::Encoding)?;
-    let (src, base) = match src.strip_prefix('\u{feff}') {
+    let decoded = decode_xml_bytes(xml)?;
+    let (src, base) = match decoded.strip_prefix('\u{feff}') {
         Some(rest) => (rest, '\u{feff}'.len_utf8()),
-        None => (src, 0),
+        None => (decoded.as_ref(), 0),
     };
     let mut p = Parser {
         src,
