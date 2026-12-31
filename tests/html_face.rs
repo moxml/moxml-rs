@@ -383,6 +383,85 @@ fn fragment_contexts_cover_table_foreign_and_raw_text() {
 }
 
 #[test]
+fn fragment_context_wpt_edge_cases() {
+    let names = |fragment: &moxml::document::HtmlFragment| -> Vec<String> {
+        let doc = fragment.document();
+        fragment
+            .children()
+            .iter()
+            .map(|id| doc.name(*id).unwrap().local.clone())
+            .collect()
+    };
+
+    let svg_path = Document::parse_html_fragment_with(b"<g></path>X", "svg path").unwrap();
+    assert_eq!(names(&svg_path), vec!["g"]);
+    let g = svg_path.children()[0];
+    assert!(matches!(
+        svg_path.document().children(g).unwrap().as_slice(),
+        [Child::Text(text)] if text == "X"
+    ));
+
+    let table = Document::parse_html_fragment_with(b"<table><tr>", "table").unwrap();
+    assert_eq!(names(&table), vec!["tbody"]);
+    let tbody = table.children()[0];
+    let table_names: Vec<String> = table
+        .document()
+        .children(tbody)
+        .unwrap()
+        .iter()
+        .filter_map(|c| table.document().name(*c).map(|q| q.local.clone()))
+        .collect();
+    assert_eq!(table_names, vec!["tr"]);
+
+    let tbody = Document::parse_html_fragment_with(b"<a><tr>", "tbody").unwrap();
+    assert_eq!(names(&tbody), vec!["a", "tr"]);
+
+    let colgroup = Document::parse_html_fragment_with(b"<a><col>", "colgroup").unwrap();
+    assert_eq!(names(&colgroup), vec!["col"]);
+
+    let select = Document::parse_html_fragment_with(b"<input><option>", "select").unwrap();
+    assert_eq!(names(&select), vec!["option"]);
+
+    let script =
+        Document::parse_html_fragment_with(b"<!-- inside </script> -->", "script").unwrap();
+    assert_eq!(
+        script.document().content(script.children()[0]).unwrap(),
+        "<!-- inside </script> -->"
+    );
+
+    let breakout = Document::parse_html_fragment_with(b"<p></p><foo>", "svg svg").unwrap();
+    assert_eq!(names(&breakout), vec!["p", "foo"]);
+    assert_eq!(
+        breakout
+            .document()
+            .name(breakout.children()[1])
+            .unwrap()
+            .namespace
+            .as_deref(),
+        Some("http://www.w3.org/2000/svg")
+    );
+
+    let frame = Document::parse_html_fragment_with(b"</frameset><frame>", "frameset").unwrap();
+    assert_eq!(names(&frame), vec!["frame"]);
+
+    let template = Document::parse_html_fragment_with(b"<form><div>E</form>F", "template").unwrap();
+    let doc = template.document();
+    assert_eq!(template.size(), 2);
+    let form = template.children()[0];
+    assert_eq!(doc.name(form).unwrap().local, "form");
+    let form_children = doc.children(form).unwrap();
+    let Child::Element(div) = form_children[0] else {
+        panic!("expected div child");
+    };
+    assert_eq!(doc.name(div).unwrap().local, "div");
+    assert!(matches!(doc.children(div).unwrap().as_slice(), [Child::Text(t)] if t == "E"));
+    assert!(matches!(
+        doc.children(doc.root()).unwrap().iter().rev().next(),
+        Some(Child::Text(t)) if t == "F"
+    ));
+}
+
+#[test]
 fn input_preparation_normalizes_cr_nul_and_coalesces_text() {
     let cr = Document::parse_html(b"<p>a\r\nb\rc</p>").unwrap();
     assert!(cr.to_html().unwrap().contains("<p>a\nb\nc</p>"));
