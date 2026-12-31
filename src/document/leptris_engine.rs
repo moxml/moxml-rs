@@ -11,11 +11,13 @@ use std::sync::{Arc, Once};
 
 use leptris::{NodeKind, ParseOptions};
 
+use super::html_input::{self, Prepared};
 use super::Engine;
 use super::{
-    check_decl, Attribute, Document, ElementData, Error, HtmlParseMode, HtmlParseOptions,
+    check_decl, Attribute, Doctype, Document, ElementData, Error, HtmlParseMode, HtmlParseOptions,
     HtmlSerializeOptions, Node, NodeId, ParserPolicy, QName, Result, SerializeOptions, XML_NS,
 };
+use crate::leptris_ffi as ffi;
 
 /// The leptris (libleptris) backend — the primary XML and HTML engine.
 #[derive(Debug, Clone, Copy, Default)]
@@ -144,18 +146,70 @@ fn initialize_html_tables() {
     });
 }
 
-/// HTML parse through leptris (moxml-rs#37): WHATWG or HTML4 lane.
+/// HTML parse through leptris (moxml-rs#37): WHATWG or HTML4 lane,
+/// with the WHATWG input preparation, scripting flag and doctype
+/// preservation of moxml/moxml-ruby#915.
 pub(super) fn parse_html(html: &[u8], options: &HtmlParseOptions) -> Result<Document> {
-    if std::str::from_utf8(html).is_err() {
-        return Err(Error::Encoding);
-    }
+    let source = std::str::from_utf8(html).map_err(|_| Error::Encoding)?;
+    let prepared = html_input::prepare(source, options.scripting);
     initialize_html_tables();
     let ldoc = match options.mode {
-        HtmlParseMode::Whatwg => leptris::Document::parse_html(html),
-        HtmlParseMode::Html4 => leptris::Document::parse_html4(html),
+        HtmlParseMode::Whatwg => leptris::Document::parse_html(prepared.text.as_bytes()),
+        HtmlParseMode::Html4 => leptris::Document::parse_html4(prepared.text.as_bytes()),
     }
     .map_err(map_parse_error)?;
-    convert_document(&ldoc, usize::MAX)
+    let mut doc = convert_document(&ldoc, usize::MAX)?;
+    if contains_doctype_marker(&prepared.text) {
+        doc.doctype = extract_doctype(&prepared, options.mode);
+    }
+    html_input::restore_document(&mut doc, &prepared);
+    Ok(doc)
+}
+
+fn contains_doctype_marker(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 9
+        && bytes
+            .windows(9)
+            .any(|window| window.eq_ignore_ascii_case(b"<!doctype"))
+}
+
+/// The HTML tokenizer/tree builder gives the doctype its WHATWG
+/// semantics (missing quotes, bogus declarations, EOF). The leptris
+/// crate exposes no doctype getter, so re-run the engine through the
+/// C entry point on the prepared source and read the declaration; the
+/// temporary document is freed immediately.
+fn extract_doctype(prepared: &Prepared, mode: HtmlParseMode) -> Option<Doctype> {
+    let text = &prepared.text;
+    let mut status: ffi::LeptrisStatus = ffi::LEPTRIS_OK;
+    let raw_doc = unsafe {
+        let ptr = text.as_ptr() as *const std::os::raw::c_char;
+        match mode {
+            HtmlParseMode::Whatwg => ffi::leptris_parse_html_string(ptr, text.len(), &mut status),
+            HtmlParseMode::Html4 => ffi::leptris_parse_html4_string(ptr, text.len(), &mut status),
+        }
+    };
+    if raw_doc.is_null() {
+        return None;
+    }
+    let doctype = unsafe {
+        let dt = ffi::leptris_document_internal_subset(raw_doc);
+        if dt.is_null() {
+            None
+        } else {
+            let name = ffi::cstr_to_string(ffi::leptris_doctype_get_name(dt)).unwrap_or_default();
+            let public_id = ffi::cstr_to_string(ffi::leptris_doctype_get_public_id(dt))
+                .filter(|value| !value.is_empty());
+            let system_id = ffi::cstr_to_string(ffi::leptris_doctype_get_system_id(dt))
+                .filter(|value| !value.is_empty());
+            let subset = ffi::cstr_to_string(ffi::leptris_doctype_get_internal_subset(dt));
+            let mut parsed = Doctype::new(&name, public_id.as_deref(), system_id.as_deref());
+            parsed.internal_subset = subset;
+            Some(parsed)
+        }
+    };
+    unsafe { ffi::leptris_document_free(raw_doc) };
+    doctype
 }
 
 fn push_node(out: &mut Document, node: Node) -> NodeId {

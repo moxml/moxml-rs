@@ -11,6 +11,7 @@
 //! Available with the `leptris-engine` feature (requires libleptris at
 //! link time).
 
+use super::html_fragment;
 use super::leptris_engine;
 use super::{write, Document, Fragment, NodeKind, Result, SerializeOptions};
 
@@ -24,11 +25,15 @@ pub enum HtmlParseMode {
     Html4,
 }
 
-/// Options for [`Document::parse_html_with`].
+/// Options for [`Document::parse_html_with`] and
+/// [`Document::parse_html_fragment_with_options`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HtmlParseOptions {
     /// The parse lane; defaults to [`HtmlParseMode::Whatwg`].
     pub mode: HtmlParseMode,
+    /// The WHATWG scripting flag; `false` (the default) parses
+    /// `noscript` content as markup, `true` as raw text (RAWTEXT).
+    pub scripting: bool,
 }
 
 /// Options for [`Document::to_html_with`].
@@ -58,6 +63,7 @@ impl Document {
             html,
             &HtmlParseOptions {
                 mode: HtmlParseMode::Html4,
+                scripting: false,
             },
         )
     }
@@ -112,6 +118,10 @@ pub struct HtmlFragment {
 }
 
 impl HtmlFragment {
+    pub(crate) fn new(fragment: Fragment) -> HtmlFragment {
+        HtmlFragment { fragment }
+    }
+
     /// Top-level node handles in tree order.
     pub fn children(&self) -> &[super::NodeId] {
         self.fragment.nodes()
@@ -160,41 +170,24 @@ impl Document {
     /// Parses an HTML fragment (context element body by default) and
     /// returns its top-level nodes.
     pub fn parse_html_fragment(html: &[u8]) -> Result<HtmlFragment> {
-        Document::parse_html_fragment_with(html, "body")
+        Document::parse_html_fragment_with_options(html, "body", &HtmlParseOptions::default())
     }
 
     /// Parses an HTML fragment with an explicit context tag name.
     pub fn parse_html_fragment_with(html: &[u8], context_tag: &str) -> Result<HtmlFragment> {
-        if !context_tag
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(super::Error::InvalidName(context_tag.into()));
-        }
-        let source = std::str::from_utf8(html).map_err(|_| super::Error::Encoding)?;
-        let wrapped = format!("<!DOCTYPE html><html><head></head><body><{context_tag}>{source}</{context_tag}></body></html>");
-        let doc = Document::parse_html(wrapped.as_bytes())?;
-        let container = find_element(&doc, context_tag)?.ok_or_else(|| {
-            super::Error::InvalidContent(format!("fragment context <{context_tag}> not found"))
-        })?;
-        let nodes = doc.child_ids(container)?;
-        Ok(HtmlFragment {
-            fragment: Fragment::from_parts(doc, container, nodes),
-        })
+        Document::parse_html_fragment_with_options(html, context_tag, &HtmlParseOptions::default())
     }
-}
 
-fn find_element(doc: &Document, local: &str) -> Result<Option<super::NodeId>> {
-    let mut stack = vec![doc.root()];
-    while let Some(id) = stack.pop() {
-        if doc.node_kind(id)? == NodeKind::Element
-            && doc.name(id)?.local.eq_ignore_ascii_case(local)
-        {
-            return Ok(Some(id));
-        }
-        for child in doc.child_ids(id)?.into_iter().rev() {
-            stack.push(child);
-        }
+    /// Parses an HTML fragment with an explicit context tag name and
+    /// parse options. `context_tag` accepts the html5lib context
+    /// spelling: a tag name in the HTML namespace (`"body"`, `"td"`)
+    /// or a foreign context prefixed with `svg`/`math`
+    /// (`"svg path"`, `"math mtext"`, `"svg foreignObject"`).
+    pub fn parse_html_fragment_with_options(
+        html: &[u8],
+        context_tag: &str,
+        opts: &HtmlParseOptions,
+    ) -> Result<HtmlFragment> {
+        html_fragment::parse(html, context_tag, opts)
     }
-    Ok(None)
 }

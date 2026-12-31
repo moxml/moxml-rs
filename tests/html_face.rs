@@ -1,8 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use moxml::document::{
-    ContentRow, Document, ElementSpec, HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions,
-    LeptrisEngine, QName,
+    Child, ContentRow, Document, ElementSpec, HtmlParseMode, HtmlParseOptions,
+    HtmlSerializeOptions, LeptrisEngine, NodeKind, QName,
 };
 
 #[test]
@@ -75,6 +75,7 @@ fn html4_lane_matches_its_document_shape() {
         html,
         &HtmlParseOptions {
             mode: HtmlParseMode::Html4,
+            scripting: false,
         },
     )
     .unwrap();
@@ -85,6 +86,7 @@ fn html4_lane_matches_its_document_shape() {
                 html,
                 &HtmlParseOptions {
                     mode: HtmlParseMode::Html4,
+                    scripting: false,
                 }
             )
             .unwrap()
@@ -263,4 +265,154 @@ fn concurrent_first_html_parse_is_thread_safe() {
             assert_eq!(output, &lane[0]);
         }
     }
+}
+
+#[test]
+fn doctype_is_preserved_for_html_parse() {
+    let doc = Document::parse_html(b"<!DOCTYPE html><p>x").unwrap();
+    let dt = doc.doctype().expect("doctype preserved");
+    assert_eq!(dt.name, "html");
+    assert_eq!(dt.external_id, None);
+    assert_eq!(dt.system_id, None);
+
+    let legacy = Document::parse_html(
+        b"<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\" \"http://www.w3.org/TR/html4/strict.dtd\"><p>x",
+    )
+    .unwrap();
+    let dt = legacy.doctype().expect("legacy doctype preserved");
+    assert_eq!(dt.name, "html");
+    assert_eq!(dt.external_id.as_deref(), Some("-//W3C//DTD HTML 4.01//EN"));
+    assert_eq!(
+        dt.system_id.as_deref(),
+        Some("http://www.w3.org/TR/html4/strict.dtd")
+    );
+
+    let system = Document::parse_html(b"<!DOCTYPE potato SYSTEM \"ddd\"><p>x").unwrap();
+    let dt = system.doctype().expect("system doctype preserved");
+    assert_eq!(dt.name, "potato");
+    assert_eq!(dt.system_id.as_deref(), Some("ddd"));
+
+    let html4 = Document::parse_html4(b"<!DOCTYPE html><p>x").unwrap();
+    assert_eq!(html4.doctype().map(|d| d.name.as_str()), Some("html"));
+    assert!(Document::parse_html(b"<p>x").unwrap().doctype().is_none());
+}
+
+#[test]
+fn scripting_flag_parses_noscript_as_raw_text() {
+    let input = b"<noscript><p>x</p></noscript><div>a</div>";
+    let disabled = Document::parse_html_with(
+        input,
+        &HtmlParseOptions {
+            scripting: false,
+            ..HtmlParseOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(disabled.element_rows().iter().any(|r| r.name.local == "p"));
+
+    let enabled = Document::parse_html_with(
+        input,
+        &HtmlParseOptions {
+            scripting: true,
+            ..HtmlParseOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(!enabled.element_rows().iter().any(|r| r.name.local == "p"));
+    assert!(enabled
+        .to_html()
+        .unwrap()
+        .contains("<noscript>&lt;p&gt;x&lt;/p&gt;</noscript>"));
+
+    let fragment = Document::parse_html_fragment_with_options(
+        b"<noscript><p>x</p></noscript>",
+        "body",
+        &HtmlParseOptions {
+            scripting: true,
+            ..HtmlParseOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fragment.size(), 1);
+    let doc = fragment.document();
+    let noscript = fragment.children()[0];
+    assert_eq!(doc.name(noscript).unwrap().local, "noscript");
+    let children = doc.children(noscript).unwrap();
+    assert!(matches!(&children[0], Child::Text(t) if t == "<p>x</p>"));
+}
+
+#[test]
+fn fragment_contexts_cover_table_foreign_and_raw_text() {
+    let names = |fragment: &moxml::document::HtmlFragment| -> Vec<String> {
+        let doc = fragment.document();
+        fragment
+            .children()
+            .iter()
+            .map(|id| doc.name(*id).unwrap().local.clone())
+            .collect()
+    };
+
+    let table = Document::parse_html_fragment_with(b"<tr><td>a</td></tr>", "table").unwrap();
+    assert_eq!(names(&table), vec!["tbody"]);
+    let row = Document::parse_html_fragment_with(b"<td>a</td><td>b</td>", "tr").unwrap();
+    assert_eq!(names(&row), vec!["td", "td"]);
+    let select = Document::parse_html_fragment_with(
+        b"<option>a</option><option>b</option><option>c</option>",
+        "select",
+    )
+    .unwrap();
+    assert_eq!(names(&select), vec!["option", "option", "option"]);
+    let template = Document::parse_html_fragment_with(b"<span>x</span>", "template").unwrap();
+    assert_eq!(names(&template), vec!["span"]);
+
+    let svg = Document::parse_html_fragment_with(b"<circle r=\"1\"/>", "svg path").unwrap();
+    assert_eq!(names(&svg), vec!["circle"]);
+    let circle = svg.document().name(svg.children()[0]).unwrap();
+    assert_eq!(
+        circle.namespace.as_deref(),
+        Some("http://www.w3.org/2000/svg")
+    );
+
+    let math = Document::parse_html_fragment_with(b"<b>x</b>", "math mtext").unwrap();
+    assert_eq!(names(&math), vec!["b"]);
+    assert_eq!(
+        math.document().name(math.children()[0]).unwrap().namespace,
+        None
+    );
+    assert!(Document::parse_html_fragment_with(b"x", "svg nope nope").is_err());
+}
+
+#[test]
+fn input_preparation_normalizes_cr_nul_and_coalesces_text() {
+    let cr = Document::parse_html(b"<p>a\r\nb\rc</p>").unwrap();
+    assert!(cr.to_html().unwrap().contains("<p>a\nb\nc</p>"));
+
+    let nul = Document::parse_html(b"<p>a\0b</p>").unwrap();
+    let rows = nul.element_rows();
+    let p = rows.iter().find(|r| r.name.local == "p").unwrap();
+    assert_eq!(p.content.len(), 1, "adjacent text is coalesced");
+    assert!(matches!(&p.content[0], ContentRow::Text(t) if t == "ab"));
+
+    let attr = Document::parse_html(b"<p title=\"a\0b\">x</p>").unwrap();
+    let rows = attr.element_rows();
+    let p = rows.iter().find(|r| r.name.local == "p").unwrap();
+    assert_eq!(p.attributes[0].value, "a\u{FFFD}b");
+
+    let foreign = Document::parse_html(b"<svg>a\0b</svg>").unwrap();
+    assert!(foreign.to_html().unwrap().contains("a\u{FFFD}b"));
+
+    let fragment = Document::parse_html_fragment(b"a\0b").unwrap();
+    assert_eq!(fragment.size(), 1);
+    assert_eq!(
+        fragment
+            .document()
+            .node_kind(fragment.children()[0])
+            .unwrap(),
+        NodeKind::Text
+    );
+    let doc = fragment.document();
+    let Child::Text(text) = &doc.children(doc.root()).unwrap()[0] else {
+        panic!("expected text child");
+    };
+    assert_eq!(text, "ab");
 }

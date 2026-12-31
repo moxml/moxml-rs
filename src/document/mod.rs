@@ -26,6 +26,12 @@ mod error;
 #[cfg(not(target_arch = "wasm32"))]
 mod html;
 #[cfg(not(target_arch = "wasm32"))]
+mod html_fragment;
+#[cfg(not(target_arch = "wasm32"))]
+mod html_input;
+#[cfg(not(target_arch = "wasm32"))]
+mod html_scripting;
+#[cfg(not(target_arch = "wasm32"))]
 mod leptris_engine;
 mod parse;
 mod write;

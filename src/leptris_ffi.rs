@@ -51,6 +51,10 @@ pub struct LeptrisXsdSchema {
     _private: [u8; 0],
 }
 #[repr(C)]
+pub struct LeptrisDoctype {
+    _private: [u8; 0],
+}
+#[repr(C)]
 pub struct LeptrisXsdErrorRecord {
     pub kind: *const c_char,
     pub component: *const c_char,
@@ -89,6 +93,21 @@ extern "C" {
         length: usize,
         status: *mut LeptrisStatus,
     ) -> *mut LeptrisDocument;
+    pub fn leptris_parse_html_string(
+        html: *const c_char,
+        length: usize,
+        status: *mut LeptrisStatus,
+    ) -> *mut LeptrisDocument;
+    pub fn leptris_parse_html4_string(
+        html: *const c_char,
+        length: usize,
+        status: *mut LeptrisStatus,
+    ) -> *mut LeptrisDocument;
+    pub fn leptris_document_internal_subset(doc: *mut LeptrisDocument) -> *mut LeptrisDoctype;
+    pub fn leptris_doctype_get_name(dt: *mut LeptrisDoctype) -> *const c_char;
+    pub fn leptris_doctype_get_public_id(dt: *mut LeptrisDoctype) -> *const c_char;
+    pub fn leptris_doctype_get_system_id(dt: *mut LeptrisDoctype) -> *const c_char;
+    pub fn leptris_doctype_get_internal_subset(dt: *mut LeptrisDoctype) -> *const c_char;
     pub fn leptris_document_free(doc: *mut LeptrisDocument);
     pub fn leptris_document_first_child(doc: *mut LeptrisDocument) -> LeptrisNodeRef;
     pub fn leptris_node_get_type(node: LeptrisNodeRef) -> c_int;
