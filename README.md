@@ -135,6 +135,13 @@ node objects (`kind`, `name`, `path`, `value`, `xml`) or JSON scalars;
 before, after}] }`. See [docs/cli.md](docs/cli.md) for every command,
 flag, output shape and exit-code contract.
 
+Migrating from libxml2/libxslt or `xmllint`/`xsltproc`? See
+[docs/migration-libxml2.md](docs/migration-libxml2.md) and runnable
+`examples/migration_libxml2.rs`. The runtime capability report is
+`moxml::capabilities()` (JSON: `cargo run --example capabilities`), the
+same 24-key shape every moxml runtime reports; the generated
+cross-runtime matrix lives in `moxml-testsuite/tests/capability-matrix.json`.
+
 ## Unified five-format document model
 
 `moxml::unified` gives XML, HTML, JSON, YAML and TOML one document model:
@@ -435,8 +442,8 @@ Cross-runtime feature matrix (moxml#922):
 | Untrusted-document profile | `ParserPolicy` | `parse(..., allow_doctype, max_entity_expansion, max_depth)` | `ParsePolicy` (#896) | `parse(xml, options)` (#64/#68) |
 | XML Signature | `signature::*` (#72) | `sign_xml` / `verify_signature` / `Key` | `Moxml::Signature` | gap |
 | XSLT | `xslt::Stylesheet` | `Stylesheet` / `xslt_transform` | `Context#xslt` | gap |
-| Runtime capability report | `moxml::capabilities()` | `moxml.capabilities()` | `Adapter.capabilities` (#493) | `capabilities()` |
-| Data plane rows | `Document::element_rows` | `Document.element_rows()` | row contract / `lazy_bulk_rows` | `Document.elementRows()` |
+| Runtime capability report | `moxml::capabilities()` | `moxml.capabilities()` | `Moxml.capabilities()` | `capabilities()` |
+| Data plane rows | `Document::element_rows` | `Document.element_rows()` | gap (`data_plane_rows: false`) | `Document.elementRows()` |
 
 ## Roadmap
 
