@@ -253,7 +253,7 @@ fn parse_algorithm_method(doc: &Document, elem: NodeId) -> DocResult<AlgorithmMe
                     .child_ids(child)?
                     .into_iter()
                     .any(|c| doc.node_kind(c).ok() == Some(crate::document::NodeKind::Element));
-                nodes.push((q.local, q.namespace, text_of(doc, child), has_elements));
+                nodes.push((q.local.clone(), q.namespace.as_deref().map(str::to_string), text_of(doc, child), has_elements));
             }
         }
     }

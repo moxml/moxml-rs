@@ -97,3 +97,46 @@ and includes `code` and `coverage` in `--json` output (see
 - Unit tests in `src/signature/verify.rs` (outcome classification) and
   `src/signature/crypto.rs` (transform allowlist, reference digest
   refusal, duplicate/missing Id resolution).
+
+## Post-quantum XML signatures (draft -12, #963)
+
+`moxml::signature` registers the provisional post-quantum SignatureMethod
+URIs from `draft-eastlake-rfc9231bis-xmlsec-uris-12`:
+
+- ML-DSA-44/65/87 (`http://www.w3.org/2026/08/xmldsig-more#ml-dsa-*`)
+- all 12 SLH-DSA parameter sets (`…#slh-dsa-{sha2,shake}-{128,192,256}{s,f}`)
+
+Implementation uses the pure-Rust RustCrypto `ml-dsa` and `slh-dsa`
+crates; WASM targets keep the existing non-signature surface (the
+signature module is `#[cfg(not(target_arch = "wasm32"))]`).
+
+### Keys
+
+`Key::from_pem` / `Key::from_spki_der` accept PKCS#8/SPKI PEM keys for
+the PQ algorithms and bind the key to its parameter set via the
+algorithm OID. A signature method URI that does not match the key's
+parameter set returns `SignatureError::Key`.
+
+### SignatureContext
+
+`ds:SignatureMethod` may carry `more26:SignatureContext`
+(`http://www.w3.org/2026/08/xmldsig-more#`). The model exposes
+`AlgorithmMethod.signature_context` (`SignatureContextParam::Absent`,
+`Present(Vec<u8>)` or `Invalid(reason)`), parsed and serialized with
+the same draft §3.3.17 rules as the Ruby implementation (XML-whitespace
+trimming, canonical base64, 255-octet limit, duplicate/simple-content
+checks).
+
+- Sign: `SignOptions::default().signature_context(b"xmlsec".to_vec())`.
+- Verify: `verify_with_context(&doc, Some(&key), Some(b"xmlsec"))`
+  (or `verify_with_key_map_and_context`); `Some(&[])` requires a
+  matching empty context, `None` imposes no application policy.
+- Algorithms outside the draft's context-permitted set reject a present
+  `SignatureContext`; `ed25519ctx` requires non-empty context.
+
+The OR13 vector subset (`tests/fixtures/or13_rfc9231bis/`) and
+`tests/pq_signature.rs` cover the 30 extended ML-DSA/SLH-DSA fixtures,
+10 signed boundary fixtures, 2 wrong-prehash negatives, wrong key /
+context rejection, and sign/verify round trips for ML-DSA-44/65/87 and
+SLH-DSA-SHA2-128f. The classic duplicate-ID wrapping guard
+(`AmbiguousId`) remains unchanged.
