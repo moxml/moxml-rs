@@ -37,6 +37,7 @@ p521 = { version = "0.13", features = ["ecdsa", "digest", "pem"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 rsa-sha1 = { package = "sha1", version = "0.11", features = ["oid"] }
 sha1 = { version = "0.10", features = ["oid"] }
+sha3 = "0.11"
 # The primary engine family: leptris-rs (XML/HTML), yeptris-rs
 # (YAML/JSON) and teptris-rs (TOML). Vendored builds compile the
 # bundled leptris/yeptris/teptris engines so no system library is

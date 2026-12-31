@@ -4,6 +4,7 @@
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use hmac::{Hmac, Mac};
+use rsa::sha2::digest::FixedOutputReset as RsaFixedOutputReset;
 use rsa::sha2::Digest as RsaDigest;
 use rsa::Pkcs1v15Sign;
 use sha2::Digest;
@@ -33,6 +34,10 @@ pub(crate) enum HashAlg {
     Sha256,
     Sha384,
     Sha512,
+    Sha3_224,
+    Sha3_256,
+    Sha3_384,
+    Sha3_512,
 }
 
 impl HashAlg {
@@ -43,6 +48,10 @@ impl HashAlg {
             HashAlg::Sha256 => 256,
             HashAlg::Sha384 => 384,
             HashAlg::Sha512 => 512,
+            HashAlg::Sha3_224 => 224,
+            HashAlg::Sha3_256 => 256,
+            HashAlg::Sha3_384 => 384,
+            HashAlg::Sha3_512 => 512,
         }
     }
 }
@@ -54,6 +63,10 @@ pub(crate) fn digest_uri_alg(uri: &str) -> SignatureResult<HashAlg> {
         "http://www.w3.org/2001/04/xmlenc#sha256" => Ok(HashAlg::Sha256),
         "http://www.w3.org/2001/04/xmldsig-more#sha384" => Ok(HashAlg::Sha384),
         "http://www.w3.org/2001/04/xmlenc#sha512" => Ok(HashAlg::Sha512),
+        "http://www.w3.org/2007/05/xmldsig-more#sha3-224" => Ok(HashAlg::Sha3_224),
+        "http://www.w3.org/2007/05/xmldsig-more#sha3-256" => Ok(HashAlg::Sha3_256),
+        "http://www.w3.org/2007/05/xmldsig-more#sha3-384" => Ok(HashAlg::Sha3_384),
+        "http://www.w3.org/2007/05/xmldsig-more#sha3-512" => Ok(HashAlg::Sha3_512),
         other => Err(SignatureError::UnknownAlgorithm {
             category: "digest".into(),
             uri: other.to_string(),
@@ -68,12 +81,17 @@ pub(crate) fn hash_bytes(alg: HashAlg, data: &[u8]) -> Vec<u8> {
         HashAlg::Sha256 => sha2::Sha256::digest(data).to_vec(),
         HashAlg::Sha384 => sha2::Sha384::digest(data).to_vec(),
         HashAlg::Sha512 => sha2::Sha512::digest(data).to_vec(),
+        HashAlg::Sha3_224 => <sha3::Sha3_224 as sha3::Digest>::digest(data).to_vec(),
+        HashAlg::Sha3_256 => <sha3::Sha3_256 as sha3::Digest>::digest(data).to_vec(),
+        HashAlg::Sha3_384 => <sha3::Sha3_384 as sha3::Digest>::digest(data).to_vec(),
+        HashAlg::Sha3_512 => <sha3::Sha3_512 as sha3::Digest>::digest(data).to_vec(),
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Method {
     Rsa(HashAlg),
+    RsaPss(HashAlg),
     Hmac(HashAlg),
     Ecdsa(HashAlg),
     Dsa(HashAlg),
@@ -87,6 +105,23 @@ pub(crate) fn signature_method(uri: &str) -> SignatureResult<Method> {
         "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" => Method::Rsa(HashAlg::Sha256),
         "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384" => Method::Rsa(HashAlg::Sha384),
         "http://www.w3.org/2001/04/xmldsig-more#rsa-sha512" => Method::Rsa(HashAlg::Sha512),
+        "http://www.w3.org/2007/05/xmldsig-more#sha1-rsa-MGF1" => Method::RsaPss(HashAlg::Sha1),
+        "http://www.w3.org/2007/05/xmldsig-more#sha224-rsa-MGF1" => Method::RsaPss(HashAlg::Sha224),
+        "http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1" => Method::RsaPss(HashAlg::Sha256),
+        "http://www.w3.org/2007/05/xmldsig-more#sha384-rsa-MGF1" => Method::RsaPss(HashAlg::Sha384),
+        "http://www.w3.org/2007/05/xmldsig-more#sha512-rsa-MGF1" => Method::RsaPss(HashAlg::Sha512),
+        "http://www.w3.org/2007/05/xmldsig-more#sha3-224-rsa-MGF1" => {
+            Method::RsaPss(HashAlg::Sha3_224)
+        }
+        "http://www.w3.org/2007/05/xmldsig-more#sha3-256-rsa-MGF1" => {
+            Method::RsaPss(HashAlg::Sha3_256)
+        }
+        "http://www.w3.org/2007/05/xmldsig-more#sha3-384-rsa-MGF1" => {
+            Method::RsaPss(HashAlg::Sha3_384)
+        }
+        "http://www.w3.org/2007/05/xmldsig-more#sha3-512-rsa-MGF1" => {
+            Method::RsaPss(HashAlg::Sha3_512)
+        }
         "http://www.w3.org/2000/09/xmldsig#hmac-sha1" => Method::Hmac(HashAlg::Sha1),
         "http://www.w3.org/2001/04/xmldsig-more#hmac-sha224" => Method::Hmac(HashAlg::Sha224),
         "http://www.w3.org/2001/04/xmldsig-more#hmac-sha256" => Method::Hmac(HashAlg::Sha256),
@@ -186,7 +221,7 @@ fn hmac_truncate_bits(alg: HashAlg, output_len: Option<u32>) -> SignatureResult<
     Ok(Some((bits / 8) as usize))
 }
 
-fn hmac_compute(alg: HashAlg, secret: &[u8], data: &[u8]) -> Vec<u8> {
+fn hmac_compute(alg: HashAlg, secret: &[u8], data: &[u8]) -> SignatureResult<Vec<u8>> {
     macro_rules! compute {
         ($d:ty) => {{
             let mut mac =
@@ -196,11 +231,14 @@ fn hmac_compute(alg: HashAlg, secret: &[u8], data: &[u8]) -> Vec<u8> {
         }};
     }
     match alg {
-        HashAlg::Sha1 => compute!(sha1::Sha1),
-        HashAlg::Sha224 => compute!(sha2::Sha224),
-        HashAlg::Sha256 => compute!(sha2::Sha256),
-        HashAlg::Sha384 => compute!(sha2::Sha384),
-        HashAlg::Sha512 => compute!(sha2::Sha512),
+        HashAlg::Sha1 => Ok(compute!(sha1::Sha1)),
+        HashAlg::Sha224 => Ok(compute!(sha2::Sha224)),
+        HashAlg::Sha256 => Ok(compute!(sha2::Sha256)),
+        HashAlg::Sha384 => Ok(compute!(sha2::Sha384)),
+        HashAlg::Sha512 => Ok(compute!(sha2::Sha512)),
+        HashAlg::Sha3_224 | HashAlg::Sha3_256 | HashAlg::Sha3_384 | HashAlg::Sha3_512 => Err(
+            SignatureError::Unsupported("HMAC with SHA-3 is not supported".into()),
+        ),
     }
 }
 
@@ -231,6 +269,28 @@ fn rsa_verify_with<D: RsaDigest + rsa::pkcs8::AssociatedOid>(
         .is_ok())
 }
 
+fn rsa_pss_sign_with<D>(key: &Key, data: &[u8]) -> SignatureResult<Vec<u8>>
+where
+    D: RsaDigest + RsaFixedOutputReset,
+{
+    let private = key
+        .rsa_private()
+        .ok_or_else(|| SignatureError::Key("RSA signing requires a private key".into()))?;
+    private
+        .pss_sign::<D>(data)
+        .map_err(|e| SignatureError::Signing(format!("RSA-PSS signing failed: {e}")))
+}
+
+fn rsa_pss_verify_with<D>(key: &Key, data: &[u8], signature: &[u8]) -> SignatureResult<bool>
+where
+    D: RsaDigest + RsaFixedOutputReset,
+{
+    let public = key
+        .rsa_public()
+        .ok_or_else(|| SignatureError::Key("RSA verification requires an RSA key".into()))?;
+    Ok(public.pss_verify::<D>(data, signature).is_ok())
+}
+
 pub(crate) fn sign_bytes(
     method_uri: &str,
     hmac_output_length: Option<u32>,
@@ -251,12 +311,26 @@ pub(crate) fn sign_bytes(
             };
             Ok(out)
         }
+        Method::RsaPss(alg) => {
+            let out = match alg {
+                HashAlg::Sha1 => rsa_pss_sign_with::<rsa_sha1::Sha1>(key, data)?,
+                HashAlg::Sha224 => rsa_pss_sign_with::<rsa::sha2::Sha224>(key, data)?,
+                HashAlg::Sha256 => rsa_pss_sign_with::<rsa::sha2::Sha256>(key, data)?,
+                HashAlg::Sha384 => rsa_pss_sign_with::<rsa::sha2::Sha384>(key, data)?,
+                HashAlg::Sha512 => rsa_pss_sign_with::<rsa::sha2::Sha512>(key, data)?,
+                HashAlg::Sha3_224 => rsa_pss_sign_with::<sha3::Sha3_224>(key, data)?,
+                HashAlg::Sha3_256 => rsa_pss_sign_with::<sha3::Sha3_256>(key, data)?,
+                HashAlg::Sha3_384 => rsa_pss_sign_with::<sha3::Sha3_384>(key, data)?,
+                HashAlg::Sha3_512 => rsa_pss_sign_with::<sha3::Sha3_512>(key, data)?,
+            };
+            Ok(out)
+        }
         Method::Hmac(alg) => {
             let secret = key
                 .hmac_secret()
                 .ok_or_else(|| SignatureError::Key("HMAC requires a secret".into()))?;
             let trunc = hmac_truncate_bits(alg, hmac_output_length)?;
-            let mut full = hmac_compute(alg, secret, data);
+            let mut full = hmac_compute(alg, secret, data)?;
             if let Some(n) = trunc {
                 full.truncate(n);
             }
@@ -353,12 +427,23 @@ pub(crate) fn verify_bytes(
             HashAlg::Sha384 => rsa_verify_with::<rsa::sha2::Sha384>(key, data, signature),
             HashAlg::Sha512 => rsa_verify_with::<rsa::sha2::Sha512>(key, data, signature),
         },
+        Method::RsaPss(alg) => match alg {
+            HashAlg::Sha1 => rsa_pss_verify_with::<rsa_sha1::Sha1>(key, data, signature),
+            HashAlg::Sha224 => rsa_pss_verify_with::<rsa::sha2::Sha224>(key, data, signature),
+            HashAlg::Sha256 => rsa_pss_verify_with::<rsa::sha2::Sha256>(key, data, signature),
+            HashAlg::Sha384 => rsa_pss_verify_with::<rsa::sha2::Sha384>(key, data, signature),
+            HashAlg::Sha512 => rsa_pss_verify_with::<rsa::sha2::Sha512>(key, data, signature),
+            HashAlg::Sha3_224 => rsa_pss_verify_with::<sha3::Sha3_224>(key, data, signature),
+            HashAlg::Sha3_256 => rsa_pss_verify_with::<sha3::Sha3_256>(key, data, signature),
+            HashAlg::Sha3_384 => rsa_pss_verify_with::<sha3::Sha3_384>(key, data, signature),
+            HashAlg::Sha3_512 => rsa_pss_verify_with::<sha3::Sha3_512>(key, data, signature),
+        },
         Method::Hmac(alg) => {
             let secret = key
                 .hmac_secret()
                 .ok_or_else(|| SignatureError::Key("HMAC requires a secret".into()))?;
             let trunc = hmac_truncate_bits(alg, hmac_output_length)?;
-            let mut expected = hmac_compute(alg, secret, data);
+            let mut expected = hmac_compute(alg, secret, data)?;
             if let Some(n) = trunc {
                 expected.truncate(n);
             }
