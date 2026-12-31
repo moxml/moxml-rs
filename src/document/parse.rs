@@ -105,7 +105,10 @@ fn decode_xml_bytes(xml: &[u8]) -> Result<Cow<'_, str>> {
     Err(Error::Encoding)
 }
 
-fn decode_with_encoding(xml: &[u8], encoding: &'static encoding_rs::Encoding) -> Result<Cow<'static, str>> {
+fn decode_with_encoding(
+    xml: &[u8],
+    encoding: &'static encoding_rs::Encoding,
+) -> Result<Cow<'static, str>> {
     let (text, _, had_errors) = encoding.decode(xml);
     if had_errors {
         return Err(Error::Encoding);
@@ -268,6 +271,9 @@ fn parse_inner(
         config,
         entities: config.entities.clone(),
         external_entities: HashSet::new(),
+        unparsed_entities: HashSet::new(),
+        external_parameter_entity_declared: false,
+        attr_types: HashMap::new(),
         version_11: false,
         expanded: 0,
         nodes: Vec::new(),
@@ -320,6 +326,9 @@ struct Parser<'a> {
     config: &'a ParseConfig,
     entities: HashMap<String, String>,
     external_entities: HashSet<String>,
+    unparsed_entities: HashSet<String>,
+    external_parameter_entity_declared: bool,
+    attr_types: HashMap<String, HashMap<String, bool>>,
     version_11: bool,
     expanded: usize,
     nodes: Vec<Node>,
@@ -357,11 +366,17 @@ impl<'a> Parser<'a> {
 
     fn skip_ws(&mut self) -> bool {
         let before = self.pos;
-        while matches!(
-            self.rest().as_bytes().first(),
-            Some(b' ' | b'\t' | b'\r' | b'\n')
-        ) {
-            self.pos += 1;
+        loop {
+            let Some(c) = self.rest().chars().next() else {
+                break;
+            };
+            let xml_ws = matches!(c, ' ' | '\t' | '\r' | '\n');
+            let xml11_ws = self.version_11 && matches!(c, '\u{85}' | '\u{2028}');
+            if xml_ws || xml11_ws {
+                self.pos += c.len_utf8();
+            } else {
+                break;
+            }
         }
         self.pos > before
     }
@@ -447,6 +462,16 @@ impl<'a> Parser<'a> {
                     if !version.is_empty() || encoding.is_some() || standalone.is_some() {
                         return self.err("misplaced or duplicate version in XML declaration");
                     }
+                    let valid_version = value.split_once('.').is_some_and(|(major, minor)| {
+                        !major.is_empty()
+                            && !minor.is_empty()
+                            && major.bytes().all(|b| b.is_ascii_digit())
+                            && minor.bytes().all(|b| b.is_ascii_digit())
+                    });
+                    if !valid_version {
+                        return self.err("invalid version number in XML declaration");
+                    }
+                    self.version_11 = value == "1.1";
                     version = value;
                 }
                 "encoding" => {
@@ -526,11 +551,13 @@ impl<'a> Parser<'a> {
         if target.eq_ignore_ascii_case("xml") || target.contains(':') {
             return self.err("reserved or invalid processing instruction target");
         }
-        let data = if self.skip_ws() {
+        let data = if self.starts("?>") {
+            self.pos += 2;
+            ""
+        } else if self.skip_ws() {
             self.take_until("?>")?
         } else {
-            self.take_until("?>")?;
-            ""
+            return self.err("expected whitespace between processing instruction target and data");
         };
         self.check_chars(data)?;
         Ok((target.to_string(), data.to_string()))
@@ -603,14 +630,8 @@ impl<'a> Parser<'a> {
         let mut internal_subset = None;
         if self.eat("[") {
             let subset_start = self.pos;
-            let mut state = DtdState::new(
-                self.config.allow_external_references,
-                self.version_11,
-            );
-            let consumed = match dtd::parse_internal_subset(
-                &self.src[subset_start..],
-                &mut state,
-            ) {
+            let mut state = DtdState::new(self.config.allow_external_references, self.version_11);
+            let consumed = match dtd::parse_internal_subset(&self.src[subset_start..], &mut state) {
                 Ok(n) => n,
                 Err(DtdFailure::ExternalEntity) => return Err(Error::ExternalEntity),
                 Err(DtdFailure::Malformed { at, message }) => {
@@ -623,6 +644,11 @@ impl<'a> Parser<'a> {
             self.pos = subset_start + consumed;
             for (name, value) in state.entities {
                 self.entities.entry(name).or_insert(value);
+            }
+            self.unparsed_entities.extend(state.unparsed_entities);
+            self.attr_types.extend(state.attr_types);
+            if !state.external_parameter_entities.is_empty() {
+                self.external_parameter_entity_declared = true;
             }
             self.external_entities.extend(state.external_entities);
             if !self.eat("]") {
@@ -656,7 +682,8 @@ impl<'a> Parser<'a> {
                     .doctype
                     .as_ref()
                     .is_some_and(|d| d.external_id.is_some() || d.system_id.is_some())
-                    && !self.entities.contains_key(name)))
+                    && !self.entities.contains_key(name))
+                || (self.external_parameter_entity_declared && !self.entities.contains_key(name)))
     }
 
     // -- character data ----------------------------------------------------
@@ -777,9 +804,15 @@ impl<'a> Parser<'a> {
                     if self.config.entity_mode == EntityMode::Disabled {
                         return Err(Error::UndefinedEntity(body.to_string()));
                     }
+                    if self.unparsed_entities.contains(body) {
+                        return self.err("reference to an unparsed entity");
+                    }
                     if self.opaque_external_entity(body) {
                         if attr {
-                            return self.err("external entity reference in attribute value");
+                            if self.external_entities.contains(body) {
+                                return self.err("external entity reference in attribute value");
+                            }
+                            out.push_str(&format!("&{body};"));
                         }
                         continue;
                     }
@@ -862,6 +895,172 @@ impl<'a> Parser<'a> {
             e.children.push(id);
         }
         id
+    }
+
+    /// Appends character-data content with entity expansion. Internal
+    /// entities whose replacement text contains markup are parsed as a
+    /// self-contained fragment in the current namespace scope and
+    /// imported as nodes.
+    fn append_text_content(&mut self, parent: NodeId, raw: &str) -> Result<()> {
+        let mut text = String::new();
+        let mut rest = raw;
+        while let Some(amp) = rest.find('&') {
+            let lit = &rest[..amp];
+            self.check_chars(lit)?;
+            text.push_str(&lit.replace("\r\n", "\n").replace('\r', "\n"));
+            let tail = &rest[amp..];
+            let Some(semi) = tail.find(';') else {
+                return self.err("unterminated reference");
+            };
+            let body = &tail[1..semi];
+            rest = &tail[semi + 1..];
+            if let Some(num) = body.strip_prefix('#') {
+                let ch = self.char_ref(num)?;
+                text.push(ch);
+                continue;
+            }
+            match body {
+                "amp" => text.push('&'),
+                "lt" => text.push('<'),
+                "gt" => text.push('>'),
+                "quot" => text.push('"'),
+                "apos" => text.push('\''),
+                _ => {
+                    if self.config.entity_mode == EntityMode::Disabled {
+                        return Err(Error::UndefinedEntity(body.to_string()));
+                    }
+                    if self.unparsed_entities.contains(body) {
+                        return self.err("reference to an unparsed entity");
+                    }
+                    if self.opaque_external_entity(body) {
+                        continue;
+                    }
+                    let Some(value) = self.entities.get(body).cloned() else {
+                        return Err(Error::UndefinedEntity(body.to_string()));
+                    };
+                    self.expanded = self.expanded.saturating_add(value.len());
+                    if self.expanded > self.policy.max_entity_expansion {
+                        return Err(Error::EntityLimit);
+                    }
+                    let needs_fragment = value.contains('<')
+                        || (self.version_11 && value.chars().any(|c| !is_xml_11_literal_char(c)));
+                    if needs_fragment {
+                        if !text.is_empty() {
+                            self.add(parent, Node::Text(std::mem::take(&mut text)));
+                        }
+                        self.append_entity_fragment(parent, &value)?;
+                    } else {
+                        self.expand(&value, false, 1, &mut text)?;
+                    }
+                }
+            }
+        }
+        if !rest.is_empty() {
+            self.check_chars(rest)?;
+            text.push_str(&rest.replace("\r\n", "\n").replace('\r', "\n"));
+        }
+        if !text.is_empty() {
+            self.add(parent, Node::Text(text));
+        }
+        Ok(())
+    }
+
+    fn append_entity_fragment(&mut self, parent: NodeId, replacement: &str) -> Result<()> {
+        let mut ns = String::new();
+        for (prefix, stack) in &self.scope {
+            let Some(uri) = stack.last() else { continue };
+            if uri.is_empty() {
+                continue;
+            }
+            let escaped = uri
+                .replace('&', "&amp;")
+                .replace('"', "&quot;")
+                .replace('<', "&lt;");
+            match prefix {
+                Some(p) if !p.is_empty() => {
+                    ns.push_str(&format!(" xmlns:{p}=\"{escaped}\""));
+                }
+                None => ns.push_str(&format!(" xmlns=\"{escaped}\"")),
+                _ => {}
+            }
+        }
+        let safe_replacement: String = replacement
+            .chars()
+            .map(|c| {
+                if self.version_11 && !is_xml_11_literal_char(c) {
+                    format!("&#x{:X};", c as u32)
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect();
+        let decl = if self.version_11 {
+            "<?xml version=\"1.1\"?>"
+        } else {
+            ""
+        };
+        let wrapper = format!(
+            "{decl}<__moxml_entity_fragment__{ns}>{safe_replacement}</__moxml_entity_fragment__>"
+        );
+        let mut config = self.config.clone();
+        config.entities = self.entities.clone();
+        config.allow_doctype = false;
+        config.base_uri = None;
+        config.strict = true;
+        let doc = parse_with_config(wrapper.as_bytes(), &config)?;
+        self.import_children(parent, &doc, doc.root)?;
+        Ok(())
+    }
+
+    fn import_children(
+        &mut self,
+        parent: NodeId,
+        doc: &Document,
+        source_parent: NodeId,
+    ) -> Result<()> {
+        let children = match doc.nodes.get(source_parent.0) {
+            Some(Node::Element(e)) => e.children.clone(),
+            _ => return Ok(()),
+        };
+        for child in children {
+            self.import_node(parent, doc, child)?;
+        }
+        Ok(())
+    }
+
+    fn import_node(&mut self, parent: NodeId, doc: &Document, source: NodeId) -> Result<()> {
+        let node = match doc.nodes.get(source.0) {
+            Some(node) => node.clone(),
+            None => return Ok(()),
+        };
+        match node {
+            Node::Element(mut element) => {
+                let children = std::mem::take(&mut element.children);
+                element.parent = Some(parent);
+                element.source = None;
+                element.attr_index = None;
+                let id = self.add(parent, Node::Element(element));
+                for child in children {
+                    self.import_node(id, doc, child)?;
+                }
+            }
+            Node::Text(text) => {
+                self.add(parent, Node::Text(text));
+            }
+            Node::CData(text) => {
+                self.add(parent, Node::CData(text));
+            }
+            Node::Comment(text) => {
+                self.add(parent, Node::Comment(text));
+            }
+            Node::Pi { target, data } => {
+                self.add(parent, Node::Pi { target, data });
+            }
+            Node::EntityReference(name) => {
+                self.add(parent, Node::EntityReference(name));
+            }
+        }
+        Ok(())
     }
 
     fn element_tree(&mut self) -> Result<NodeId> {
@@ -956,12 +1155,14 @@ impl<'a> Parser<'a> {
                     for node in self.expand_keep_text(raw)? {
                         self.add(parent, node);
                     }
-                } else {
+                } else if self.decoding.text_references == TextReferenceRecovery::OxLookahead31 {
                     let mut text = String::new();
                     self.expand(raw, false, 0, &mut text)?;
                     if !text.is_empty() {
                         self.add(parent, Node::Text(text));
                     }
+                } else {
+                    self.append_text_content(parent, raw)?;
                 }
                 self.pos += end;
             }
@@ -1009,6 +1210,15 @@ impl<'a> Parser<'a> {
             }
             let mut value = String::new();
             self.expand(lit, true, 0, &mut value)?;
+            if self
+                .attr_types
+                .get(&raw)
+                .and_then(|m| m.get(an))
+                .copied()
+                .unwrap_or(false)
+            {
+                value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+            }
             raw_attrs.push((an, value, value_span));
         }
         let start_tag = (base + tag_start)..(base + self.pos);
@@ -1028,7 +1238,7 @@ impl<'a> Parser<'a> {
                 }
                 frame.push((None, v));
             } else if let Some(p) = n.strip_prefix("xmlns:") {
-                if !valid_name(p) || p == "xmlns" || v.is_empty() {
+                if !valid_name(p) || p == "xmlns" || (v.is_empty() && !self.version_11) {
                     return self.err("invalid namespace declaration");
                 }
                 if (p == "xml") != (v == XML_NS) {
