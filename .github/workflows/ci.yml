@@ -13,6 +13,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  assurance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unsafe inventory / assurance model link gate
+        run: bash scripts/check-assurance.sh
+
   test:
     strategy:
       fail-fast: false
@@ -28,6 +35,23 @@ jobs:
         run: cargo run --example streaming_bench -- --size 25000000 --ci
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo fmt --check
+
+  compare-bench:
+    # Public benchmark lane (#87): moxml-rs vs named Rust parsers and libxml2.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install libxml2 headers
+        run: sudo apt-get update && sudo apt-get install -y libxml2-dev
+      - name: Run comparative parse benchmark
+        run: cargo run --release --manifest-path bench/compare/Cargo.toml -- --json | tee compare-results.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compare-bench-results
+          path: compare-results.json
+          if-no-files-found: error
 
   identity:
     uses: moxml/moxml-testsuite/.github/workflows/identity.yml@main

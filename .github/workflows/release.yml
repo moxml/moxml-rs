@@ -46,3 +46,35 @@ jobs:
           else
             cargo publish
           fi
+
+  provenance:
+    # Release hardening (#87): source archive + checksum + SLSA build
+    # provenance attestation attached to the GitHub release. Runs only on
+    # published releases, never on dispatch.
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build source archive and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="moxml-${tag}/" -o "dist/moxml-${tag}-src.tar.gz" HEAD
+          (cd dist && shasum -a 256 "moxml-${tag}-src.tar.gz" > SHA256SUMS)
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/moxml-*-src.tar.gz
+      - name: Attach source archive and checksums to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/moxml-*-src.tar.gz dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber

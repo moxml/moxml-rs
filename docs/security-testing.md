@@ -1,5 +1,10 @@
 # Continuous differential fuzzing and sanitizer gates (#925)
 
+Companion document: [security-assurance.md](security-assurance.md) records
+the safe defaults, resource limits, audited `unsafe` inventory, dependency
+policy and the full verification matrix (including deterministic invariant
+tests and coverage reporting).
+
 This page documents the continuous defect-finding lanes for the Rust
 engine: cargo-fuzz targets, the differential oracle harness, the
 sanitizer workflows and the CI wiring. All artifacts are deterministic
