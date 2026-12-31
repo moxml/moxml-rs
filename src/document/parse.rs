@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use super::error::{Error, Result};
 use super::{
-    is_name_char, is_name_start, is_xml_char, valid_name, Attribute, AttributeWhitespace,
-    Declaration, Doctype, Document, ElementData, ElementSource, EntityMode, Node, NodeId,
-    ParseConfig, ParseDiagnostic, ParserPolicy, QName, ReferenceDecodingOptions, SourceSpan,
-    TextReferenceRecovery, XMLNS_NS, XML_NS,
+    is_name_char, is_name_start, is_xml_11_char, is_xml_11_literal_char, is_xml_char, valid_name,
+    Attribute, AttributeWhitespace, Declaration, Doctype, Document, ElementData, ElementSource,
+    EntityMode, Node, NodeId, ParseConfig, ParseDiagnostic, ParserPolicy, QName,
+    ReferenceDecodingOptions, SourceSpan, TextReferenceRecovery, XMLNS_NS, XML_NS,
 };
 
 const MAX_ENTITY_NESTING: usize = 16;
@@ -70,6 +70,8 @@ fn parse_inner(
         decoding,
         config,
         entities: config.entities.clone(),
+        external_entities: HashSet::new(),
+        version_11: false,
         expanded: 0,
         nodes: Vec::new(),
         scope: HashMap::new(),
@@ -120,6 +122,8 @@ struct Parser<'a> {
     decoding: ReferenceDecodingOptions,
     config: &'a ParseConfig,
     entities: HashMap<String, String>,
+    external_entities: HashSet<String>,
+    version_11: bool,
     expanded: usize,
     nodes: Vec<Node>,
     /// In-scope namespace bindings: prefix -> stack of URIs (innermost last).
@@ -249,6 +253,7 @@ impl<'a> Parser<'a> {
         if version.is_empty() {
             return self.err("XML declaration requires version");
         }
+        self.version_11 = version == "1.1";
         Ok(Declaration {
             version,
             encoding,
@@ -311,8 +316,15 @@ impl<'a> Parser<'a> {
     }
 
     fn check_chars(&self, s: &str) -> Result<()> {
-        if s.chars().all(is_xml_char) {
+        let ok = if self.version_11 {
+            s.chars().all(is_xml_11_literal_char)
+        } else {
+            s.chars().all(is_xml_char)
+        };
+        if ok {
             Ok(())
+        } else if self.version_11 {
+            self.err("character not allowed literally in XML 1.1")
         } else {
             self.err("character not allowed in XML 1.0")
         }
@@ -329,15 +341,44 @@ impl<'a> Parser<'a> {
         self.take_until(&q.to_string())
     }
 
+    fn external_id(&mut self) -> Result<(Option<String>, Option<String>)> {
+        if self.starts("SYSTEM") {
+            self.pos += "SYSTEM".len();
+            if !self.skip_ws() {
+                return self.err("expected whitespace after SYSTEM");
+            }
+            Ok((None, Some(self.quoted()?.to_string())))
+        } else if self.starts("PUBLIC") {
+            self.pos += "PUBLIC".len();
+            if !self.skip_ws() {
+                return self.err("expected whitespace after PUBLIC");
+            }
+            let public = self.quoted()?.to_string();
+            if !self.skip_ws() {
+                return self.err("expected whitespace after public identifier");
+            }
+            Ok((Some(public), Some(self.quoted()?.to_string())))
+        } else {
+            self.err("expected SYSTEM or PUBLIC")
+        }
+    }
+
     fn doctype(&mut self) -> Result<Doctype> {
         let start = self.pos;
         self.pos += "<!DOCTYPE".len();
         self.skip_ws();
         let name = self.name()?.to_string();
         self.skip_ws();
-        if self.starts("SYSTEM") || self.starts("PUBLIC") {
-            return Err(Error::ExternalEntity);
-        }
+        let (public_id, system_id) = if self.starts("SYSTEM") || self.starts("PUBLIC") {
+            if !self.config.allow_external_references {
+                return Err(Error::ExternalEntity);
+            }
+            let (pub_id, sys_id) = self.external_id()?;
+            self.skip_ws();
+            (pub_id, sys_id)
+        } else {
+            (None, None)
+        };
         let mut internal_subset = None;
         if self.eat("[") {
             let subset_start = self.pos;
@@ -356,26 +397,57 @@ impl<'a> Parser<'a> {
                     if !self.skip_ws() {
                         return self.err("expected whitespace");
                     }
-                    if self.starts("%") {
-                        return Err(Error::ExternalEntity);
+                    let parameter = self.eat("%");
+                    if parameter && !self.skip_ws() {
+                        return self.err("expected whitespace after '%'");
                     }
                     let name = self.name()?.to_string();
                     if !self.skip_ws() {
                         return self.err("expected whitespace");
                     }
                     if self.starts("SYSTEM") || self.starts("PUBLIC") {
-                        return Err(Error::ExternalEntity);
+                        if !self.config.allow_external_references {
+                            return Err(Error::ExternalEntity);
+                        }
+                        self.external_id()?;
+                        self.skip_ws();
+                        if !parameter && self.starts("NDATA") {
+                            self.pos += "NDATA".len();
+                            if !self.skip_ws() {
+                                return self.err("expected whitespace after NDATA");
+                            }
+                            self.name()?;
+                            self.skip_ws();
+                        }
+                        if !self.eat(">") {
+                            return self.err("expected '>' after entity declaration");
+                        }
+                        if !parameter {
+                            self.external_entities.insert(name);
+                        }
+                    } else {
+                        let value = self.quoted()?.to_string();
+                        self.skip_ws();
+                        if !self.eat(">") {
+                            return self.err("expected '>' after entity declaration");
+                        }
+                        if !parameter {
+                            self.entities.entry(name).or_insert(value);
+                        }
                     }
-                    let value = self.quoted()?.to_string();
-                    self.skip_ws();
-                    if !self.eat(">") {
-                        return self.err("expected '>' after entity declaration");
-                    }
-                    self.entities.entry(name).or_insert(value);
                 } else if self.starts("<!") {
                     self.skip_decl()?;
                 } else if self.starts("%") {
-                    return Err(Error::ExternalEntity);
+                    if !self.config.allow_external_references {
+                        return Err(Error::ExternalEntity);
+                    }
+                    self.pos += 1;
+                    self.skip_ws();
+                    self.name()?;
+                    self.skip_ws();
+                    if !self.eat(";") {
+                        return self.err("expected ';' after parameter entity reference");
+                    }
                 } else {
                     return self.err("unexpected content in DOCTYPE");
                 }
@@ -388,13 +460,26 @@ impl<'a> Parser<'a> {
         let raw = self.src[start..self.pos].to_string();
         let doctype = Doctype {
             name,
-            external_id: None,
-            system_id: None,
+            external_id: public_id,
+            system_id,
             internal_subset,
             raw,
         };
         self.doctype = Some(doctype.clone());
         Ok(doctype)
+    }
+
+    /// Whether the parser may leave `name` as an opaque external
+    /// (unread) entity reference. Only available in non-validating
+    /// external-reference mode.
+    fn opaque_external_entity(&self, name: &str) -> bool {
+        self.config.allow_external_references
+            && (self.external_entities.contains(name)
+                || (self
+                    .doctype
+                    .as_ref()
+                    .is_some_and(|d| d.external_id.is_some() || d.system_id.is_some())
+                    && !self.entities.contains_key(name)))
     }
 
     /// Skips an ELEMENT/ATTLIST/NOTATION declaration.
@@ -420,7 +505,14 @@ impl<'a> Parser<'a> {
         } else {
             body.parse::<u32>()
         };
-        match n.ok().and_then(char::from_u32).filter(|c| is_xml_char(*c)) {
+        let allowed = |c: &char| {
+            if self.version_11 {
+                is_xml_11_char(*c)
+            } else {
+                is_xml_char(*c)
+            }
+        };
+        match n.ok().and_then(char::from_u32).filter(allowed) {
             Some(c) => Ok(c),
             None => self.err("invalid character reference"),
         }
@@ -453,7 +545,8 @@ impl<'a> Parser<'a> {
                         return Ok(digits.chars().all(|c| c.is_digit(radix)).then_some(index));
                     }
                     return Ok((matches!(body, "amp" | "lt" | "gt" | "quot" | "apos")
-                        || self.entities.contains_key(body))
+                        || self.entities.contains_key(body)
+                        || self.opaque_external_entity(body))
                     .then_some(index));
                 }
                 _ => {}
@@ -522,6 +615,12 @@ impl<'a> Parser<'a> {
                     if self.config.entity_mode == EntityMode::Disabled {
                         return Err(Error::UndefinedEntity(body.to_string()));
                     }
+                    if self.opaque_external_entity(body) {
+                        if attr {
+                            return self.err("external entity reference in attribute value");
+                        }
+                        continue;
+                    }
                     let Some(value) = self.entities.get(body).cloned() else {
                         return Err(Error::UndefinedEntity(body.to_string()));
                     };
@@ -581,11 +680,12 @@ impl<'a> Parser<'a> {
                     if self.config.entity_mode == EntityMode::Disabled {
                         return Err(Error::UndefinedEntity(body.to_string()));
                     }
-                    if !self.entities.contains_key(body) {
+                    if self.entities.contains_key(body) || self.opaque_external_entity(body) {
+                        flush(&mut text, &mut nodes);
+                        nodes.push(Node::EntityReference(body.to_string()));
+                    } else {
                         return Err(Error::UndefinedEntity(body.to_string()));
                     }
-                    flush(&mut text, &mut nodes);
-                    nodes.push(Node::EntityReference(body.to_string()));
                 }
             }
         }

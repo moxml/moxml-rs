@@ -407,6 +407,17 @@ pub struct ParseConfig {
     pub huge: bool,
     /// Custom general-entity declarations (name -> replacement text).
     pub entities: HashMap<String, String>,
+    /// Accept external DTD subsets and external entity declarations by
+    /// reference without resolving them (non-validating parser mode).
+    /// Default `false`: external subsets and external entities are
+    /// rejected with `Error::ExternalEntity`. When `true`, the parser
+    /// records the DOCTYPE external identifier, accepts external
+    /// entity declarations, and treats references to external or
+    /// externally-declared entities as opaque (not loaded). This
+    /// matches the XML 1.0 non-validating processor contract and is
+    /// intended for fixture-scoped conformance runs; it never enables
+    /// network or filesystem access.
+    pub allow_external_references: bool,
 }
 
 impl Default for ParseConfig {
@@ -420,6 +431,7 @@ impl Default for ParseConfig {
             entity_mode: EntityMode::Expand,
             huge: false,
             entities: HashMap::new(),
+            allow_external_references: false,
         }
     }
 }
@@ -684,12 +696,54 @@ pub(crate) fn is_xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
 }
 
+/// XML 1.1 `Char`: #x1-#xD7FF | #xE000-#xFFFD | #x10000-#x10FFFF.
+pub(crate) fn is_xml_11_char(c: char) -> bool {
+    matches!(c, '\u{1}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+}
+
+/// XML 1.1 literal character: `Char` minus the restricted C0/C1 controls
+/// (#x1-#x8, #xB, #xC, #xE-#x1F, #x7F-#x84, #x86-#x9F), which are allowed
+/// only as character references.
+pub(crate) fn is_xml_11_literal_char(c: char) -> bool {
+    is_xml_11_char(c)
+        && !matches!(
+            c,
+            '\u{1}'..='\u{8}'
+                | '\u{B}'
+                | '\u{C}'
+                | '\u{E}'..='\u{1F}'
+                | '\u{7F}'..='\u{84}'
+                | '\u{86}'..='\u{9F}'
+        )
+}
+
 pub(crate) fn is_name_start(c: char) -> bool {
-    c == '_' || c.is_alphabetic() || (c as u32) >= 0x80 && !c.is_whitespace()
+    matches!(
+        c,
+        'A'..='Z'
+            | 'a'..='z'
+            | '_'
+            | '\u{C0}'..='\u{D6}'
+            | '\u{D8}'..='\u{F6}'
+            | '\u{F8}'..='\u{2FF}'
+            | '\u{370}'..='\u{37D}'
+            | '\u{37F}'..='\u{1FFF}'
+            | '\u{200C}'..='\u{200D}'
+            | '\u{2070}'..='\u{218F}'
+            | '\u{2C00}'..='\u{2FEF}'
+            | '\u{3001}'..='\u{D7FF}'
+            | '\u{F900}'..='\u{FDCF}'
+            | '\u{FDF0}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{EFFFF}'
+    )
 }
 
 pub(crate) fn is_name_char(c: char) -> bool {
-    is_name_start(c) || c.is_ascii_digit() || c == '-' || c == '.'
+    is_name_start(c)
+        || matches!(
+            c,
+            '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'
+        )
 }
 
 /// An NCName (no colon).

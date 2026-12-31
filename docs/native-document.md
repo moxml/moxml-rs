@@ -107,9 +107,20 @@ Default: **DOCTYPE is rejected** (`Error::DoctypeForbidden`), so no XXE and
 no entity expansion can start. `allow_doctype: true` accepts an internal
 subset with general internal entities only, bounded by
 `max_entity_expansion` (bytes produced) and a nesting cap. External
-entities, external subsets and parameter entities are always rejected
+entities, external subsets and parameter entities are rejected by default
 (`Error::ExternalEntity`). `max_depth` bounds element nesting; the parser
 is iterative.
+
+`ParseConfig::allow_external_references: true` (default `false`) is the
+explicit non-validating conformance mode: the parser records a DOCTYPE
+external identifier, accepts external entity declarations and parameter
+entity references, and treats references to external (or
+externally-declared) entities as opaque without reading any file or
+network resource. External entity references in attribute values remain
+forbidden (XML 1.0 WFC: No External Entity References). This never enables
+external resolution or entity substitution; it exists so fixture-scoped
+XML conformance runs can exercise documents declared against external
+subsets without weakening the safe default.
 
 ## Deterministic serialization
 
