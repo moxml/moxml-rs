@@ -772,9 +772,7 @@ impl Document {
         #[cfg(not(target_arch = "wasm32"))]
         {
             match crate::engine_registry::selected_xml_backend() {
-                Ok(crate::engine_registry::XmlBackend::Leptris) => {
-                    LeptrisEngine.parse(xml, policy)
-                }
+                Ok(crate::engine_registry::XmlBackend::Leptris) => LeptrisEngine.parse(xml, policy),
                 Ok(crate::engine_registry::XmlBackend::Reference) => {
                     ReferenceEngine.parse(xml, policy)
                 }
