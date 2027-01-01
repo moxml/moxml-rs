@@ -17,6 +17,7 @@ pub mod c14n;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod c14n_extra;
 pub mod capabilities;
+pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cbor;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,6 +38,7 @@ pub mod jsonld;
 pub mod jsonschema;
 pub mod lexical;
 pub mod materializer;
+pub mod namespace_fixup;
 pub mod package;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pipeline;
@@ -56,6 +58,8 @@ pub mod strict_admission;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod toml_schema;
 pub mod wildcard;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod xinclude;
 pub mod xml_emitter;
 pub mod xml_utils;
 pub mod xpath;
