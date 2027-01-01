@@ -281,8 +281,9 @@ pub struct JsonError {
     pub offset: Option<usize>,
     /// JSON Pointer path of the offending value, when known.
     pub path: Option<String>,
-    /// The duplicate-key detail under [`JsonErrorKind::DuplicateKey`].
-    pub duplicate: Option<DuplicateKey>,
+    /// The duplicate-key detail under [`JsonErrorKind::DuplicateKey`]
+    /// (boxed: keeps the error type small for the hot `Result` paths).
+    pub duplicate: Option<Box<DuplicateKey>>,
 }
 
 impl JsonError {
@@ -564,7 +565,7 @@ fn strict_walk(
             error.column = detail.second.column;
             error.offset = Some(detail.second.start);
             error.path = Some(detail.path.clone());
-            error.duplicate = Some(detail);
+            error.duplicate = Some(Box::new(detail));
             return Err(error);
         }
     }
