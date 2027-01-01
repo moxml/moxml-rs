@@ -18,12 +18,15 @@ pub mod c14n;
 pub mod c14n_extra;
 pub mod capabilities;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod cbor;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod css;
 pub mod document;
 pub mod entity_registry;
 pub mod html_encoding;
 pub mod html_serializer;
 pub mod html_tokenizer;
+pub mod jsonld;
 pub mod lexical;
 pub mod materializer;
 #[cfg(not(target_arch = "wasm32"))]
@@ -31,6 +34,7 @@ pub mod pipeline;
 pub mod plan;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reader;
+pub mod rdf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reference;
 #[cfg(not(target_arch = "wasm32"))]
