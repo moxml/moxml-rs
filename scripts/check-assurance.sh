@@ -7,6 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 declare -A LIMITS=(
+  ["src/formats/json.rs"]=7
   ["src/leptris_ffi.rs"]=3
   ["src/native_raw.rs"]=3
   ["src/document/leptris_engine.rs"]=3
@@ -15,7 +16,6 @@ declare -A LIMITS=(
   ["src/xpath.rs"]=25
   ["src/xsd.rs"]=27
   ["src/engine_registry.rs"]=1
-  ["src/formats/json.rs"]=7
 )
 
 fail=0
