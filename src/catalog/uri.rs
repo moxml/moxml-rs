@@ -781,5 +781,25 @@ mod tests {
             URIUtils::relative_reference(&target_dir, Some(&uri)),
             "sub/"
         );
+        // Windows-style drive-letter file URIs keep slash-separated
+        // relative-reference math on every platform.
+        assert_eq!(
+            URIUtils::resolve("inc.xml", Some("file:///D:/tmp/dir/doc.xml")),
+            "file:///D:/tmp/dir/inc.xml"
+        );
+        assert_eq!(
+            URIUtils::relative_reference(
+                "file:///D:/tmp/dir/sub/inc.xml",
+                Some("file:///D:/tmp/dir/main.xml")
+            ),
+            "sub/inc.xml"
+        );
+        assert_eq!(
+            URIUtils::relative_reference(
+                "file:///D:/tmp/dir/sub/",
+                Some("file:///D:/tmp/dir/main.xml")
+            ),
+            "sub/"
+        );
     }
 }
