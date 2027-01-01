@@ -5,7 +5,7 @@
 #![allow(non_camel_case_types)]
 #![allow(dead_code)]
 
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int, c_uint, c_void};
 
 pub type LeptrisStatus = c_int;
 pub const LEPTRIS_OK: c_int = 0;
@@ -232,6 +232,46 @@ extern "C" {
         pairs: *const *const c_char,
         count: usize,
     ) -> *mut c_char;
+    pub fn leptris_xslt_parse_ex(
+        stylesheet_xml: *const c_char,
+        len: usize,
+        opts: *const LeptrisXsltCompileOptions,
+    ) -> *mut LeptrisXslt;
+    pub fn leptris_xslt_parse_file_ex(
+        path: *const c_char,
+        opts: *const LeptrisXsltCompileOptions,
+    ) -> *mut LeptrisXslt;
+    pub fn leptris_xslt_is_schema_aware(xslt: *mut LeptrisXslt) -> c_int;
+    pub fn leptris_xslt_validate_source(
+        xslt: *mut LeptrisXslt,
+        doc: *mut LeptrisDocument,
+        validation_mode: c_uint,
+        errbuf: *mut c_char,
+        errcap: usize,
+    ) -> LeptrisStatus;
+    pub fn leptris_xslt_check_streamable(
+        xslt: *mut LeptrisXslt,
+        errbuf: *mut c_char,
+        errcap: usize,
+    ) -> LeptrisStatus;
+    pub fn leptris_xslt_apply_stream(
+        xslt: *mut LeptrisXslt,
+        xml: *const c_char,
+        len: usize,
+        out: *const LeptrisXsltOutputStream,
+        opts: *const LeptrisXsltStreamOptions,
+        errbuf: *mut c_char,
+        errcap: usize,
+    ) -> LeptrisStatus;
+    pub fn leptris_xslt_apply_stream_file(
+        xslt: *mut LeptrisXslt,
+        path: *const c_char,
+        out: *const LeptrisXsltOutputStream,
+        opts: *const LeptrisXsltStreamOptions,
+        errbuf: *mut c_char,
+        errcap: usize,
+    ) -> LeptrisStatus;
+    pub fn leptris_alloc_buffer(len: usize) -> *mut c_char;
 
     pub fn leptris_rng_parse(
         schema: *const c_char,
@@ -329,4 +369,58 @@ extern "C" {
     ) -> c_int;
     pub fn leptris_dtd_free(dtd: *mut LeptrisDtd);
     pub fn leptris_dtd_error_free(error: *mut LeptrisDtdError);
+}
+
+// ---- XSLT schema-aware compile options and streaming output sink
+// (libleptris xslt_public.c, leptris#2684/#2685) ---------------------------
+
+/// Schema resolver callback for `xsl:import-schema`: return 1 with a
+/// newly allocated (engine-freed) buffer in `out_bytes`/`out_len`, or 0
+/// to fail the compile (XTSE0215).
+pub type LeptrisSchemaResolver = Option<
+    extern "C" fn(
+        user_data: *mut c_void,
+        location: *const c_char,
+        base_uri: *const c_char,
+        out_bytes: *mut *mut c_char,
+        out_len: *mut usize,
+    ) -> c_int,
+>;
+
+/// Compile options for `leptris_xslt_parse_ex` / `_parse_file_ex`
+/// (append-only ABI: pass `struct_size = size_of`).
+#[repr(C)]
+pub struct LeptrisXsltCompileOptions {
+    pub struct_size: usize,
+    pub base_uri: *const c_char,
+    pub resolve_schema: LeptrisSchemaResolver,
+    pub schema_user_data: *mut c_void,
+    pub flags: c_uint,
+}
+
+/// Compile flag: bit0 selects the XSD 1.1 dialect for imported schemas.
+pub const LEPTRIS_XSLT_COMPILE_XSD11: c_uint = 0x1;
+
+/// Streaming XSLT output sink write callback: returns the number of
+/// bytes consumed; a short return aborts the transform with
+/// `LEPTRIS_ERROR_IO`.
+pub type LeptrisXsltSinkWrite =
+    Option<extern "C" fn(user_data: *mut c_void, data: *const c_char, len: usize) -> usize>;
+
+/// Streaming XSLT output stream (leptris#2684): `write` is required;
+/// `user_data` is passed through unchanged.
+#[repr(C)]
+pub struct LeptrisXsltOutputStream {
+    pub write: LeptrisXsltSinkWrite,
+    pub user_data: *mut c_void,
+}
+
+/// Options for `leptris_xslt_apply_stream` / `_apply_stream_file`
+/// (append-only ABI: pass `struct_size = size_of`).
+#[repr(C)]
+pub struct LeptrisXsltStreamOptions {
+    pub struct_size: usize,
+    pub flags: c_uint,
+    pub output_chunk: usize,
+    pub capture_limit: usize,
 }
