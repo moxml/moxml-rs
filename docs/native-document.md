@@ -209,18 +209,27 @@ The engine-family streaming sink is implemented as:
 - libleptris C API `leptris_xml_writer_*` in
   `src/include/leptris/dom/serialize.h` + `src/leptris/serialize/writer.c`
   (leptris/leptris#2719, merged; ships in engine v1.10.38);
-- the safe Rust wrapper `leptris::XmlWriter` / `XmlWriterOptions` on the
-  leptris-rs `feat/xml-writer-sink` branch (merges after the v1.10.38 tag;
-  published as leptris crate **1.10.41**).
+- the safe Rust wrapper `leptris::XmlWriter` / `XmlWriterOptions`
+  (leptris-rs#215, implemented in leptris-rs#220 and merged with engine
+  v1.10.38; published as leptris crate **1.10.41**).
 
 moxml's `XmlWriter` compiles the engine-backed implementation
 (`src/document/xml_writer/engine_sink.rs`) only when built with
-`MOXML_LEPTRIS_XML_WRITER=1` against leptris crate **>= 1.10.41**. The
-default build keeps the pure-Rust Reference backend, so it links against the
-current crates.io leptris (1.10.40) without any `Cargo.toml` dependency,
-feature or MSRV change; the existing `leptris = "1.10.6"` caret constraint
-resolves 1.10.41 once it publishes and the engine path can be enabled
-without changing the public API.
+`MOXML_LEPTRIS_XML_WRITER=1` against leptris crate **>= 1.10.41** (verified
+against the crates.io 1.10.41 release). The default build keeps the pure-Rust
+Reference backend, so it links against any older leptris that satisfies
+`leptris = "1.10.6"` and needs no `Cargo.toml` dependency, feature or MSRV
+change. Fresh resolution of that caret constraint now selects 1.10.41, so
+the engine path can be enabled without changing the public API.
+
+The engine path stays opt-in. Cargo does not expose resolved dependency
+versions to build scripts (and leptris 1.10.41 emits no `links` metadata
+carrying its version), so a build.rs version probe would be heuristic only;
+making the engine path automatic or feature-gated requires an owner-approved
+`Cargo.toml` change (raising the leptris floor or adding a feature).
+`examples/xml_writer_bench.rs` currently measures the pure-Rust Reference
+push path faster than the engine sink, so the Reference fallback also stays
+the recommended default.
 
 Automatic engine routing is limited to contracts where the engine writer
 and `Document::to_xml_with` are byte-identical: compact LF output with no
