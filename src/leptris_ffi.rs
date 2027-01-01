@@ -5,7 +5,7 @@
 #![allow(non_camel_case_types)]
 #![allow(dead_code)]
 
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_void};
 
 pub type LeptrisStatus = c_int;
 pub const LEPTRIS_OK: c_int = 0;
@@ -64,6 +64,15 @@ pub struct LeptrisXsdErrorRecord {
 }
 
 pub type LeptrisNodeRef = *mut LeptrisNode;
+
+/// Custom XPath/XSLT extension function handler: receives stringified
+/// arguments and returns a `malloc`-allocated NUL-terminated string
+/// (or NULL on error). The engine frees the returned string.
+pub type LeptrisXPathFn = unsafe extern "C" fn(
+    args: *const *const c_char,
+    argc: c_int,
+    user_data: *mut c_void,
+) -> *mut c_char;
 
 pub type LeptrisXPathResultType = c_int;
 pub const LEPTRIS_XPATH_NODESET: c_int = 0;
@@ -166,6 +175,13 @@ extern "C" {
 
     pub fn leptris_xpath_compile(expression: *const c_char) -> *mut LeptrisXPathCompiled;
     pub fn leptris_xpath_compiled_free(compiled: *mut LeptrisXPathCompiled);
+    pub fn leptris_xpath_register_function(
+        doc: *mut LeptrisDocument,
+        name: *const c_char,
+        function: LeptrisXPathFn,
+        user_data: *mut c_void,
+    ) -> LeptrisStatus;
+    pub fn leptris_xpath_function_supported(function_name: *const c_char) -> c_int;
     pub fn leptris_xpath_compiled_eval_ns_vars(
         compiled: *mut LeptrisXPathCompiled,
         doc: *mut LeptrisDocument,
@@ -279,6 +295,13 @@ pub unsafe fn last_error() -> String {
 pub unsafe fn doc_error(doc: *mut LeptrisDocument) -> String {
     cstr_to_string(leptris_document_last_error(doc))
         .unwrap_or_else(|| "unknown libleptris error".into())
+}
+
+/// The per-document error snapshot when the engine recorded one
+/// (XPath evaluation and XSLT transform failures snapshot their
+/// reason onto the source document), `None` otherwise.
+pub unsafe fn doc_error_opt(doc: *mut LeptrisDocument) -> Option<String> {
+    cstr_to_string(leptris_document_last_error(doc)).filter(|message| !message.is_empty())
 }
 
 // ---- DTD validation (leptris/dtd.h) --------------------------------------

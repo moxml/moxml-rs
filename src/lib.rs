@@ -25,6 +25,8 @@ pub mod document;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dtd;
 pub mod entity_registry;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod extension;
 pub mod html_encoding;
 pub mod html_serializer;
 pub mod html_tokenizer;
