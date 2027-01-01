@@ -560,6 +560,13 @@ impl<'a, 'b> DtdParser<'a, 'b> {
         } else {
             false
         };
+        // The safe parser profile admits general internal entities only:
+        // parameter entity declarations are rejected alongside their
+        // references unless the explicit non-validating conformance mode
+        // enables external references.
+        if parameter && !self.state.allow_external {
+            return Err(DtdFailure::ExternalEntity);
+        }
         let name = self.name()?.to_string();
         if name.contains(':') {
             return self.err("colon in entity name");
