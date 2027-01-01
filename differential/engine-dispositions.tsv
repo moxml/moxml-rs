@@ -1,10 +1,34 @@
-# engine-dispositions.tsv — recorded triage for engine-swap divergences (#106)
+# engine-dispositions.tsv — recorded triage for engine-swap divergences (moxml-rs#106)
 #
 # Columns (tab-separated):
-#   stage   verdict | rows | serialize | error-class
-#   key     sha256:<hex> of the input, or * for every input of that stage
-#   reason  why the divergence is accepted for a swap (or why it blocks one)
+#   stage     verdict | rows | serialize | error-class
+#   key       sha256:<hex> of the input, or * for every input of that stage
+#   decision  accepted (does not block a swap) | blocking (known parity gap, blocks the swap)
+#   reason    why this divergence is recorded / what has to change before a swap
 #
-# An empty table means the C engine (leptris) and the Rust reference
-# engine agree on every observable result over the bundled corpus and
-# the parse fuzz seeds.
+# Every entry below is a recorded parity gap between the Rust reference
+# tier (the default) and the C leptris tier: they deny an XML engine swap
+# until the underlying engine behaviour is aligned. Unexplained
+# divergences also deny the swap.
+serialize	sha256:226fc6ea16c19a2a01e2c77beb8115b68635972143fc5dc62c44ce9c8e4fedb6	blocking	LeptrisEngine::serialize drops the XML declaration/prolog (reference tier preserves them under default SerializeOptions); vertices agree
+serialize	sha256:b2c1321fc8b2206604f07b4573bd0c91f96bc56e901a30795649842a2a098306	blocking	LeptrisEngine::serialize drops the XML declaration, leading/trailing comments and processing instructions (reference tier preserves prolog/epilog)
+serialize	sha256:e53ff73e127f43d17b102ccdd2af393ace5b766b7e0c734936022c0bd776615d	blocking	LeptrisEngine::serialize drops the XML declaration (reference tier preserves it under default SerializeOptions)
+serialize	sha256:2d3a1b7c61f230b174d9ef292feec0bc890b366999f12cb7910ec5dc9faa4765	blocking	LeptrisEngine::serialize drops the DOCTYPE declaration (reference tier preserves it when DOCTYPE is allowed)
+serialize	sha256:f02bbc73037f85989c63b261b9ea0790425d750d5ba8af9c33c496f8eaddbdf5	blocking	LeptrisEngine::serialize drops the DOCTYPE declaration; expanded text nodes agree
+serialize	sha256:54c07fba6b45a1efacd52d3e1ebb7c2f913970752cec853dcdee573db8dc3fe9	blocking	LeptrisEngine::serialize drops the XML declaration (reference tier preserves it)
+serialize	sha256:6471c81ad823fc4c14ead7e0934b4f5cedde06b3aa64f112f4ced97d60864a6a	blocking	LeptrisEngine::serialize drops the XML declaration after a BOM (reference tier preserves it)
+serialize	sha256:841807f7cf266221560dff986a185bae4e93aac8a0a265ee47c70d540e852181	blocking	LeptrisEngine::serialize drops the XML declaration (reference tier preserves it)
+serialize	sha256:45eeb71963dddba92dede2b6bb658f023f795e02c1f5476e7b56d36084438d48	blocking	LeptrisEngine::serialize drops the XML declaration (reference tier preserves it)
+serialize	sha256:836b4bb275f34e3ced4c8605cab7a23320ff32afec701cce09b7db61b49415ea	blocking	LeptrisEngine::serialize drops the DOCTYPE declaration; expanded entity markup agrees
+serialize	sha256:d816fc3ecc6d5492e3f065772a0080a37e64c9da07174148db2b056ca2f8a237	blocking	LeptrisEngine::serialize drops the DOCTYPE declaration; attribute values agree
+verdict	sha256:7b5324ff82b020ffbcfd5a57b1a9425698b2fe2d02695bc40986ce9c321dd187	blocking	parity gap: leptris accepts the reserved xmlns:xml binding (urn:wrong) that the reference tier rejects
+verdict	sha256:f8d55a9b5553fbfefb9a1669529ad764103df0bd141bd896fd2644280c7411d7	blocking	parity gap: leptris accepts an unbound namespace prefix (<p:b/>) that the reference tier rejects
+verdict	sha256:598cc854642c25c21ef2a7ebe300ecfbc94c332dd9b92b9e38dddfb8cb7b9764	blocking	parity gap: leptris accepts an undefined entity reference (&nope;) that the reference tier rejects
+verdict	sha256:4f9672cfb0838dec66f73c386c760051b46b197ec15edf3b7fc60eeed2fe5f4d	blocking	parity gap: leptris accepts a NUL byte in character data that the reference tier rejects
+verdict	sha256:f5a11ce567438ac31d4e71f9c3c6f7d6b3242ac9f33b6915aabc4d89aae042b6	blocking	parity gap: leptris accepts a prefixed namespace undeclaration (xmlns:p="") that the reference tier rejects
+verdict	sha256:72587cc04c11222eaad4a898a1ee5ec42536e6fa55b77cf6c251dd702dfdee6e	blocking	parity gap: leptris accepts the reserved xmlns:xmlns prefix that the reference tier rejects
+verdict	sha256:595b94268af8879ac5c35e2fd8383fecef27ca746c9b1c381e014dcf8490d250	blocking	parity gap: leptris accepts two attributes with the same expanded name via different prefixes that the reference tier rejects
+verdict	sha256:ccdd4a724ffc8451c846c70d59572cf77ff5c087f53f40a741faba091c9d8bd9	blocking	parity gap (permissive): reference refuses the external XHTML DTD declarations (external_entity); leptris accepts because the C engine ignores external subsets
+verdict	sha256:65eac7a7fe6041b244ecf66a9034e71bf89032695b22f0a10d92dea8e1261395	blocking	parity gap (permissive): reference refuses an external DTD subset (external_entity); leptris accepts because the C engine ignores external subsets
+verdict	sha256:17ffe673ce29c0e8c54ca7fb4878bbab3643e1cbf83751ebf6c34d7780c6f473	blocking	parity gap (permissive): reference refuses an external entity declaration (external_entity); leptris accepts because the C engine does no I/O
+error-class	sha256:1c863334906ba604dcdf8834b3cc9f57920e135e3565c2873bf1167bcbcfb476	blocking	parity gap: both reject <a x="1" x="2"/>, but the reference tier classifies it DuplicateAttribute and leptris reports a plain parse error

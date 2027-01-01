@@ -36,8 +36,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use moxml::document::{
-    Document, Engine, Error as MoxmlError, LeptrisEngine, ParserPolicy, ReferenceEngine,
-    SerializeOptions,
+    Document, ElementRow, Engine, Error as MoxmlError, LeptrisEngine, ParserPolicy,
+    ReferenceEngine, SerializeOptions,
 };
 use sha2::{Digest, Sha256};
 
@@ -211,29 +211,57 @@ pub struct Divergence {
     pub incumbent: String,
     /// The candidate's observable value.
     pub candidate: String,
-    /// The recorded disposition reason, when triaged.
-    pub disposition: Option<String>,
+    /// The recorded disposition, when triaged.
+    pub disposition: Option<Disposition>,
 }
 
 impl Divergence {
-    /// Whether a disposition record accepts this divergence.
+    /// Whether a disposition record exists for this divergence.
     pub fn is_dispositioned(&self) -> bool {
         self.disposition.is_some()
     }
+
+    /// Whether a disposition record accepts this divergence for a swap.
+    pub fn is_accepted(&self) -> bool {
+        self.disposition
+            .as_ref()
+            .map(|disposition| !disposition.blocking)
+            .unwrap_or(false)
+    }
+
+    /// Whether this divergence is a recorded blocking parity gap.
+    pub fn is_blocking(&self) -> bool {
+        self.disposition
+            .as_ref()
+            .map(|disposition| disposition.blocking)
+            .unwrap_or(false)
+    }
+}
+
+/// One recorded disposition for an engine-swap divergence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disposition {
+    /// Why this divergence is recorded.
+    pub reason: String,
+    /// `true` when the divergence is a known parity gap that blocks the
+    /// swap; `false` when it is accepted for a swap.
+    pub blocking: bool,
 }
 
 /// Recorded triage for engine-swap divergences (`engine-dispositions.tsv`).
 ///
-/// Columns (tab-separated): `stage`, `key`, `reason`. `key` is the
-/// `sha256:<hex>` of the input, or `*` for every input of that stage.
-/// Lines starting with `#` and blank lines are ignored.
+/// Columns (tab-separated): `stage`, `key`, `decision`, `reason`.
+/// `key` is the `sha256:<hex>` of the input, or `*` for every input of
+/// that stage. `decision` is `accepted` (the divergence does not block a
+/// swap) or `blocking` (a known parity gap that does block the swap
+/// until fixed). Lines starting with `#` and blank lines are ignored.
 #[derive(Debug, Clone, Default)]
 pub struct EngineDispositions {
-    entries: BTreeMap<(String, String), String>,
+    entries: BTreeMap<(String, String), Disposition>,
 }
 
 impl EngineDispositions {
-    /// An empty table (no divergence accepted).
+    /// An empty table (no divergence dispositioned).
     pub fn empty() -> EngineDispositions {
         EngineDispositions::default()
     }
@@ -249,6 +277,7 @@ impl EngineDispositions {
             let mut columns = line.split('\t');
             let Some(stage) = columns.next() else { continue };
             let Some(key) = columns.next() else { continue };
+            let decision = columns.next().unwrap_or("blocking");
             let reason = columns.collect::<Vec<_>>().join(" ");
             let stage = match stage.trim() {
                 "xml-verdict" | "verdict" => "verdict",
@@ -259,7 +288,10 @@ impl EngineDispositions {
             };
             dispositions.entries.insert(
                 (stage.to_string(), key.trim().to_string()),
-                reason.trim().to_string(),
+                Disposition {
+                    reason: reason.trim().to_string(),
+                    blocking: !decision.trim().eq_ignore_ascii_case("accepted"),
+                },
             );
         }
         dispositions
@@ -272,15 +304,14 @@ impl EngineDispositions {
         Ok(EngineDispositions::parse(&text))
     }
 
-    /// The reason accepting `(kind, key)`, when recorded.
-    pub fn lookup(&self, kind: DivergenceKind, key: &str) -> Option<&str> {
+    /// The disposition for `(kind, key)`, when recorded.
+    pub fn lookup(&self, kind: DivergenceKind, key: &str) -> Option<&Disposition> {
         self.entries
             .get(&(kind.stage().to_string(), key.to_string()))
             .or_else(|| {
                 self.entries
                     .get(&(kind.stage().to_string(), "*".to_string()))
             })
-            .map(String::as_str)
     }
 }
 
@@ -298,6 +329,27 @@ pub struct Outcome {
     pub rows: Option<String>,
 }
 
+/// A canonical rendering of the element rows that ignores source spans
+/// (`ElementRow`'s equality ignores source offsets; its `Debug` output
+/// shows them, which would report a span-only difference as a divergence
+/// between engine tiers).
+fn rows_signature(rows: &[ElementRow]) -> String {
+    let mut out = String::new();
+    for row in rows {
+        out.push_str(&format!(
+            "{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}\n",
+            row.ordinal,
+            row.parent,
+            row.depth,
+            row.name,
+            row.namespaces,
+            row.attributes,
+            row.content
+        ));
+    }
+    out
+}
+
 /// The observable result of one engine over the corpus.
 pub fn observe<E: Engine>(
     engine: &E,
@@ -306,7 +358,7 @@ pub fn observe<E: Engine>(
 ) -> Outcome {
     match engine.parse(input, policy) {
         Ok(document) => {
-            let rows = format!("{:?}", document.element_rows());
+            let rows = rows_signature(&document.element_rows());
             let serialized = engine
                 .serialize(&document, &SerializeOptions::default())
                 .ok();
@@ -348,17 +400,26 @@ impl DifferentialReport {
             .collect()
     }
 
-    /// The dispositioned divergences.
-    pub fn accepted(&self) -> Vec<&Divergence> {
+    /// The recorded blocking parity gaps (dispositioned as `blocking`).
+    pub fn blocking(&self) -> Vec<&Divergence> {
         self.divergences
             .iter()
-            .filter(|divergence| divergence.is_dispositioned())
+            .filter(|divergence| divergence.is_blocking())
             .collect()
     }
 
-    /// Whether the differential gate passed (no unexplained divergence).
+    /// The accepted divergences (dispositioned as `accepted`).
+    pub fn accepted(&self) -> Vec<&Divergence> {
+        self.divergences
+            .iter()
+            .filter(|divergence| divergence.is_accepted())
+            .collect()
+    }
+
+    /// Whether the differential gate passed: no unexplained divergence
+    /// and no blocking parity gap.
     pub fn passed(&self) -> bool {
-        self.unexplained().is_empty()
+        self.unexplained().is_empty() && self.blocking().is_empty()
     }
 
     fn push(
@@ -371,7 +432,7 @@ impl DifferentialReport {
         dispositions: &EngineDispositions,
     ) {
         let key = input.key();
-        let disposition = dispositions.lookup(kind, &key).map(str::to_string);
+        let disposition = dispositions.lookup(kind, &key).cloned();
         self.divergences.push(Divergence {
             policy: policy.to_string(),
             kind,
@@ -615,7 +676,18 @@ impl SwapDecision {
         let mut reasons = Vec::new();
         for divergence in self.differential.unexplained() {
             reasons.push(format!(
-                "{} divergence on {} [{}] ({})",
+                "unexplained {} divergence on {} [{}] ({})",
+                divergence.kind, divergence.input, divergence.policy, divergence.key
+            ));
+        }
+        for divergence in self.differential.blocking() {
+            let reason = divergence
+                .disposition
+                .as_ref()
+                .map(|disposition| disposition.reason.as_str())
+                .unwrap_or("");
+            reasons.push(format!(
+                "blocking {} divergence on {} [{}] ({}): {reason}",
                 divergence.kind, divergence.input, divergence.policy, divergence.key
             ));
         }

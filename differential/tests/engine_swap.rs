@@ -48,7 +48,7 @@ fn c_and_rust_xml_engines_agree_on_the_bundled_corpus() {
         &dispositions,
     );
     assert!(
-        report.passed(),
+        report.unexplained().is_empty(),
         "unexplained engine divergences:\n{}",
         report
             .unexplained()
@@ -65,6 +65,13 @@ fn c_and_rust_xml_engines_agree_on_the_bundled_corpus() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+    // Known parity gaps are recorded as blocking dispositions (they deny a
+    // swap until fixed); every one carries a reason.
+    assert!(!report.blocking().is_empty(), "expected recorded parity gaps");
+    for divergence in report.blocking() {
+        let reason = &divergence.disposition.as_ref().unwrap().reason;
+        assert!(!reason.is_empty(), "blocking disposition without a reason");
+    }
     // The gate must actually have compared documents, not just rejected
     // everything.
     assert!(report.cases >= 2 * inputs.len());
@@ -84,7 +91,7 @@ fn reverse_direction_agrees_on_the_bundled_corpus() {
         &dispositions,
     );
     assert!(
-        report.passed(),
+        report.unexplained().is_empty(),
         "unexplained engine divergences (reverse direction):\n{}",
         report
             .unexplained()
@@ -101,6 +108,7 @@ fn reverse_direction_agrees_on_the_bundled_corpus() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+    assert!(!report.blocking().is_empty(), "expected recorded parity gaps");
 }
 
 /// A deliberately disagreeing engine used to prove the differential gate
@@ -140,7 +148,8 @@ fn unexplained_divergence_denies_the_swap_and_disposition_accepts_it() {
         &policies,
         &EngineDispositions::empty(),
     );
-    assert_eq!(report.unexplained().len(), 1);
+    // One divergence per policy case (default and permissive).
+    assert_eq!(report.unexplained().len(), 2);
     let divergence = report.unexplained()[0];
     assert_eq!(divergence.kind.stage(), "verdict");
     assert_eq!(divergence.key, inputs[0].key());
@@ -148,17 +157,18 @@ fn unexplained_divergence_denies_the_swap_and_disposition_accepts_it() {
     let decision = SwapDecision {
         differential: report.clone(),
         bench: evaluate_bench(
-            synthetic_measurement("reference", 1000),
-            synthetic_measurement("rejects-non-empty", 1000),
+            synthetic_measurement("reference", 1000.0),
+            synthetic_measurement("rejects-non-empty", 1000.0),
             BenchConfig::default().min_relative_throughput,
         ),
     };
     assert!(!decision.allowed());
     assert!(!decision.reasons().is_empty());
 
-    // Once the divergence is dispositioned the differential gate passes.
+    // Once the divergence is dispositioned as accepted the differential
+    // gate passes.
     let dispositions = EngineDispositions::parse(&format!(
-        "verdict\t{}\ttest: candidate intentionally rejects\n",
+        "verdict\t{}\taccepted\ttest: candidate intentionally rejects\n",
         inputs[0].key()
     ));
     let report = compare_engines(
@@ -171,8 +181,27 @@ fn unexplained_divergence_denies_the_swap_and_disposition_accepts_it() {
         &dispositions,
     );
     assert_eq!(report.unexplained().len(), 0);
-    assert_eq!(report.accepted().len(), 1);
+    assert_eq!(report.accepted().len(), 2);
+    assert!(report.blocking().is_empty());
     assert!(report.passed());
+
+    // A blocking disposition denies the swap instead of accepting it.
+    let blocking = EngineDispositions::parse(&format!(
+        "verdict\t{}\tblocking\tknown gap\n",
+        inputs[0].key()
+    ));
+    let report = compare_engines(
+        "reference",
+        &XmlEngine::Reference,
+        "rejects-non-empty",
+        &RejectsNonEmpty,
+        &inputs,
+        &policies,
+        &blocking,
+    );
+    assert!(report.unexplained().is_empty());
+    assert_eq!(report.blocking().len(), 2);
+    assert!(!report.passed());
 }
 
 fn synthetic_measurement(engine: &str, mib_per_second: f64) -> BenchMeasurement {
@@ -226,10 +255,11 @@ fn bench_gate_requires_parity_within_the_threshold() {
 fn xml_swap_gate_smoke_over_the_bundled_corpus() {
     let inputs = bundled_inputs().expect("bundled corpus is readable");
     let dispositions = bundled_dispositions();
-    // The real gate: the differential half is strict (no unexplained
-    // divergence); the benchmark threshold is deliberately loose so the
-    // smoke test is not a timing-sensitive CI gate — the default swap
-    // threshold (0.95x) is what `moxml-engine-swap --bench` enforces.
+    // The real gate: the differential half requires no unexplained
+    // divergence; recorded blocking parity gaps deny the swap. The
+    // benchmark threshold is deliberately loose so the smoke test is not
+    // a timing-sensitive CI gate — the default swap threshold (0.95x) is
+    // what `moxml-engine-swap --bench` enforces.
     let gate = evaluate_xml_swap(
         XmlEngine::Reference,
         XmlEngine::Leptris,
@@ -241,7 +271,34 @@ fn xml_swap_gate_smoke_over_the_bundled_corpus() {
             min_relative_throughput: 0.01,
         },
     );
-    assert!(gate.differential.passed());
+    assert!(gate.differential.unexplained().is_empty());
+    assert!(!gate.differential.blocking().is_empty());
     assert!(gate.bench.relative_throughput > 0.0);
-    assert!(gate.allowed, "reasons: {:?}", gate.reasons);
+    assert!(gate.bench.passed(), "bench with the loose threshold");
+    assert!(!gate.allowed, "blocking parity gaps must deny the swap");
+    assert!(gate
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("blocking")));
+
+    // An engine agrees with itself: the gate allows the swap when there
+    // are no divergences and the benchmark is within the threshold.
+    let small = vec![SwapInput {
+        id: "unit/small.xml".into(),
+        bytes: b"<root><a>1</a></root>".to_vec(),
+    }];
+    let same = evaluate_xml_swap(
+        XmlEngine::Reference,
+        XmlEngine::Reference,
+        &small,
+        &default_policy_cases(),
+        &EngineDispositions::empty(),
+        BenchConfig {
+            iterations: 1,
+            min_relative_throughput: 0.01,
+        },
+    );
+    assert!(same.differential.passed());
+    assert!(same.bench.passed());
+    assert!(same.allowed, "reasons: {:?}", same.reasons);
 }

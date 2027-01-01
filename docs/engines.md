@@ -157,18 +157,48 @@ cargo run --manifest-path differential/Cargo.toml --bin moxml-engine-swap -- --b
   (`fuzz/seeds/parse_document`) and any added `--corpus`/`--file` inputs,
   under the default policy and the permissive internal-DTD policy. The
   observables are the accept/reject verdict, the typed error class when
-  both reject, `Document::element_rows` and the serialization bytes.
+  both reject, `Document::element_rows` (source spans excluded — they are
+  not part of row equality) and the serialization bytes.
   Triaged divergences are recorded in
   `differential/engine-dispositions.tsv` (`stage`, `sha256:<hex>` key or
-  `*`, reason); any unexplained divergence denies the swap.
+  `*`, `decision`, reason). `decision` is `accepted` (does not block a
+  swap) or `blocking` (a known parity gap that denies a swap until the
+  engine behaviour is aligned). Unexplained divergences also deny the
+  swap.
 - Benchmark gate: parse + serialize the accepted corpus for both engines;
   the candidate must reach at least `--min-relative` (default `0.95`) of
   the incumbent's throughput.
 
 `SwapGate::evaluate` / `evaluate_xml_swap` return the decision, the
 reasons and both reports. The `differential/tests/engine_swap.rs` suite
-runs the differential gate over the bundled corpus and exercises the
-benchmark gate's pass/fail logic.
+runs the differential gate over the bundled corpus (asserting no
+unexplained divergence and that the recorded blocking gaps deny the
+swap) and exercises the benchmark gate's pass/fail logic.
+
+### Current swap verdict (2026-01-01)
+
+The differential harness finds **no row differences** between the Rust
+reference tier and the C leptris tier over the bundled corpus + fuzz
+seeds, and records 22 blocking parity gaps (49 divergences across the
+two policy cases) that deny a permanent swap in either direction, so
+`reference` remains the default:
+
+- **Serialization** — `LeptrisEngine::serialize` drops the XML
+  declaration, DOCTYPE and prolog/epilog comments and PIs, which
+  `ReferenceEngine::serialize` preserves under default
+  `SerializeOptions` (11 inputs).
+- **Verdicts** — leptris accepts documents the reference tier rejects:
+  reserved `xmlns:xml`/`xmlns:xmlns` bindings, unbound prefixes, undefined
+  entity references, NUL bytes, prefixed namespace undeclarations,
+  duplicate expanded attribute names; and under the permissive policy it
+  accepts external DTD/entity declarations because the C engine performs
+  no I/O (10 inputs).
+- **Error class** — for `<a x="1" x="2"/>` both reject, but the reference
+  tier reports `DuplicateAttribute` while leptris reports a plain parse
+  error (1 input).
+
+Each entry carries its reason in `engine-dispositions.tsv`; fixing the
+underlying C-tier behaviour flips the entry and re-enables the gate.
 
 Checklist before swapping a format's default engine:
 
