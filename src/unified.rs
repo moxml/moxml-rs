@@ -1390,9 +1390,13 @@ fn ensure_json_representable(value: &UnifiedValue, path: &str) -> Result<()> {
 fn raw_toml_number_to_unified(lexeme: &str) -> UnifiedValue {
     let cleaned = lexeme.replace('_', "");
     let lower = cleaned.to_ascii_lowercase();
-    let float_lexeme = lower.contains('.')
-        || lower.contains('e')
-        || matches!(lower.as_str(), "inf" | "+inf" | "-inf" | "nan" | "+nan" | "-nan");
+    let prefixed = lower.starts_with("0x")
+        || lower.starts_with("0o")
+        || lower.starts_with("0b");
+    let float_lexeme = !prefixed
+        && (lower.contains('.')
+            || lower.contains('e')
+            || matches!(lower.as_str(), "inf" | "+inf" | "-inf" | "nan" | "+nan" | "-nan"));
     if float_lexeme {
         return cleaned
             .parse::<f64>()
