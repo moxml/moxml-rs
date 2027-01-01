@@ -11,6 +11,7 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | batch read (primary) | `Document::element_rows() -> Vec<ElementRow>`: one row per element, document order; name (prefix/local/URI), namespace declarations, attributes (with namespace), and the ordered `content` run (`Text`, `CData`, `Comment`, `ProcessingInstruction`, `Element(ordinal)`) |
 | batch write (primary) | `ElementSpec` (fluent, owned) -> `Document::build` (iterative, unbounded depth) |
 | serialize | `Document::to_xml`, `to_xml_with(&SerializeOptions)` |
+| streaming push writer (moxml-rs#129) | `XmlWriter<W: io::Write>`: `start_element`, `start_element_with_layout`, `end_element`, `empty_element`, `text`, `cdata`, `comment`, `processing_instruction`, `entity_reference`, `raw`, `declaration`, `doctype`, `doctype_raw`, `prolog_comment`/`prolog_processing_instruction`, `epilog_comment`/`epilog_processing_instruction`, `flush`, `finish`; `XmlWriter::buffer` / `into_bytes` / `into_string`; `Document::write_xml_to(&mut sink, &opts)` / `to_xml_bytes(&opts)` |
 | source spans | `Document::node_span`, `node_source_span`, `start_tag_span`, `end_tag_span`, `attribute_spans`, `attribute_value_span`; `ElementRow::span` / `attribute_spans` |
 | HTML parse (leptris-rs) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
 | HTML serialize (leptris-rs) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
@@ -91,6 +92,108 @@ A leading UTF-8 BOM (`EF BB BF`) counts as input: the first element after
 a BOM starts at byte 3. Built elements and elements parsed through
 `LeptrisEngine` (whose DOM carries no source offsets) report `None`.
 Attribute edits on the handle layer clear the affected value ranges.
+
+## Streaming push writer (moxml-rs#129)
+
+`moxml::document::XmlWriter<W: io::Write>` emits the same serialization
+contract as `Document::to_xml_with` without building a DOM or an owned
+output `String`. It is the fused-emission path for host bindings and any
+caller that already walks an application object model.
+
+```rust
+use moxml::document::{SerializeOptions, XmlAttr, XmlName, XmlWriter};
+
+let mut w = XmlWriter::buffer(SerializeOptions::default());
+w.start_element(XmlName::local("catalog"), &[], &[])?;
+w.start_element(
+    XmlName::ns(Some("m"), "item", "urn:meta"),
+    &[],
+    &[XmlAttr::new(XmlName::ns(Some("m"), "id", "urn:meta"), "7")],
+)?;
+w.text("a & b")?;
+w.empty_element(XmlName::local("note"), &[], &[])?;
+w.end_element()?;
+w.end_element()?;
+let xml = w.into_string()?;
+// <catalog><m:item xmlns:m="urn:meta" m:id="7">a &amp; b<note></note></m:item></catalog>
+```
+
+API contract:
+
+- **Names and namespaces**: `XmlName { prefix, local, namespace }` mirrors
+  `QName` without ownership (`XmlName::local`, `XmlName::ns`); `XmlAttr`
+  carries a borrowed name and decoded value (`XmlAttr::local`, `XmlAttr::ns`).
+  `start_element` / `empty_element` take explicit namespace declarations
+  `&[(Option<&str>, &str)]` (`None` = default `xmlns`) plus attributes.
+  Explicit declarations are emitted first in caller order; declarations
+  needed by the element name and attributes are appended on demand in
+  document order, with the same scope lookup, conflict detection and
+  reserved-prefix rules as the document serializer. Namespace scope unwinds
+  on `end_element` (or when an empty element closes / a start fails).
+- **Elements**: `start_element` defers the closing `>` so an immediate
+  `end_element` or `empty_element` produces the serializer's empty-element
+  form (`<a></a>` when `expand_empty` is true, `<a/>` when false). Both
+  `start_element` and `empty_element` use `ElementLayout::Auto`.
+- **Leaves**: `text` (escaped `& < >` and CR), `cdata` (with `]]>` splitting
+  into adjacent sections), `comment` (`--`/trailing `-` rejected),
+  `processing_instruction` (empty data omits the space, target `xml` and
+  `?>` rejected), `entity_reference` (`&name;`, valid XML name required) and
+  `raw` (verbatim XML fragment, XML-character validated, still line-ending
+  converted). Validation happens before emission; a rejected event does not
+  alter the writer's namespace scope or element stack.
+- **Document level**: `declaration(version, encoding, standalone)` honours
+  the `xml_declaration`/`preserve_declaration` gate and formats exactly like
+  `Document::to_xml_with` (empty version falls back to `1.0`).
+  `doctype(name, external_id, system_id)` and `doctype_raw(raw)` emit the
+  DOCTYPE plus newline and honour `include_doctype`. The
+  `prolog_comment`/`prolog_processing_instruction` helpers emit the node plus
+  newline (honour `include_prolog`); the epilog helpers emit newline plus
+  node (honour `include_epilog`).
+- **Indentation**: with `indent`/`indent_text`, an element-only element is
+  indented exactly like the document serializer (newline + level indentation
+  before each child and the end tag). `ElementLayout::Auto` decides from the
+  first content event: Text/CDATA/raw makes the element inline (no
+  indentation anywhere inside it); markup first makes it element-only. If a
+  Text, CDATA or raw event later arrives in an element that has already
+  emitted indented markup, the writer returns `Error::InvalidContent`
+  because the document serializer would suppress indentation for the whole
+  element. Pass `start_element_with_layout(..., ElementLayout::Mixed)` for
+  mixed content that starts with markup to match `Document::to_xml_with`.
+- **Line endings**: `LineEnding::Lf` writes LF; `LineEnding::CrLf` applies
+  the document serializer's whole-output `apply_line_ending` rule online
+  (LF → CRLF, CRLF stays CRLF, lone CR stays CR) with state carried across
+  internal chunk flushes and separate write calls. `flush` pushes buffered
+  bytes to the sink but retains a trailing CR until the next byte or
+  `finish`; `finish` requires no open element, flushes the final state and
+  returns the destination. The sink is buffered internally (8 KiB flush
+  threshold).
+- **Convenience and byte sink**: `XmlWriter::buffer(opts)` writes into a
+  `Vec<u8>` with `into_bytes()` / `into_string()`. `Document::write_xml_to`
+  streams an existing document into any `io::Write` through the same writer,
+  and `Document::to_xml_bytes` returns a `Vec<u8>` without the intermediate
+  `String` of `to_xml_with`. `XmlWriteError` distinguishes serialization
+  errors (`Xml(Error)`) from sink errors (`Io(io::Error)`).
+
+Parity is pinned by `tests/xml_writer.rs`: parsed, built and mutated
+documents — namespaces, escaping, CDATA splitting, comments/PIs, entity
+references, declaration/DOCTYPE/prolog/epilog, mixed content and every
+combination of indent/indent_text/expand_empty/line endings/declaration
+flags — are pushed through the public writer and compared byte-for-byte with
+`Document::to_xml_with`; `examples/xml_writer_bench.rs` reports throughput
+and allocations for DOM build + serialize versus direct push emission.
+
+### Engine writer coordination (leptris-rs#215)
+
+The serialization contract above is the model writer (`ReferenceEngine`'s
+escaping, declaration, DOCTYPE, indentation, empty-element and line-ending
+rules), which is the default `Document::to_xml_with` backend. The engine
+family's incremental sink is tracked in leptris/leptris-rs#215 (libleptris
+streaming writer plus the `leptris` crate wrapper); when it lands,
+`LeptrisEngine` can drive the same event/sink path behind this API and the
+parity tests extend to `MOXML_ENGINE_XML=leptris` without changing the
+`XmlWriter` surface. Until then `XmlWriter`, `Document::write_xml_to` and
+`Document::to_xml_bytes` use the model writer contract (byte-identical to
+`Document::to_xml_with` under the default backend).
 
 ## Deep documents (moxml-rs#52)
 
