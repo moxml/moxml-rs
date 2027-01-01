@@ -1,0 +1,10 @@
+# engine-dispositions.tsv — recorded triage for engine-swap divergences (#106)
+#
+# Columns (tab-separated):
+#   stage   verdict | rows | serialize | error-class
+#   key     sha256:<hex> of the input, or * for every input of that stage
+#   reason  why the divergence is accepted for a swap (or why it blocks one)
+#
+# An empty table means the C engine (leptris) and the Rust reference
+# engine agree on every observable result over the bundled corpus and
+# the parse fuzz seeds.

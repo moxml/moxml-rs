@@ -48,6 +48,8 @@ pub mod xsd_constraints;
 pub mod xsd_regex;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod engine_registry;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod formats;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod formatter;
@@ -68,6 +70,8 @@ pub mod unified;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod xslt;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine_registry::engines;
 #[cfg(not(target_arch = "wasm32"))]
 pub use formats::engines::{leptris, teptris, yeptris};
 #[cfg(not(target_arch = "wasm32"))]

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Once};
 
-use leptris::{NodeKind, ParseOptions};
+use leptris::NodeKind;
 
 use super::html_input::{self, Prepared};
 use super::Engine;
@@ -50,27 +50,36 @@ fn parse(xml: &[u8], policy: &ParserPolicy) -> Result<Document> {
     if std::str::from_utf8(xml).is_err() {
         return Err(Error::Encoding);
     }
-    // The engine's max_depth cap counts levels as E+1 (E = 1 allows a
-    // root and one child); the moxml policy allows `policy.max_depth`
-    // element levels (root = level 1), so pass L-1 and enforce the exact
-    // bound while converting.
-    let engine_cap = policy.max_depth.saturating_sub(1).max(1);
-    let engine_cap =
-        u32::try_from(engine_cap).map_err(|_| Error::InvalidContent("invalid argument".into()))?;
-    let options = ParseOptions {
-        max_depth: engine_cap,
-        strict_mode: -1,
-        recover: false,
-        flags: 0,
+    // Propagate the policy's limits to the engine (moxml-rs#106): the
+    // nesting cap (the engine counts levels as E+1, so pass L-1), the
+    // entity-expansion budget and the engine-side REJECT_DOCTYPE flag so
+    // a forbidden DOCTYPE's internal subset is never processed. The
+    // engine's own libleptris >= 1.10.6 implements all three
+    // (leptris/leptris#2386).
+    let limits = crate::engine_registry::EngineLimits::from_policy(policy);
+    let (options, parse_limits) = limits.leptris_options(policy.allow_doctype);
+    let ldoc = match leptris::Document::parse_with_limits(xml, &options, &parse_limits) {
+        Ok(document) => document,
+        Err(error) => {
+            // A depth-cap breach surfaces as a plain parse failure (the
+            // engine carries no dedicated status); a probe parse with the
+            // nesting cap lifted proves the cap was the cause.
+            if policy.max_depth > 0 {
+                let relaxed = crate::engine_registry::EngineLimits {
+                    max_depth: None,
+                    ..limits.clone()
+                };
+                let (relaxed_options, relaxed_limits) =
+                    relaxed.leptris_options(policy.allow_doctype);
+                if leptris::Document::parse_with_limits(xml, &relaxed_options, &relaxed_limits)
+                    .is_ok()
+                {
+                    return Err(Error::DepthLimit);
+                }
+            }
+            return Err(map_parse_error(error));
+        }
     };
-    let ldoc = leptris::Document::parse_with_options(xml, &options).map_err(map_parse_error)?;
-    if !policy.allow_doctype && ldoc.has_doctype() {
-        // No reject-DOCTYPE parse flag exists yet (leptris/leptris#2386):
-        // the engine parses the document (its billion-laughs guard bounds
-        // any expansion), then the policy rejects it.
-        return Err(Error::DoctypeForbidden);
-    }
-
     convert_document(&ldoc, policy.max_depth)
 }
 
@@ -315,7 +324,14 @@ fn convert_element(
 
 fn map_parse_error(err: leptris::Error) -> Error {
     if let Some(e) = leptris::last_parse_error() {
-        if e.message.to_ascii_lowercase().contains("depth") {
+        let lower = e.message.to_ascii_lowercase();
+        if lower.contains("doctype is forbidden") {
+            return Error::DoctypeForbidden;
+        }
+        if lower.contains("entity expansion limit") {
+            return Error::EntityLimit;
+        }
+        if lower.contains("depth") {
             return Error::DepthLimit;
         }
         return Error::Malformed {
