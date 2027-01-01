@@ -152,15 +152,15 @@ fn maps_and_arrays_decode_into_structured_items() {
     assert_eq!(
         evaluate(&doc, "map { 'a': 1, 'b': 'x' }", &ns()).unwrap(),
         XPath2Result::Item(XPath2Item::Map(vec![
-            ("a".into(), XPath2Item::String("1".into())),
+            ("a".into(), XPath2Item::Number(1.0)),
             ("b".into(), XPath2Item::String("x".into())),
         ]))
     );
     assert_eq!(
         evaluate(&doc, "array { 1, 2 }", &ns()).unwrap(),
         XPath2Result::Item(XPath2Item::Array(vec![
-            XPath2Item::String("1".into()),
-            XPath2Item::String("2".into()),
+            XPath2Item::Number(1.0),
+            XPath2Item::Number(2.0),
         ]))
     );
     assert_eq!(
@@ -173,11 +173,11 @@ fn maps_and_arrays_decode_into_structured_items() {
     // Lookups resolve to their single value.
     assert_eq!(
         evaluate(&doc, "map { 'a': 1 }?a", &ns()).unwrap(),
-        XPath2Result::Item(XPath2Item::String("1".into()))
+        XPath2Result::Item(XPath2Item::Number(1.0))
     );
     assert_eq!(
         evaluate(&doc, "array { 1, 2 }?1", &ns()).unwrap(),
-        XPath2Result::Item(XPath2Item::String("1".into()))
+        XPath2Result::Item(XPath2Item::Number(1.0))
     );
 }
 
