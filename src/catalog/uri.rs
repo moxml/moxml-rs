@@ -321,9 +321,10 @@ impl URIUtils {
         out
     }
 
-    /// Local filesystem path for a `file:` URI (`None` for other
-    /// schemes).
-    pub fn file_uri_to_path(uri: &str) -> Option<String> {
+    /// The decoded path of a `file:` URI using `/` separators on every
+    /// platform (the URI path component, before any OS separator
+    /// conversion).
+    fn file_uri_slash_path(uri: &str) -> Option<String> {
         if !URIUtils::file_uri(uri) {
             return None;
         }
@@ -350,6 +351,13 @@ impl URIUtils {
         } else {
             decode_percent(rest)
         };
+        Some(decoded)
+    }
+
+    /// Local filesystem path for a `file:` URI (`None` for other
+    /// schemes).
+    pub fn file_uri_to_path(uri: &str) -> Option<String> {
+        let decoded = URIUtils::file_uri_slash_path(uri)?;
         let mut decoded = decoded;
         if std::path::MAIN_SEPARATOR == '\\' {
             let bytes = decoded.as_bytes();
@@ -465,8 +473,8 @@ impl URIUtils {
             return target.to_string();
         }
         let (Some(target_path), Some(base_path)) = (
-            URIUtils::file_uri_to_path(target),
-            URIUtils::file_uri_to_path(base),
+            URIUtils::file_uri_slash_path(target),
+            URIUtils::file_uri_slash_path(base),
         ) else {
             return target.to_string();
         };
@@ -475,10 +483,10 @@ impl URIUtils {
         let base_dir = if base_path.ends_with('/') {
             base_path.trim_end_matches('/').to_string()
         } else {
-            Path::new(&base_path)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default()
+            match base_path.rfind('/') {
+                Some(index) => base_path[..index].to_string(),
+                None => String::new(),
+            }
         };
         let target_parts: Vec<&str> = target_trimmed
             .split('/')
@@ -740,29 +748,37 @@ mod tests {
 
     #[test]
     fn file_uri_round_trip_and_relative() {
-        let uri = URIUtils::path_to_file_uri("/tmp/dir with space/doc.xml");
-        assert_eq!(uri, "file:///tmp/dir%20with%20space/doc.xml");
+        let base_dir = std::env::temp_dir()
+            .join("moxml-uri-unit")
+            .join("dir with space");
+        let doc_path = base_dir.join("doc.xml");
+        let doc = doc_path.to_string_lossy().into_owned();
+        let uri = URIUtils::path_to_file_uri(&doc);
+        assert!(uri.starts_with("file:"), "{uri}");
+        assert!(uri.ends_with("/dir%20with%20space/doc.xml"), "{uri}");
+        assert_eq!(URIUtils::file_uri_to_path(&uri), Some(doc.clone()));
         assert_eq!(
-            URIUtils::file_uri_to_path(&uri).as_deref(),
-            Some("/tmp/dir with space/doc.xml")
-        );
-        assert_eq!(
-            URIUtils::resolve("inc.xml", Some("/tmp/dir/doc.xml")),
-            "file:///tmp/dir/inc.xml"
+            URIUtils::resolve("inc.xml", Some(&doc)),
+            URIUtils::path_to_file_uri(&base_dir.join("inc.xml").to_string_lossy())
         );
         assert_eq!(
             URIUtils::resolve("inc.xml", Some("http://example.com/base/doc.xml")),
             "http://example.com/base/inc.xml"
         );
+        let target =
+            URIUtils::path_to_file_uri(&base_dir.join("sub").join("inc.xml").to_string_lossy());
         assert_eq!(
-            URIUtils::relative_reference(
-                "file:///tmp/dir/sub/inc.xml",
-                Some("file:///tmp/dir/main.xml")
-            ),
+            URIUtils::relative_reference(&target, Some(&uri)),
             "sub/inc.xml"
         );
+        let target_dir = {
+            let sub = base_dir.join("sub");
+            let mut s = URIUtils::path_to_file_uri(&sub.to_string_lossy());
+            s.push('/');
+            s
+        };
         assert_eq!(
-            URIUtils::relative_reference("file:///tmp/dir/sub/", Some("file:///tmp/dir/main.xml")),
+            URIUtils::relative_reference(&target_dir, Some(&uri)),
             "sub/"
         );
     }
