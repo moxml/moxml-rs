@@ -47,6 +47,7 @@ a new file or exceeds the audited per-file line counts below.
 | `src/leptris_ffi.rs` | 3 | C type declarations and C-string/error helpers |
 | `src/native_raw.rs` | 3 | Raw parsed-document wrapper (parse/free) |
 | `src/document/leptris_engine.rs` | 3 | HTML parse and DOCTYPE extraction guard |
+| `src/cbor.rs` | 19 | CBOR encode/decode/diagnostic and DOM traversal FFI (yeptris C ABI) |
 | `src/relaxng.rs` | 15 | RELAX NG handle lifetime and validation calls |
 | `src/xslt.rs` | 8 | Stylesheet lifetime and transform calls |
 | `src/xpath.rs` | 25 | Context building, evaluator calls and result mapping |
