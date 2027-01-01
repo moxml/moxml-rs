@@ -150,7 +150,7 @@ fn escape_attr(s: &str, out: &mut String) {
     }
 }
 
-fn check_chars(s: &str, what: &str) -> Result<()> {
+pub(super) fn check_chars(s: &str, what: &str) -> Result<()> {
     if s.chars().all(is_xml_char) {
         Ok(())
     } else {
