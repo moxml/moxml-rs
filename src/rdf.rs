@@ -405,7 +405,8 @@ pub fn parse(syntax: RdfSyntax, _input: &[u8]) -> Result<Dataset, RdfError> {
 
 /// Parse an RDF document selected by syntax name.
 pub fn parse_named(syntax: &str, input: &[u8]) -> Result<Dataset, RdfError> {
-    let syntax = RdfSyntax::parse(syntax).ok_or_else(|| RdfError::UnknownSyntax(syntax.to_string()))?;
+    let syntax =
+        RdfSyntax::parse(syntax).ok_or_else(|| RdfError::UnknownSyntax(syntax.to_string()))?;
     parse(syntax, input)
 }
 

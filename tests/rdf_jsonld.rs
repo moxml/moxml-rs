@@ -2,12 +2,8 @@
 //! model slices that work without the `reptirs` engine, plus the
 //! explicit tracked blockers on the parser/processor entry points.
 
-use moxml::jsonld::{
-    self, DocumentLoaderPolicy, JsonLdError, JsonLdVersion, ProcessorOptions,
-};
-use moxml::rdf::{
-    self, Dataset, Literal, Quad, RdfError, RdfSyntax, Term, TextDirection, Triple,
-};
+use moxml::jsonld::{self, DocumentLoaderPolicy, JsonLdError, JsonLdVersion, ProcessorOptions};
+use moxml::rdf::{self, Dataset, Literal, Quad, RdfError, RdfSyntax, Term, TextDirection, Triple};
 
 #[test]
 fn rdf_dataset_model_covers_rdf12_terms_quads_and_named_graphs() {
@@ -116,7 +112,9 @@ fn jsonld_processor_policy_defaults_to_no_network() {
     let permissive = DocumentLoaderPolicy::no_network()
         .with_network(true)
         .with_base_iri("https://example.org/");
-    assert!(permissive.check_fetch("https://example.org/context.jsonld").is_ok());
+    assert!(permissive
+        .check_fetch("https://example.org/context.jsonld")
+        .is_ok());
     assert_eq!(permissive.base_iri.as_deref(), Some("https://example.org/"));
 
     // Processor entry points report the tracked blocker loudly.

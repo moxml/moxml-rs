@@ -27,10 +27,13 @@ fn deterministic_encoding_matches_rfc8949_core_vectors() {
     // RFC 8949 §4.2.1 example: {"a": 1, "b": [2, 3]}.
     let value = mapping(vec![
         (Value::String("a".into()), Value::Number(Number::I64(1))),
-        (Value::String("b".into()), Value::Sequence(vec![
-            Value::Number(Number::I64(2)),
-            Value::Number(Number::I64(3)),
-        ])),
+        (
+            Value::String("b".into()),
+            Value::Sequence(vec![
+                Value::Number(Number::I64(2)),
+                Value::Number(Number::I64(3)),
+            ]),
+        ),
     ]);
     let encoded = cbor::encode(&value).unwrap();
     assert_eq!(hex(&encoded), "a26161016162820203");
@@ -124,10 +127,13 @@ fn strict_decode_rejects_non_minimal_lengths_and_non_text_keys() {
     // Minimal definite encodings pass the strict profile.
     let canonical = mapping(vec![
         (Value::String("a".into()), Value::Number(Number::I64(1))),
-        (Value::String("b".into()), Value::Sequence(vec![
-            Value::Number(Number::I64(2)),
-            Value::Number(Number::I64(3)),
-        ])),
+        (
+            Value::String("b".into()),
+            Value::Sequence(vec![
+                Value::Number(Number::I64(2)),
+                Value::Number(Number::I64(3)),
+            ]),
+        ),
     ]);
     let bytes = cbor::encode(&canonical).unwrap();
     let strict = DecodeOptions::new().strict(true);
@@ -204,8 +210,8 @@ fn diagnostic_notation_renders_and_parses() {
     assert_eq!(parsed, bytes);
 
     // ASCII-only mode escapes non-ASCII code points.
-    let text = cbor::diagnostic_with(&cbor::encode(&Value::String("é".into())).unwrap(), true)
-        .unwrap();
+    let text =
+        cbor::diagnostic_with(&cbor::encode(&Value::String("é".into())).unwrap(), true).unwrap();
     assert_eq!(text, "\"\\u00e9\"");
     let text = cbor::diagnostic(&cbor::encode(&Value::String("é".into())).unwrap()).unwrap();
     assert_eq!(text, "\"é\"");

@@ -32,9 +32,9 @@ pub mod materializer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pipeline;
 pub mod plan;
+pub mod rdf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reader;
-pub mod rdf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reference;
 #[cfg(not(target_arch = "wasm32"))]

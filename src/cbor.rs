@@ -89,7 +89,8 @@ extern "C" {
         blob_len: usize,
     ) -> YeptrisStatus;
     fn yeptris_document_free(doc: YeptrisDocument);
-    fn yeptris_parse(buf: *const c_char, len: usize, status: *mut YeptrisStatus) -> YeptrisDocument;
+    fn yeptris_parse(buf: *const c_char, len: usize, status: *mut YeptrisStatus)
+        -> YeptrisDocument;
     fn yeptris_serialize(doc: YeptrisDocument, len: *mut usize) -> *mut c_char;
     fn yeptris_free(p: *mut c_void);
     fn yeptris_last_error(line: *mut u32, col: *mut u32) -> *const c_char;
@@ -242,9 +243,7 @@ fn last_error(status: i32) -> CborError {
         if ptr.is_null() {
             format!("CBOR operation failed (status {status})")
         } else {
-            std::ffi::CStr::from_ptr(ptr)
-                .to_string_lossy()
-                .into_owned()
+            std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned()
         }
     };
     // Size-only entries (`yeptris_cbor_encode_into`, `yeptris_cbor_diag_into`)
@@ -385,9 +384,7 @@ impl Builder {
             Value::Bool(false) => self.scalar_plain("false"),
             Value::Number(yeptris::Number::I64(number)) => self.scalar_plain(&number.to_string()),
             Value::Number(yeptris::Number::U64(number)) => self.scalar_plain(&number.to_string()),
-            Value::Number(yeptris::Number::F64(number)) => {
-                self.scalar_plain(&float_text(*number))
-            }
+            Value::Number(yeptris::Number::F64(number)) => self.scalar_plain(&float_text(*number)),
             Value::String(text) => self.place(
                 YEPTRIS_BUILD_SCALAR,
                 YEPTRIS_STYLE_DOUBLE_QUOTED,
@@ -516,9 +513,7 @@ fn with_cbor_float_words(value: &Value) -> Value {
             mapping
                 .0
                 .iter()
-                .map(|(key, item)| {
-                    (with_cbor_float_words(key), with_cbor_float_words(item))
-                })
+                .map(|(key, item)| (with_cbor_float_words(key), with_cbor_float_words(item)))
                 .collect(),
         )),
         Value::Tagged(tagged) => Value::Tagged(Box::new(yeptris::Tagged {
@@ -530,9 +525,7 @@ fn with_cbor_float_words(value: &Value) -> Value {
 }
 
 fn is_yaml_float_tag(tag: &[u8]) -> bool {
-    tag == b"tag:yaml.org,2002:float"
-        || tag == b"!!float"
-        || tag == b"!<tag:yaml.org,2002:float>"
+    tag == b"tag:yaml.org,2002:float" || tag == b"!!float" || tag == b"!<tag:yaml.org,2002:float>"
 }
 
 /// Clear the explicit YAML `!!float` tag from the nodes that carry it,
@@ -545,7 +538,10 @@ fn clear_yaml_float_tags(document: YeptrisDocument) {
         if yeptris_node_tag_id(node) == YEPTRIS_TAG_FLOAT {
             let mut len = 0usize;
             let ptr = yeptris_node_tag(node, &mut len);
-            if !ptr.is_null() && len > 0 && is_yaml_float_tag(std::slice::from_raw_parts(ptr as *const u8, len)) {
+            if !ptr.is_null()
+                && len > 0
+                && is_yaml_float_tag(std::slice::from_raw_parts(ptr as *const u8, len))
+            {
                 yeptris_node_set_tag(node, b"".as_ptr() as *const c_char, 0);
             }
         }
@@ -595,8 +591,8 @@ impl RawDocument {
             // node; build through the engine's YAML emitter/parser with
             // an explicit float tag, then clear the tag.
             let transformed = with_cbor_float_words(value);
-            let yaml = yeptris::to_string(&transformed)
-                .map_err(|error| CborError::from_engine(&error))?;
+            let yaml =
+                yeptris::to_string(&transformed).map_err(|error| CborError::from_engine(&error))?;
             let document = RawDocument::from_yaml_text(yaml.as_bytes())?;
             clear_yaml_float_tags(document.handle);
             return Ok(document);
@@ -624,7 +620,10 @@ impl RawDocument {
             unsafe { yeptris_document_free(handle) };
             return Err(error);
         }
-        Ok(RawDocument { handle, _input: Vec::new() })
+        Ok(RawDocument {
+            handle,
+            _input: Vec::new(),
+        })
     }
 
     fn from_bytes_cbor(input: &[u8], options: &DecodeOptions) -> Result<RawDocument, CborError> {
@@ -635,12 +634,20 @@ impl RawDocument {
             0
         };
         let handle = unsafe {
-            yeptris_cbor_decode(input.as_ptr() as *const c_void, input.len(), opts, &mut status)
+            yeptris_cbor_decode(
+                input.as_ptr() as *const c_void,
+                input.len(),
+                opts,
+                &mut status,
+            )
         };
         if handle.is_null() {
             return Err(last_error(status));
         }
-        Ok(RawDocument { handle, _input: Vec::new() })
+        Ok(RawDocument {
+            handle,
+            _input: Vec::new(),
+        })
     }
 
     fn from_yaml_text(text: &[u8]) -> Result<RawDocument, CborError> {
@@ -648,9 +655,8 @@ impl RawDocument {
         // Keep an owned copy of the parse buffer: the engine's scalar
         // views borrow it for the document's lifetime.
         let owned = text.to_vec();
-        let handle = unsafe {
-            yeptris_parse(owned.as_ptr() as *const c_char, owned.len(), &mut status)
-        };
+        let handle =
+            unsafe { yeptris_parse(owned.as_ptr() as *const c_char, owned.len(), &mut status) };
         if handle.is_null() {
             return Err(last_error(status));
         }
@@ -723,9 +729,8 @@ pub fn encode_with(value: &Value, options: &EncodeOptions) -> Result<Vec<u8>, Cb
     } else {
         0
     };
-    let needed = unsafe {
-        yeptris_cbor_encode_into(document.handle, opts, std::ptr::null_mut(), 0)
-    };
+    let needed =
+        unsafe { yeptris_cbor_encode_into(document.handle, opts, std::ptr::null_mut(), 0) };
     if needed == 0 {
         return Err(last_error(YEPTRIS_OK));
     }
