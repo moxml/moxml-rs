@@ -64,7 +64,7 @@ fn capability(key: &str) -> bool {
         | "recover_diagnostics"
         | "untrusted_profile"
         | "data_plane_rows" => true,
-        "xpath2" => false,
+        "xpath2" => true,
         "xsd" => crate::xsd::supported(),
         "css" | "xsd_set" | "relaxng" | "schematron" | "xslt" | "streaming" | "html"
         | "signature" | "unified" | "yaml" | "json" | "toml" => native_face(key),
