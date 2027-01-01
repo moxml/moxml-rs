@@ -50,6 +50,7 @@ a new file or exceeds the audited per-file line counts below.
 | `src/cbor.rs` | 19 | CBOR encode/decode/diagnostic and DOM traversal FFI (yeptris C ABI) |
 | `src/relaxng.rs` | 15 | RELAX NG handle lifetime and validation calls |
 | `src/xslt.rs` | 8 | Stylesheet lifetime and transform calls |
+| `src/dtd.rs` | 13 | DTD parse/validate handle lifetime and error mapping FFI (libleptris C ABI) |
 | `src/xpath.rs` | 25 | Context building, evaluator calls and result mapping |
 | `src/xsd.rs` | 27 | Schema handle lifetime, validation and error reports |
 | `src/engine_registry.rs` | 1 | Engine version query through the libleptris C ABI |
