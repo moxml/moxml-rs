@@ -765,10 +765,21 @@ impl Document {
     /// the engine registry (`MOXML_ENGINE_XML` overrides the default;
     /// moxml-rs#106).
     pub fn parse_with(xml: &[u8], policy: &ParserPolicy) -> Result<Document> {
-        match crate::engine_registry::selected_xml_backend() {
-            Ok(crate::engine_registry::XmlBackend::Leptris) => LeptrisEngine.parse(xml, policy),
-            Ok(crate::engine_registry::XmlBackend::Reference) => ReferenceEngine.parse(xml, policy),
-            Err(error) => Err(Error::Engine(error.to_string())),
+        #[cfg(target_arch = "wasm32")]
+        {
+            ReferenceEngine.parse(xml, policy)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match crate::engine_registry::selected_xml_backend() {
+                Ok(crate::engine_registry::XmlBackend::Leptris) => {
+                    LeptrisEngine.parse(xml, policy)
+                }
+                Ok(crate::engine_registry::XmlBackend::Reference) => {
+                    ReferenceEngine.parse(xml, policy)
+                }
+                Err(error) => Err(Error::Engine(error.to_string())),
+            }
         }
     }
 
@@ -778,12 +789,21 @@ impl Document {
     }
 
     pub fn to_xml_with(&self, opts: &SerializeOptions) -> Result<String> {
-        match crate::engine_registry::selected_xml_backend() {
-            Ok(crate::engine_registry::XmlBackend::Leptris) => LeptrisEngine.serialize(self, opts),
-            Ok(crate::engine_registry::XmlBackend::Reference) => {
-                ReferenceEngine.serialize(self, opts)
+        #[cfg(target_arch = "wasm32")]
+        {
+            ReferenceEngine.serialize(self, opts)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match crate::engine_registry::selected_xml_backend() {
+                Ok(crate::engine_registry::XmlBackend::Leptris) => {
+                    LeptrisEngine.serialize(self, opts)
+                }
+                Ok(crate::engine_registry::XmlBackend::Reference) => {
+                    ReferenceEngine.serialize(self, opts)
+                }
+                Err(error) => Err(Error::Engine(error.to_string())),
             }
-            Err(error) => Err(Error::Engine(error.to_string())),
         }
     }
 
