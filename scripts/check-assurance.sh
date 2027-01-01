@@ -14,6 +14,7 @@ declare -A LIMITS=(
   ["src/xslt.rs"]=8
   ["src/xpath.rs"]=25
   ["src/xsd.rs"]=27
+  ["src/cbor.rs"]=19
 )
 
 fail=0
