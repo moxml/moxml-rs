@@ -1061,3 +1061,31 @@ fn value_accessors_and_error_display() {
     assert!(matches!(error, Error::Document(_)));
     assert!(error.to_string().starts_with("document error:"));
 }
+
+#[test]
+fn raw_toml_numbers_project_to_numeric_or_string_values() {
+    use moxml::formats::toml::{Table, Value};
+
+    let table = Table::from_entries(vec![
+        (
+            "big".to_string(),
+            Value::RawNumber("900719925474099312345678901234567890".to_string()),
+        ),
+        (
+            "dec".to_string(),
+            Value::RawNumber("0.15e1".to_string()),
+        ),
+        (
+            "hex".to_string(),
+            Value::RawNumber("0xdead_beef".to_string()),
+        ),
+    ]);
+    let doc = UnifiedDocument::from_toml(Value::Table(table));
+    let projected = doc.to_value().expect("TOML value projects");
+    assert_eq!(
+        projected.get("big"),
+        Some(&s("900719925474099312345678901234567890"))
+    );
+    assert_eq!(projected.get("dec"), Some(&UnifiedValue::Float(1.5)));
+    assert_eq!(projected.get("hex"), Some(&s("0xdead_beef")));
+}

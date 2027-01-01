@@ -1387,11 +1387,26 @@ fn ensure_json_representable(value: &UnifiedValue, path: &str) -> Result<()> {
     }
 }
 
+fn raw_toml_number_to_unified(lexeme: &str) -> UnifiedValue {
+    let cleaned = lexeme.replace('_', "");
+    if let Ok(value) = cleaned.parse::<i64>() {
+        return UnifiedValue::Integer(value);
+    }
+    if let Ok(value) = cleaned.parse::<u64>() {
+        return UnifiedValue::Unsigned(value);
+    }
+    if let Ok(value) = cleaned.parse::<f64>() {
+        return UnifiedValue::Float(value);
+    }
+    UnifiedValue::String(lexeme.to_string())
+}
+
 fn teptris_to_unified(value: &TomlValue) -> UnifiedValue {
     match value {
         TomlValue::String(value) => UnifiedValue::String(value.clone()),
         TomlValue::Integer(value) => UnifiedValue::Integer(*value),
         TomlValue::Float(value) => UnifiedValue::Float(*value),
+        TomlValue::RawNumber(lexeme) => raw_toml_number_to_unified(lexeme),
         TomlValue::Boolean(value) => UnifiedValue::Bool(*value),
         TomlValue::Datetime(value) => UnifiedValue::String(value.to_string()),
         TomlValue::Array(items) => {

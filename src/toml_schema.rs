@@ -85,7 +85,7 @@ fn json_type(value: &Value) -> Option<&'static str> {
     match value {
         Value::String(_) => Some("string"),
         Value::Integer(_) => Some("integer"),
-        Value::Float(_) => Some("number"),
+        Value::Float(_) | Value::RawNumber(_) => Some("number"),
         Value::Boolean(_) => Some("boolean"),
         Value::Datetime(_) => Some("string"),
         Value::Array(_) | Value::Table(_) => None,
@@ -223,7 +223,7 @@ pub fn infer_schema(value: &Value) -> Json {
             schema.insert("type".into(), Json::String("integer".into()));
             Json::Object(schema)
         }
-        Value::Float(_) => {
+        Value::Float(_) | Value::RawNumber(_) => {
             let mut schema = Map::new();
             schema.insert("type".into(), Json::String("number".into()));
             Json::Object(schema)
