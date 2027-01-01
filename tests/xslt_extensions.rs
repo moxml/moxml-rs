@@ -422,23 +422,16 @@ fn record_streamer_enforces_max_record_bytes() {
 }
 
 #[test]
-fn capabilities_report_schema_aware_and_streaming_faces() {
+fn capabilities_and_schema_aware_placeholder_are_honest() {
     let caps = xslt::capabilities();
     assert!(xslt::supported());
     assert!(caps.transform);
     assert!(caps.extension_functions);
     assert!(caps.result_streaming);
     assert!(caps.record_window_streaming);
-    assert!(caps.schema_aware);
-    assert!(caps.streaming_mode);
-    assert!(xslt::schema_aware_supported());
-    // An inline schema compiles through the schema-aware lane and
-    // validates a source document.
-    let schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="r" type="xs:integer"/></xs:schema>"#;
-    let sheet = SchemaAwareStylesheet::compile(schema, "<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\"><xsl:template match=\"/\"><out/></xsl:template></xsl:stylesheet>").unwrap();
-    assert!(sheet.is_schema_aware());
-    let valid = moxml::document::Document::parse(b"<r>1</r>").unwrap();
-    sheet.validate_source(&valid).unwrap();
-    let invalid = moxml::document::Document::parse(b"<r>x</r>").unwrap();
-    assert!(sheet.validate_source(&invalid).is_err());
+    assert!(!caps.schema_aware);
+    assert!(!xslt::schema_aware_supported());
+    let err = SchemaAwareStylesheet::compile("<xs:schema/>", "<xsl:stylesheet/>").unwrap_err();
+    assert!(matches!(err, Error::Xslt(_)), "{err}");
+    assert!(err.to_string().contains("schema-aware XSLT"), "{err}");
 }

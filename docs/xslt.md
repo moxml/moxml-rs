@@ -3,9 +3,8 @@
 Status: native targets only (`#![cfg(not(target_arch = "wasm32"))]`).
 The engine is libleptris's XSLT processor (XSLT 1.0–3.0 stylesheets);
 moxml-rs owns the Rust-safe surface: compilation, transformation,
-per-transform extension functions, XSLT 3.0 streaming mode, bounded-memory
-record-window streaming, schema-aware XSLT 3.0 (`xsl:import-schema` and
-source validation), and a typed capability report.
+per-transform extension functions, bounded-memory record-window
+streaming, and a typed capability report.
 
 ## Quick start
 
@@ -118,55 +117,6 @@ libleptris C API exposes no `allow_stream` flag or streaming object.
 `xslt::capabilities().result_streaming` is therefore `true`, with no
 caller toggle.
 
-### XSLT 3.0 streaming mode (`apply_stream`)
-
-`Stylesheet::apply_stream(xml, writer, &StreamOptions)` (and
-`apply_stream_file(path, writer, &options)` / `apply_to_writer(doc,
-writer, &options)`) runs the engine's pull-parser XSLT 3.0 streaming
-walker: the source is consumed as an event stream, only shallow windows
-are materialized, and serialized output is written to any `io::Write`
-sink in chunks.
-
-```rust
-use moxml::xslt::{StreamOptions, Stylesheet};
-
-let sheet = Stylesheet::compile(r#"<xsl:stylesheet version="3.0"
-  xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
-  <xsl:mode streamable="yes"/>
-  <xsl:template match="/">
-    <out><xsl:apply-templates select="root/item"/></out>
-  </xsl:template>
-  <xsl:template match="item"><x><xsl:value-of select="@id"/></x></xsl:template>
-</xsl:stylesheet>"#)?;
-let mut sink = Vec::new();
-sheet.apply_stream(
-    "<root><item id=\"1\"/><item id=\"2\"/></root>",
-    &mut sink,
-    &StreamOptions::new()
-        .with_require_streamable(true)
-        .with_output_chunk(8 * 1024)
-        .with_capture_limit(1024 * 1024),
-)?;
-```
-
-- `StreamOptions::with_require_streamable(true)` fails with the engine's
-  `XTSE3430` diagnostic unless some `xsl:mode` declares
-  `streamable="yes"`.
-- `with_output_chunk` sets the sink flush threshold (engine default
-  64 KiB); `with_capture_limit` bounds the materialized subtree for a
-  grounded expression on a streamed node (engine default 1 MiB).
-- `Stylesheet::check_streamable()` re-runs the grounded-expression check
-  and reports `XTSE3430` diagnostics; `Stylesheet::compile` already
-  enforces it for streamable modes.
-- Sink write failures (or panics) surface as `Error::Xslt` naming the
-  write error; no panic crosses the C ABI.
-- Supported instructions: literal result elements + AVTs,
-  `xsl:text`/`value-of`/`sequence`, `xsl:if`/`choose`, grounded
-  `xsl:variable/@select`, `xsl:copy`/`copy-of`, comment/PI,
-  `xsl:call-template`, `xsl:apply-templates`/`xsl:for-each` on
-  child-axis paths and `xsl:message`. Whole-document / tree-construction
-  instructions are rejected by the grounded check or the walker.
-
 ### Record-window streaming (`RecordStreamer`)
 
 For large record-oriented feeds (`<feed><record>…</record>…</feed>`),
@@ -210,52 +160,24 @@ let result = streamer.run(reader, writer)?; // reader: Read, writer: Write
 - `Stylesheet::stream_records(reader, selector, sink)` is the
   zero-options form.
 
-## Schema-aware XSLT 3.0
+## Schema-aware XSLT
 
-The engine supports `xsl:import-schema` (inline schemas or a schema
-resolver), schema-aware compilation and PSVI-lite source validation.
+The current libleptris engine exposes no schema-aware XSLT API.
+`xslt::capabilities().schema_aware` is `false` (`schema_aware_supported()`
+returns `false`) and `xslt::SchemaAwareStylesheet` is the typed
+placeholder: `SchemaAwareStylesheet::compile(schema, stylesheet)` returns
+`Error::Xslt("schema-aware XSLT is not supported by the current engine
+(xslt::capabilities().schema_aware is false)")`. No transform is
+simulated and no schema is silently dropped.
 
-```rust
-use moxml::document::Document;
-use moxml::xslt::{CompileOptions, SchemaAwareStylesheet, ValidationMode};
+Contract when the engine gains the face:
 
-// Inline schema injected when the stylesheet has no xsl:import-schema;
-// a stylesheet's own schema-location is served with the supplied schema.
-let sheet = SchemaAwareStylesheet::compile(schema_xsd, stylesheet_xml)?;
-sheet.validate_source(&doc)?;                       // strict mode
-sheet.validate_source_with_mode(&doc, ValidationMode::Lax)?;
-let out = sheet.apply_to_string(&doc)?;
-```
-
-- `SchemaAwareStylesheet::compile(schema, stylesheet)` compiles a
-  stylesheet from an XSD schema plus stylesheet XML:
-  - no `xsl:import-schema` in the stylesheet: an inline
-    `xsl:import-schema` carrying `schema` is inserted as the first
-    top-level declaration;
-  - `xsl:import-schema schema-location="..."`: `schema` is served as the
-    schema document for every `schema-location` (no filesystem read);
-  - inline `<xsl:import-schema><xs:schema>…`: the inline schema is used
-    (`schema` may be empty).
-- `Stylesheet::compile_with_options(source, &CompileOptions)` /
-  `compile_file_with_options(path, &options)` compile a stylesheet that
-  already declares `xsl:import-schema` with an explicit base URI, a
-  `SchemaResolver` callback (receiving `schema-location` and base URI;
-  returning `None` fails the compile with XTSE0215), and the XSD 1.1
-  dialect flag (`CompileOptions::xsd11(true)`).
-- `Stylesheet::is_schema_aware()` reports whether the compiled
-  stylesheet imported at least one schema (or declares `xsl:mode
-  typed="yes"`); `Stylesheet::into_schema_aware()` converts a compiled
-  handle (refusing non-schema-aware stylesheets).
-- `validate_source` / `validate_source_with_mode` validate a document
-  against the imported schema(s): strict rejects an unmatched document
-  element, lax leaves it untyped. Invalid documents return
-  `Error::Xslt` carrying the engine diagnostic; a stylesheet without an
-  imported schema is rejected too.
-- The transform surface mirrors `Stylesheet`: `apply_to_string*`,
-  `apply_to*`, `apply`, `apply_with_params`, `stream_records`,
-  `apply_stream*`, `apply_to_writer`, `check_streamable`.
-- `capabilities().schema_aware` and `schema_aware_supported()` are
-  `true`.
+- `SchemaAwareStylesheet::compile(schema, stylesheet)` returns a
+  compiled handle serving the same operations as `Stylesheet`
+  (apply to string/document, params, extension functions, record-window
+  streaming) with typed validation errors.
+- `capabilities().schema_aware` flips to `true` only when that API is
+  present and tested; callers feature-detect through it.
 
 ## Capability report
 
@@ -263,7 +185,7 @@ let out = sheet.apply_to_string(&doc)?;
 let caps = moxml::xslt::capabilities();
 // transform: true, params: true, extension_functions: true,
 // result_streaming: true, record_window_streaming: true,
-// schema_aware: true, streaming_mode: true
+// schema_aware: false
 ```
 
 ## WebAssembly
@@ -287,8 +209,8 @@ leptris are recorded here and are not simulated:
 | Area | Current moxml-rs slice | Upstream blocker |
 |---|---|---|
 | Extension functions | Per-transform `leptris_xpath_register_function` wrapping (string-valued callbacks, arity, panic containment, errors naming the function) via `ExtensionFunction` / `TransformOptions` | leptris/leptris#2693: expanded-QName + arity engine API, typed XPath values/sequences, focus/context item/params/namespaces, engine-managed per-transform user state, `xsl:try`-catchable errors, extension instructions, output-sink registry, Xalan `nodeset`/EXSLT aliases, wasm/native parity |
-| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level), automatic engine result-tree streaming (`result_streaming: true`) and XSLT 3.0 streaming mode (`apply_stream`/`apply_stream_file`/`apply_to_writer`, `StreamOptions`, `check_streamable`; `streaming_mode: true`) | engine gaps tracked by leptris/leptris#2691: `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators, virtual `xsl:result-document` output |
-| Schema-aware XSLT | `schema_aware: true`; `SchemaAwareStylesheet`, `CompileOptions`, `SchemaResolver`, `is_schema_aware`, `validate_source*` (inline/schema-location/resolver imports, XSD 1.1 dialect flag, strict/lax validation) | engine follow-ups tracked by leptris/leptris#2692: `xsl:validate`, schema-element/schema-attribute patterns, full typed atomization/casts and schema-aware XPath functions beyond the engine's current schema-aware subset |
+| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level) + automatic engine result-tree streaming (`result_streaming: true`) | leptris/leptris#2691: XSLT 3.0 streaming mode (`xsl:mode streamable`, `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators), event/result sink, virtual `xsl:result-document` output |
+| Schema-aware XSLT | `capabilities().schema_aware == false`, `SchemaAwareStylesheet` placeholder returning unsupported | leptris/leptris#2692: schema-aware XSLT 3.0 (`xsl:import-schema`, `xsl:validate`, schema-element/schema-attribute patterns, typed atomization/casts, schema-aware XPath functions) |
 | WebAssembly | XSLT API surface in moxml-ts reports `XsltUnsupportedError`; wasm build documented | leptris/leptris#2693 wasm acceptance + wasm-bindgen/export wrappers in the wasm engine bundle, then moxml-ts binding; moxml-rs `xslt` remains native-only |
 | Bindings | moxml-py #31, moxml-c ABI, moxml-ts #81, moxml-ruby #1006 (pure-Ruby XSLT 2.0/3.0 lane) | Ruby native XSLT 1.0 extension functions need a safe registration surface in leptris-ruby; typed/event-stream parity follows the engine issues above |
 
@@ -296,7 +218,7 @@ leptris are recorded here and are not simulated:
 
 | Runtime | Extension functions | Params | Record-window streaming | Schema-aware |
 |---|---|---|---|---|
-| moxml-rs | `ExtensionFunction` / `TransformOptions`, per-transform | yes | `RecordStreamer`, `apply_stream*` (streaming mode) | `SchemaAwareStylesheet` / `validate_source` (engine-backed) |
+| moxml-rs | `ExtensionFunction` / `TransformOptions`, per-transform | yes | `RecordStreamer` | placeholder reports unsupported |
 | moxml-py | `functions=` mapping / `ExtensionFunction` | yes | `xslt_stream_records` | `xslt_capabilities()["schema_aware"] == False` |
 | moxml-c | `moxml_xslt_options` + `*_with_options` | — | `moxml_stylesheet_stream_records` | `moxml_stylesheet_compile_schema_aware` reports unsupported; capabilities query |
 | moxml-ts | API surface (`ExtensionFunctionTable` validation); wasm reports unsupported | — | API surface reports unsupported | capability `false` |

@@ -49,7 +49,7 @@ a new file or exceeds the audited per-file line counts below.
 | `src/document/leptris_engine.rs` | 3 | HTML parse and DOCTYPE extraction guard |
 | `src/cbor.rs` | 19 | CBOR encode/decode/diagnostic and DOM traversal FFI (yeptris C ABI) |
 | `src/relaxng.rs` | 15 | RELAX NG handle lifetime and validation calls |
-| `src/xslt.rs` | 29 | Stylesheet lifetime and transform calls; schema-aware compile options, schema resolver trampoline, source validation and streaming sink trampoline |
+| `src/xslt.rs` | 9 | Stylesheet lifetime and transform calls |
 | `src/dtd.rs` | 13 | DTD parse/validate handle lifetime and error mapping FFI (libleptris C ABI) |
 | `src/xpath.rs` | 26 | Context building, evaluator calls and result mapping |
 | `src/xsd.rs` | 27 | Schema handle lifetime, validation and error reports |
