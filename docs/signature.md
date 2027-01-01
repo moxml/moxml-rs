@@ -177,19 +177,20 @@ in via `signature_and_references_valid()`.
 
 ## XML Encryption and XAdES in moxml-rs (status)
 
-moxml-rs currently implements XML Signature (classical + PQ) only; XML
-Encryption 1.1 and XAdES remain Ruby-first (moxml-ruby
-`Moxml::Encryption` and `Moxml::Signature::Xades`), while Python inherits
-the moxml-rs signature layer and TypeScript reports `signature: false` in
+moxml-rs implements XML Signature (classical + PQ) and, since
+moxml/moxml-rs#142, the XML Encryption 1.1 model/parser/serializer plus
+RSA-OAEP/RSAES-PKCS1-v1_5 key transport over the existing `rsa` 0.10
+dependency (see `docs/encryption.md`). XAdES remains Ruby-first
+(moxml-muby `Moxml::Signature::Xades`), while Python inherits the
+moxml-rs signature layer and TypeScript reports `signature: false` in
 the generated capability matrix. The earlier explicit unsupported
 decision (moxml/moxml-rs#96) is superseded by the moxml/moxml-rs#130
-parity directive: XML Encryption 1.1 (AES-GCM/CBC, RSA-OAEP/PKCS1v15,
-ECDH-ES, ML-KEM, model/parser/serializer) is tracked in
-moxml/moxml-rs#137 — blocked on owner approval for the AES/ECDH/ML-KEM
-dependency additions (`rsa` 0.10 already covers OAEP/PKCS1v15) — and
-XAdES baseline profiles + RenewedDigestsV2 are tracked in
-moxml/moxml-rs#138. Until those land, CLI/MCP report `features.xades`
-false.
+parity directive: the remaining XML Encryption 1.1 arms (AES-GCM/CBC
+content ciphers, AES KeyWrap, ECDH-ES, ML-KEM, content encrypt/decrypt)
+are blocked on owner approval for dependency additions
+(moxml/moxml-rs#137), and XAdES baseline profiles + RenewedDigestsV2 are
+tracked in moxml/moxml-rs#138. Until XAdES lands, CLI/MCP report
+`features.xades` false.
 
 ## Tests
 
