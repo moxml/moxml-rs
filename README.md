@@ -148,6 +148,8 @@ Migrating from libxml2/libxslt or `xmllint`/`xsltproc`? See
 `moxml::capabilities()` (JSON: `cargo run --example capabilities`), the
 same 24-key shape every moxml runtime reports; the generated
 cross-runtime matrix lives in `moxml-testsuite/tests/capability-matrix.json`.
+The feature-by-feature parity audit against moxml-ruby lives in
+[docs/parity.md](docs/parity.md).
 
 ## Unified five-format document model
 
