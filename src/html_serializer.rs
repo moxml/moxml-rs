@@ -453,16 +453,14 @@ fn inject_meta_charset(tokens: Vec<Token>, encoding: &str) -> Vec<Token> {
                     continue;
                 }
             }
-            "EndTag" => {
-                if token.name.eq_ignore_ascii_case("head") && !pending.is_empty() {
-                    out.push(pending.remove(0));
-                    if !meta_found {
-                        out.push(meta_token());
-                    }
-                    out.extend(pending.drain(..));
-                    meta_found = true;
-                    state = "post_head";
+            "EndTag" if token.name.eq_ignore_ascii_case("head") && !pending.is_empty() => {
+                out.push(pending.remove(0));
+                if !meta_found {
+                    out.push(meta_token());
                 }
+                out.append(&mut pending);
+                meta_found = true;
+                state = "post_head";
             }
             _ => {}
         }

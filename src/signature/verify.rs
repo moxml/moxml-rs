@@ -409,25 +409,24 @@ fn verify_one(
 ) -> SignatureResult<SingleVerificationResult> {
     let signature = parse_signature(document, signature_element)?;
     let signature_id = signature.id.clone();
-    let (signature_valid, key_unavailable, mut error) =
-        match verify_signature_value(
-            document,
-            signature_element,
-            &signature,
-            key,
-            key_map,
-            application_context,
-        ) {
-            Ok(SignatureCheck::Valid) => (true, false, None),
-            Ok(SignatureCheck::Invalid) => (false, false, None),
-            Ok(SignatureCheck::KeyUnavailable) => (false, true, None),
-            Ok(SignatureCheck::Incomplete(reason)) => (
-                false,
-                false,
-                Some(SignatureError::Malformed(reason.to_string())),
-            ),
-            Err(e) => (false, false, Some(e)),
-        };
+    let (signature_valid, key_unavailable, mut error) = match verify_signature_value(
+        document,
+        signature_element,
+        &signature,
+        key,
+        key_map,
+        application_context,
+    ) {
+        Ok(SignatureCheck::Valid) => (true, false, None),
+        Ok(SignatureCheck::Invalid) => (false, false, None),
+        Ok(SignatureCheck::KeyUnavailable) => (false, true, None),
+        Ok(SignatureCheck::Incomplete(reason)) => (
+            false,
+            false,
+            Some(SignatureError::Malformed(reason.to_string())),
+        ),
+        Err(e) => (false, false, Some(e)),
+    };
     let mut reference_error: Option<SignatureError> = None;
     let references = if signature_valid {
         if let Some(signed_info) = &signature.signed_info {

@@ -366,10 +366,7 @@ impl<'a> Parser<'a> {
 
     fn skip_ws(&mut self) -> bool {
         let before = self.pos;
-        loop {
-            let Some(c) = self.rest().chars().next() else {
-                break;
-            };
+        while let Some(c) = self.rest().chars().next() {
             let xml_ws = matches!(c, ' ' | '\t' | '\r' | '\n');
             let xml11_ws = self.version_11 && matches!(c, '\u{85}' | '\u{2028}');
             if xml_ws || xml11_ws {

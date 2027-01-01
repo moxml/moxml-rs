@@ -93,10 +93,7 @@ pub fn parse_private_der(der: &[u8]) -> Option<(PqParam, Option<Vec<u8>>)> {
             use ml_dsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
             if let Ok(sk) = slh_dsa::SigningKey::<$ty>::from_pkcs8_der(der) {
                 let vk: &slh_dsa::VerifyingKey<$ty> = sk.as_ref();
-                let pub_der = vk
-                    .to_public_key_der()
-                    .ok()
-                    .map(|d| d.as_bytes().to_vec());
+                let pub_der = vk.to_public_key_der().ok().map(|d| d.as_bytes().to_vec());
                 return Some((PqParam::SlhDsa($param), pub_der));
             }
         }};
@@ -106,10 +103,7 @@ pub fn parse_private_der(der: &[u8]) -> Option<(PqParam, Option<Vec<u8>>)> {
             use ml_dsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
             if let Ok(sk) = ml_dsa::SigningKey::<$ty>::from_pkcs8_der(der) {
                 let vk: &ml_dsa::VerifyingKey<$ty> = sk.as_ref();
-                let pub_der = vk
-                    .to_public_key_der()
-                    .ok()
-                    .map(|d| d.as_bytes().to_vec());
+                let pub_der = vk.to_public_key_der().ok().map(|d| d.as_bytes().to_vec());
                 return Some((PqParam::MlDsa($param), pub_der));
             }
         }};
@@ -178,9 +172,9 @@ pub fn sign(uri: &str, data: &[u8], key: &Key, context: &[u8]) -> SignatureResul
             uri: uri.into(),
         });
     };
-    let (param, private_der) = key.pq_material().ok_or_else(|| {
-        SignatureError::Key("post-quantum signature requires a PQ key".into())
-    })?;
+    let (param, private_der) = key
+        .pq_material()
+        .ok_or_else(|| SignatureError::Key("post-quantum signature requires a PQ key".into()))?;
     if param != expected {
         return Err(SignatureError::Key(format!(
             "{uri} requires {}, got {}",
@@ -258,9 +252,9 @@ pub fn verify(
             uri: uri.into(),
         });
     };
-    let (param, public_der, private_der) = key.pq_material_full().ok_or_else(|| {
-        SignatureError::Key("post-quantum signature requires a PQ key".into())
-    })?;
+    let (param, public_der, private_der) = key
+        .pq_material_full()
+        .ok_or_else(|| SignatureError::Key("post-quantum signature requires a PQ key".into()))?;
     if param != expected {
         return Err(SignatureError::Key(format!(
             "{uri} requires {}, got {}",

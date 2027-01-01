@@ -1,0 +1,271 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://moxml.org/schema/schema-introspection-1.schema.json",
+  "title": "moxml schema introspection document",
+  "description": "Versioned description of the moxml SchemaDescription document (moxml-rs#110, schema moxml.schema-introspection/1) consumed by canon's Schema IR.",
+  "type": "object",
+  "required": ["schema_version", "format"],
+  "properties": {
+    "schema_version": { "const": "moxml.schema-introspection/1" },
+    "format": { "enum": ["xsd", "json-schema", "toml-mapping", "schematron", "dtd"] },
+    "spec_version": { "type": "string" },
+    "source": { "type": "string" },
+    "target_namespace": { "type": "string" },
+    "elements": { "type": "array", "items": { "$ref": "#/$defs/element" } },
+    "types": { "type": "array", "items": { "$ref": "#/$defs/type" } },
+    "attributes": { "type": "array", "items": { "$ref": "#/$defs/attribute" } },
+    "keys": { "type": "array", "items": { "$ref": "#/$defs/key" } },
+    "json_schema": { "$ref": "#/$defs/json_schema_description" },
+    "toml": { "$ref": "#/$defs/toml_mapping" },
+    "schematron": { "$ref": "#/$defs/schematron" }
+  },
+  "$defs": {
+    "source_location": {
+      "type": "object",
+      "required": ["line", "column", "offset"],
+      "properties": {
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 },
+        "offset": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "occurrence": {
+      "type": "object",
+      "required": ["min"],
+      "properties": {
+        "min": { "type": "integer", "minimum": 0 },
+        "max": {}
+      }
+    },
+    "facets": {
+      "type": "object",
+      "properties": {
+        "enumerations": { "type": "array", "items": { "type": "string" } },
+        "patterns": { "type": "array", "items": { "type": "string" } },
+        "min_length": { "type": "integer", "minimum": 0 },
+        "max_length": { "type": "integer", "minimum": 0 },
+        "length": { "type": "integer", "minimum": 0 },
+        "min_inclusive": { "type": "string" },
+        "max_inclusive": { "type": "string" },
+        "min_exclusive": { "type": "string" },
+        "max_exclusive": { "type": "string" },
+        "total_digits": { "type": "integer", "minimum": 0 },
+        "fraction_digits": { "type": "integer", "minimum": 0 },
+        "white_space": { "type": "string" }
+      }
+    },
+    "particle": {
+      "type": "object",
+      "required": ["kind", "occurrence"],
+      "properties": {
+        "kind": { "enum": ["element", "sequence", "choice", "all", "any", "group_ref", "pcdata", "any_content"] },
+        "name": { "type": "string" },
+        "namespace": { "type": "string" },
+        "type_name": { "type": "string" },
+        "occurrence": { "$ref": "#/$defs/occurrence" },
+        "children": { "type": "array", "items": { "$ref": "#/$defs/particle" } },
+        "process_contents": { "enum": ["strict", "lax", "skip"] },
+        "namespace_constraint": { "type": "string" },
+        "documentation": { "type": "string" },
+        "source": { "$ref": "#/$defs/source_location" }
+      }
+    },
+    "wildcard": {
+      "type": "object",
+      "required": ["process_contents"],
+      "properties": {
+        "process_contents": { "enum": ["strict", "lax", "skip"] },
+        "namespace_constraint": { "type": "string" },
+        "source": { "$ref": "#/$defs/source_location" }
+      }
+    },
+    "attribute": {
+      "type": "object",
+      "required": ["name", "required", "facets"],
+      "properties": {
+        "name": { "type": "string" },
+        "namespace": { "type": "string" },
+        "type_name": { "type": "string" },
+        "required": { "type": "boolean" },
+        "default": { "type": "string" },
+        "fixed": { "type": "string" },
+        "facets": { "$ref": "#/$defs/facets" },
+        "documentation": { "type": "string" },
+        "source": { "$ref": "#/$defs/source_location" }
+      }
+    },
+    "element": {
+      "type": "object",
+      "required": ["name", "global", "abstract_", "nillable", "occurrence", "facets", "mixed"],
+      "properties": {
+        "name": { "type": "string" },
+        "namespace": { "type": "string" },
+        "type_name": { "type": "string" },
+        "global": { "type": "boolean" },
+        "abstract_": { "type": "boolean" },
+        "nillable": { "type": "boolean" },
+        "default": { "type": "string" },
+        "fixed": { "type": "string" },
+        "substitution_group": { "type": "string" },
+        "occurrence": { "$ref": "#/$defs/occurrence" },
+        "facets": { "$ref": "#/$defs/facets" },
+        "attributes": { "type": "array", "items": { "$ref": "#/$defs/attribute" } },
+        "content": { "$ref": "#/$defs/particle" },
+        "any_attribute": { "$ref": "#/$defs/wildcard" },
+        "mixed": { "type": "boolean" },
+        "documentation": { "type": "string" },
+        "source": { "$ref": "#/$defs/source_location" }
+      }
+    },
+    "type": {
+      "type": "object",
+      "required": ["name", "kind", "facets", "mixed"],
+      "properties": {
+        "name": { "type": "string" },
+        "namespace": { "type": "string" },
+        "kind": { "enum": ["simple", "complex"] },
+        "base": { "type": "string" },
+        "facets": { "$ref": "#/$defs/facets" },
+        "attributes": { "type": "array", "items": { "$ref": "#/$defs/attribute" } },
+        "content": { "$ref": "#/$defs/particle" },
+        "any_attribute": { "$ref": "#/$defs/wildcard" },
+        "mixed": { "type": "boolean" },
+        "documentation": { "type": "string" },
+        "source": { "$ref": "#/$defs/source_location" }
+      }
+    },
+    "key": {
+      "type": "object",
+      "required": ["kind", "name", "selector"],
+      "properties": {
+        "kind": { "enum": ["key", "unique", "keyref"] },
+        "name": { "type": "string" },
+        "selector": { "type": "string" },
+        "fields": { "type": "array", "items": { "type": "string" } },
+        "refer": { "type": "string" },
+        "source": { "$ref": "#/$defs/source_location" }
+      }
+    },
+    "json_schema_node": {
+      "type": "object",
+      "properties": {
+        "types": { "type": "array", "items": { "type": "string" } },
+        "properties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "required", "schema"],
+            "properties": {
+              "name": { "type": "string" },
+              "required": { "type": "boolean" },
+              "schema": { "$ref": "#/$defs/json_schema_node" }
+            }
+          }
+        },
+        "required": { "type": "array", "items": { "type": "string" } },
+        "enum_values": { "type": "array" },
+        "const_value": {},
+        "default": {},
+        "format": { "type": "string" },
+        "pattern": { "type": "string" },
+        "min_length": { "type": "integer", "minimum": 0 },
+        "max_length": { "type": "integer", "minimum": 0 },
+        "minimum": { "type": "number" },
+        "maximum": { "type": "number" },
+        "exclusive_minimum": { "type": "number" },
+        "exclusive_maximum": { "type": "number" },
+        "multiple_of": { "type": "number" },
+        "min_items": { "type": "integer", "minimum": 0 },
+        "max_items": { "type": "integer", "minimum": 0 },
+        "unique_items": { "type": "boolean" },
+        "min_properties": { "type": "integer", "minimum": 0 },
+        "max_properties": { "type": "integer", "minimum": 0 },
+        "items": { "$ref": "#/$defs/json_schema_node" },
+        "prefix_items": { "type": "array", "items": { "$ref": "#/$defs/json_schema_node" } },
+        "contains": { "$ref": "#/$defs/json_schema_node" },
+        "min_contains": { "type": "integer", "minimum": 0 },
+        "max_contains": { "type": "integer", "minimum": 0 },
+        "ref_target": { "type": "string" },
+        "dynamic_ref": { "type": "string" },
+        "additional_properties_allowed": { "type": "boolean" },
+        "additional_properties_schema": { "$ref": "#/$defs/json_schema_node" },
+        "unevaluated_properties_allowed": { "type": "boolean" },
+        "unevaluated_properties_schema": { "$ref": "#/$defs/json_schema_node" },
+        "all_of": { "type": "array", "items": { "$ref": "#/$defs/json_schema_node" } },
+        "any_of": { "type": "array", "items": { "$ref": "#/$defs/json_schema_node" } },
+        "one_of": { "type": "array", "items": { "$ref": "#/$defs/json_schema_node" } },
+        "not": { "$ref": "#/$defs/json_schema_node" },
+        "content_encoding": { "type": "string" },
+        "content_media_type": { "type": "string" }
+      }
+    },
+    "json_schema_description": {
+      "type": "object",
+      "required": ["spec_version", "root"],
+      "properties": {
+        "spec_version": { "type": "string" },
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "root": { "$ref": "#/$defs/json_schema_node" },
+        "definitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "schema"],
+            "properties": {
+              "name": { "type": "string" },
+              "schema": { "$ref": "#/$defs/json_schema_node" }
+            }
+          }
+        }
+      }
+    },
+    "toml_mapping": {
+      "type": "object",
+      "required": ["spec_version", "inferred_schema"],
+      "properties": {
+        "spec_version": { "type": "string" },
+        "inferred_schema": { "type": "object" }
+      }
+    },
+    "schematron": {
+      "type": "object",
+      "required": ["query_binding"],
+      "properties": {
+        "title": { "type": "string" },
+        "schema_id": { "type": "string" },
+        "default_phase": { "type": "string" },
+        "query_binding": { "type": "string" },
+        "namespaces": { "type": "object" },
+        "patterns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule_count"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "documents": { "type": "string" },
+              "active": { "type": "boolean" },
+              "is_a": { "type": "string" },
+              "rule_count": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "phases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "let_count"],
+            "properties": {
+              "id": { "type": "string" },
+              "active_patterns": { "type": "array", "items": { "type": "string" } },
+              "let_count": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

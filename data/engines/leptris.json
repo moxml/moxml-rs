@@ -1,0 +1,56 @@
+{
+  "schema": "moxml.engine-manifest/1",
+  "name": "leptris",
+  "implementation": "c",
+  "spi_version": 1,
+  "abi_version": 1,
+  "engine_version_min": "1.10.6",
+  "crate_name": "leptris",
+  "formats": [
+    {
+      "format": "xml",
+      "spec": "XML 1.0 (Fifth Edition)",
+      "spec_version": "1.0",
+      "features": [
+        "parse",
+        "serialize",
+        "xpath",
+        "c14n",
+        "xsd",
+        "xsd-1.1",
+        "relaxng",
+        "schematron",
+        "xslt",
+        "xquery",
+        "sax",
+        "source-positions"
+      ]
+    },
+    {
+      "format": "html",
+      "spec": "WHATWG HTML",
+      "spec_version": "living",
+      "features": ["parse", "serialize", "html4-compat"]
+    }
+  ],
+  "features": [
+    "dom",
+    "xpath",
+    "c14n",
+    "xsd",
+    "relaxng",
+    "schematron",
+    "xslt",
+    "xquery",
+    "sax",
+    "xml-diff",
+    "entity-limits",
+    "reject-doctype"
+  ],
+  "limits": {
+    "max_depth_default": 256,
+    "max_entity_expansion_default": 1048576,
+    "max_input_bytes": 0
+  },
+  "corpus_tag": null
+}

@@ -1,0 +1,30 @@
+{
+  "schema": "moxml.engine-manifest/1",
+  "name": "reference",
+  "implementation": "rust",
+  "spi_version": 1,
+  "abi_version": 1,
+  "engine_version_min": "0.1.0",
+  "crate_name": "moxml",
+  "formats": [
+    {
+      "format": "xml",
+      "spec": "XML 1.0 (Fifth Edition)",
+      "spec_version": "1.0",
+      "features": ["parse", "serialize", "source-spans", "entity-limits", "reject-doctype"]
+    }
+  ],
+  "features": [
+    "dom",
+    "diagnostics",
+    "source-spans",
+    "entity-limits",
+    "reject-doctype"
+  ],
+  "limits": {
+    "max_depth_default": 256,
+    "max_entity_expansion_default": 1048576,
+    "max_input_bytes": 0
+  },
+  "corpus_tag": null
+}

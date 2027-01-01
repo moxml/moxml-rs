@@ -1,6 +1,6 @@
 [package]
 name = "moxml"
-version = "0.1.27"
+version = "0.1.28"
 edition = "2021"
 rust-version = "1.87"
 description = "The moxml processing model — Rust implementation and full interface for leptris-rs, yeptris-rs and teptris-rs"
@@ -25,6 +25,7 @@ teptris-engine = []
 [dependencies]
 regex = "1"
 quick-xml = { version = "0.36", optional = true }
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 encoding_rs = "0.8"
 sha2 = { version = "0.10", features = ["oid"] }

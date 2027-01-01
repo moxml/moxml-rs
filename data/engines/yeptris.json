@@ -1,0 +1,73 @@
+{
+  "schema": "moxml.engine-manifest/1",
+  "name": "yeptris",
+  "implementation": "c",
+  "spi_version": 1,
+  "abi_version": 1,
+  "engine_version_min": "0.6.113",
+  "crate_name": "yeptris",
+  "formats": [
+    {
+      "format": "json",
+      "spec": "JSON",
+      "spec_version": "RFC 8259",
+      "features": ["parse", "serialize", "tape", "plan", "events"]
+    },
+    {
+      "format": "yaml",
+      "spec": "YAML",
+      "spec_version": "1.2",
+      "features": [
+        "parse",
+        "serialize",
+        "multi-document",
+        "events",
+        "anchors",
+        "aliases",
+        "tags",
+        "merge-keys",
+        "spans"
+      ]
+    },
+    {
+      "format": "cbor",
+      "spec": "CBOR",
+      "spec_version": "RFC 8949",
+      "features": ["decode", "encode", "deterministic"]
+    },
+    {
+      "format": "toml",
+      "spec": "TOML",
+      "spec_version": "1.0.0",
+      "features": ["parse", "serialize"]
+    },
+    {
+      "format": "json-schema",
+      "spec": "JSON Schema",
+      "spec_version": "2020-12",
+      "features": ["compile", "validate", "annotations"]
+    },
+    {
+      "format": "jmespath",
+      "spec": "JMESPath",
+      "spec_version": "1.0",
+      "features": ["compile", "evaluate"]
+    }
+  ],
+  "features": [
+    "json",
+    "yaml",
+    "cbor",
+    "toml",
+    "json-schema",
+    "jmespath",
+    "events",
+    "streaming",
+    "spans"
+  ],
+  "limits": {
+    "max_depth_default": 0,
+    "max_documents": 0
+  },
+  "corpus_tag": null
+}

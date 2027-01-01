@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use moxml::document::Document;
-use moxml::signature::{
-    sign_and_attach, verify_with_context, Key, SignOptions, VerificationCode,
-};
+use moxml::signature::{sign_and_attach, verify_with_context, Key, SignOptions, VerificationCode};
 use serde_json::Value;
 
 fn fixtures() -> PathBuf {
@@ -40,7 +38,10 @@ fn context_hex(v: &Value) -> Option<Vec<u8>> {
     })
 }
 
-fn verify_fixture(v: &Value, prims: &HashMap<String, Value>) -> moxml::signature::VerificationResult {
+fn verify_fixture(
+    v: &Value,
+    prims: &HashMap<String, Value>,
+) -> moxml::signature::VerificationResult {
     let xml = std::fs::read_to_string(fixtures().join(v["file"].as_str().unwrap())).unwrap();
     let doc = Document::parse(xml.as_bytes()).unwrap();
     let pem = prims[v["primitive_id"].as_str().unwrap()]["public_key_pem"]
@@ -118,9 +119,7 @@ fn rejects_wrong_key_and_wrong_application_context() {
     let good_pem = prims["ml-dsa-44-786d6c736563"]["public_key_pem"]
         .as_str()
         .unwrap();
-    let wrong_pem = prims["ml-dsa-65-empty"]["public_key_pem"]
-        .as_str()
-        .unwrap();
+    let wrong_pem = prims["ml-dsa-65-empty"]["public_key_pem"].as_str().unwrap();
     let good = Key::from_pem(good_pem).unwrap();
     let wrong = Key::from_pem(wrong_pem).unwrap();
 

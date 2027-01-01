@@ -41,6 +41,9 @@ pub enum Error {
     RelaxNg(String),
     /// Schematron schema compilation or validation failed.
     Schematron(String),
+    /// Engine selection or an engine contract check failed (the engine
+    /// registry, moxml-rs#106).
+    Engine(String),
 }
 
 impl Error {
@@ -84,6 +87,7 @@ impl fmt::Display for Error {
             Error::Xslt(m) => write!(f, "XSLT error: {m}"),
             Error::RelaxNg(m) => write!(f, "RELAX NG error: {m}"),
             Error::Schematron(m) => write!(f, "Schematron error: {m}"),
+            Error::Engine(m) => write!(f, "engine error: {m}"),
         }
     }
 }

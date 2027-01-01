@@ -3,10 +3,10 @@
 //! Mirrors Ruby's `Moxml::Signature` model/serializer/parser/signer/
 //! verifier flow with explicit key material.
 
+pub mod context_policy;
 mod key;
 mod model;
 pub mod pq;
-pub mod context_policy;
 
 pub use key::{EcdsaCurve, EcdsaMaterial, Key};
 pub use model::*;
@@ -85,9 +85,8 @@ mod crypto;
 mod verify;
 
 pub use verify::{
-    verify, verify_with_context, verify_with_key_map, verify_with_key_map_and_context,
-    Coverage, ReferenceResult, SingleVerificationResult, VerificationCode,
-    VerificationResult,
+    verify, verify_with_context, verify_with_key_map, verify_with_key_map_and_context, Coverage,
+    ReferenceResult, SingleVerificationResult, VerificationCode, VerificationResult,
 };
 
 /// Options for signing a document.

@@ -1,0 +1,29 @@
+{
+  "schema": "moxml.engine-manifest/1",
+  "name": "teptris",
+  "implementation": "c",
+  "spi_version": 1,
+  "abi_version": 1,
+  "engine_version_min": "0.3.40",
+  "crate_name": "teptris",
+  "formats": [
+    {
+      "format": "toml",
+      "spec": "TOML",
+      "spec_version": "1.1",
+      "features": [
+        "parse",
+        "serialize",
+        "sourcemap",
+        "format-preserving",
+        "diagnostics",
+        "toml-1.0-strict"
+      ]
+    }
+  ],
+  "features": ["dom", "sourcemap", "diagnostics", "format-preserving-edit"],
+  "limits": {
+    "max_depth_default": 0
+  },
+  "corpus_tag": null
+}

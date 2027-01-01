@@ -18,29 +18,43 @@ pub mod c14n;
 pub mod c14n_extra;
 pub mod capabilities;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod cbor;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod css;
 pub mod document;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dtd;
 pub mod entity_registry;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod extension;
 pub mod html_encoding;
 pub mod html_serializer;
 pub mod html_tokenizer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod introspection;
+pub mod jsonld;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod jsonschema;
 pub mod lexical;
 pub mod materializer;
+pub mod package;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pipeline;
 pub mod plan;
+pub mod rdf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reader;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod reference;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sax;
+pub mod shacl;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod signature;
 #[cfg(feature = "strict-admission")]
 pub mod strict_admission;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod toml_schema;
 pub mod wildcard;
 pub mod xml_emitter;
 pub mod xml_utils;
@@ -49,6 +63,8 @@ pub mod xsd;
 pub mod xsd_constraints;
 pub mod xsd_regex;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod engine_registry;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod formats;
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,6 +86,8 @@ pub mod unified;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod xslt;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine_registry::engines;
 #[cfg(not(target_arch = "wasm32"))]
 pub use formats::engines::{leptris, teptris, yeptris};
 #[cfg(not(target_arch = "wasm32"))]

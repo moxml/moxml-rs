@@ -97,6 +97,7 @@ pub const LEPTRIS_NODE_TYPE_DOCUMENT: c_int = 9;
 pub const LEPTRIS_NODE_TYPE_ENTITY_REF: c_int = 10;
 
 extern "C" {
+    pub fn leptris_version_components(major: *mut c_int, minor: *mut c_int, patch: *mut c_int);
     pub fn leptris_parse_string(
         xml: *const c_char,
         length: usize,
@@ -301,4 +302,31 @@ pub unsafe fn doc_error(doc: *mut LeptrisDocument) -> String {
 /// reason onto the source document), `None` otherwise.
 pub unsafe fn doc_error_opt(doc: *mut LeptrisDocument) -> Option<String> {
     cstr_to_string(leptris_document_last_error(doc)).filter(|message| !message.is_empty())
+}
+
+// ---- DTD validation (leptris/dtd.h) --------------------------------------
+
+#[repr(C)]
+pub struct LeptrisDtd {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct LeptrisDtdError {
+    pub message: *mut c_char,
+    pub element_name: *mut c_char,
+    pub line: c_int,
+    pub column: c_int,
+}
+
+extern "C" {
+    pub fn leptris_dtd_parse(dtd_content: *const c_char, len: usize) -> *mut LeptrisDtd;
+    pub fn leptris_document_get_dtd(doc: *mut LeptrisDocument) -> *mut LeptrisDtd;
+    pub fn leptris_dtd_validate(
+        doc: *mut LeptrisDocument,
+        dtd: *mut LeptrisDtd,
+        error: *mut LeptrisDtdError,
+    ) -> c_int;
+    pub fn leptris_dtd_free(dtd: *mut LeptrisDtd);
+    pub fn leptris_dtd_error_free(error: *mut LeptrisDtdError);
 }

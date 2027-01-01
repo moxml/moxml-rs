@@ -131,7 +131,9 @@ impl std::fmt::Debug for Key {
                     }
                 )
             }
-            Key::Pq { param, private_der, .. } => write!(
+            Key::Pq {
+                param, private_der, ..
+            } => write!(
                 f,
                 "Key::Pq({}, {})",
                 param.uri(),
@@ -173,6 +175,8 @@ fn decode_pem(pem: &str) -> Result<(String, Vec<u8>), SignatureError> {
 fn bytes_to_biguint(bytes: &[u8]) -> dsa::BigUint {
     dsa::BigUint::from_bytes_be(bytes)
 }
+
+type PqMaterial<'a> = (PqParam, Option<&'a [u8]>, Option<&'a [u8]>);
 
 impl Key {
     /// A shared secret for HMAC signature methods.
@@ -543,27 +547,19 @@ impl Key {
     pub(crate) fn pq_material(&self) -> Option<(PqParam, Option<&[u8]>)> {
         match self {
             Key::Pq {
-                param,
-                private_der,
-                ..
+                param, private_der, ..
             } => Some((*param, private_der.as_deref())),
             _ => None,
         }
     }
 
-    pub(crate) fn pq_material_full(
-        &self,
-    ) -> Option<(PqParam, Option<&[u8]>, Option<&[u8]>)> {
+    pub(crate) fn pq_material_full(&self) -> Option<PqMaterial<'_>> {
         match self {
             Key::Pq {
                 param,
                 public_der,
                 private_der,
-            } => Some((
-                *param,
-                public_der.as_deref(),
-                private_der.as_deref(),
-            )),
+            } => Some((*param, public_der.as_deref(), private_der.as_deref())),
             _ => None,
         }
     }
