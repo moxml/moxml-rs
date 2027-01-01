@@ -43,6 +43,7 @@ a new file or exceeds the audited per-file line counts below.
 
 | File | Audited `unsafe` lines | Purpose |
 | --- | ---: | --- |
+| `src/formats/json.rs` | 7 | JSON5 lenient route, JSON number/string printer and document serialization FFI (yeptris C ABI) |
 | `src/leptris_ffi.rs` | 3 | C type declarations and C-string/error helpers |
 | `src/native_raw.rs` | 3 | Raw parsed-document wrapper (parse/free) |
 | `src/document/leptris_engine.rs` | 3 | HTML parse and DOCTYPE extraction guard |
