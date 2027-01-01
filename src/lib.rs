@@ -24,6 +24,8 @@ pub mod css;
 pub mod document;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dtd;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod encryption;
 pub mod entity_registry;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod extension;

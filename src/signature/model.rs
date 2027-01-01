@@ -426,7 +426,7 @@ fn parse_key_value(doc: &Document, elem: NodeId) -> DocResult<KeyValue> {
     Ok(kv)
 }
 
-fn parse_key_info(doc: &Document, elem: NodeId) -> DocResult<KeyInfo> {
+pub(crate) fn parse_key_info(doc: &Document, elem: NodeId) -> DocResult<KeyInfo> {
     let key_name = child_in_ns(doc, elem, "KeyName", DSIG_NS)?.map(|e| text_of(doc, e));
     let x509_data = child_in_ns(doc, elem, "X509Data", DSIG_NS)?
         .map(|e| parse_x509_data(doc, e))
@@ -611,11 +611,24 @@ pub fn serialize_signed_info(si: &SignedInfo) -> SignatureResult<Document> {
     Ok(doc)
 }
 
-fn build_key_info(doc: &mut Document, parent: NodeId, key_info: &KeyInfo) -> DocResult<()> {
+pub(crate) fn build_key_info_node(
+    doc: &mut Document,
+    parent: NodeId,
+    key_info: &KeyInfo,
+) -> DocResult<NodeId> {
     let el = append_ds(doc, parent, "KeyInfo")?;
     if let Some(v) = &key_info.id {
         set_attr(doc, el, "Id", v)?;
     }
+    append_key_info_children(doc, el, key_info)?;
+    Ok(el)
+}
+
+pub(crate) fn append_key_info_children(
+    doc: &mut Document,
+    el: NodeId,
+    key_info: &KeyInfo,
+) -> DocResult<()> {
     if let Some(name) = &key_info.key_name {
         let kn = append_ds(doc, el, "KeyName")?;
         append_text(doc, kn, name)?;
@@ -699,6 +712,10 @@ fn build_key_info(doc: &mut Document, parent: NodeId, key_info: &KeyInfo) -> Doc
         }
     }
     Ok(())
+}
+
+fn build_key_info(doc: &mut Document, parent: NodeId, key_info: &KeyInfo) -> DocResult<()> {
+    build_key_info_node(doc, parent, key_info).map(|_| ())
 }
 
 /// Serializes a model into a standalone `ds:Signature` document.
