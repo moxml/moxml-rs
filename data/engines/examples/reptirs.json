@@ -1,0 +1,54 @@
+{
+  "schema": "moxml.engine-manifest/1",
+  "name": "reptirs",
+  "implementation": "rust",
+  "spi_version": 1,
+  "abi_version": 1,
+  "engine_version_min": "0.1.0",
+  "crate_name": "reptirs",
+  "formats": [
+    {
+      "format": "rdf",
+      "spec": "RDF",
+      "spec_version": "1.2",
+      "features": [
+        "dataset",
+        "terms",
+        "triple-terms",
+        "directional-language-tags",
+        "quads",
+        "named-graphs",
+        "n-quads",
+        "n-triples",
+        "turtle",
+        "trig",
+        "rdf-xml",
+        "streaming",
+        "spans"
+      ]
+    },
+    {
+      "format": "jsonld",
+      "spec": "JSON-LD",
+      "spec_version": "1.1/1.2",
+      "features": ["expansion", "to-rdf", "context-processing", "document-loader-policy"]
+    },
+    {
+      "format": "shacl",
+      "spec": "SHACL",
+      "spec_version": "1.0",
+      "features": ["validation", "introspection", "shapes"]
+    },
+    {
+      "format": "shex",
+      "spec": "ShEx",
+      "spec_version": "2.1",
+      "features": ["validation", "introspection", "shapes"]
+    }
+  ],
+  "features": ["rdf", "jsonld", "shacl", "shex", "introspection", "streaming", "spans"],
+  "limits": {
+    "max_depth_default": 0
+  },
+  "corpus_tag": null
+}

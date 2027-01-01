@@ -19,6 +19,7 @@
 
 pub mod dispositions;
 pub mod dump;
+pub mod engine_swap;
 pub mod harness;
 pub mod mutate;
 pub mod normalize;

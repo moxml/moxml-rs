@@ -761,9 +761,15 @@ impl Document {
         Document::parse_with(xml, &ParserPolicy::default())
     }
 
-    /// Parses under an explicit policy.
+    /// Parses under an explicit policy with the XML backend selected by
+    /// the engine registry (`MOXML_ENGINE_XML` overrides the default;
+    /// moxml-rs#106).
     pub fn parse_with(xml: &[u8], policy: &ParserPolicy) -> Result<Document> {
-        ReferenceEngine.parse(xml, policy)
+        match crate::engine_registry::selected_xml_backend() {
+            Ok(crate::engine_registry::XmlBackend::Leptris) => LeptrisEngine.parse(xml, policy),
+            Ok(crate::engine_registry::XmlBackend::Reference) => ReferenceEngine.parse(xml, policy),
+            Err(error) => Err(Error::Engine(error.to_string())),
+        }
     }
 
     /// Serializes with default options (no declaration, no indent).
@@ -772,7 +778,13 @@ impl Document {
     }
 
     pub fn to_xml_with(&self, opts: &SerializeOptions) -> Result<String> {
-        ReferenceEngine.serialize(self, opts)
+        match crate::engine_registry::selected_xml_backend() {
+            Ok(crate::engine_registry::XmlBackend::Leptris) => LeptrisEngine.serialize(self, opts),
+            Ok(crate::engine_registry::XmlBackend::Reference) => {
+                ReferenceEngine.serialize(self, opts)
+            }
+            Err(error) => Err(Error::Engine(error.to_string())),
+        }
     }
 
     // -- canonicalization (c14n) ---------------------------------------

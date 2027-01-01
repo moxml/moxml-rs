@@ -88,6 +88,7 @@ pub const LEPTRIS_NODE_TYPE_DOCUMENT: c_int = 9;
 pub const LEPTRIS_NODE_TYPE_ENTITY_REF: c_int = 10;
 
 extern "C" {
+    pub fn leptris_version_components(major: *mut c_int, minor: *mut c_int, patch: *mut c_int);
     pub fn leptris_parse_string(
         xml: *const c_char,
         length: usize,
