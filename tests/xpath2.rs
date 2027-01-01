@@ -114,9 +114,19 @@ fn functions_and_comparisons() {
         evaluate(&doc, "string-join(//a, ',')", &ns()).unwrap(),
         XPath2Result::Item(XPath2Item::String("1,2".into()))
     );
+    // The linked engine build on Windows omits the regex engine (#686
+    // family); regex-backed XPath 2.0 functions report a typed error
+    // there instead of a boolean.
+    let matches = evaluate(&doc, "matches('abc', 'b')", &ns());
+    #[cfg(not(windows))]
     assert_eq!(
-        evaluate(&doc, "matches('abc', 'b')", &ns()).unwrap(),
+        matches.unwrap(),
         XPath2Result::Item(XPath2Item::Boolean(true))
+    );
+    #[cfg(windows)]
+    assert!(
+        matches!(matches, Err(moxml::document::Error::XPath(ref m)) if m.contains("Regex functions unavailable")),
+        "{matches:?}"
     );
     assert_eq!(
         evaluate(&doc, "upper-case('x')", &ns()).unwrap(),
