@@ -18,6 +18,7 @@
 //! ([`Document::parse_html`], [`Document::parse_html4`],
 //! [`Document::to_html`]). See `docs/native-document.md`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -278,6 +279,99 @@ impl Attribute {
             value: value.into(),
         }
     }
+}
+
+/// A borrowed view of a (non-`xmlns`) attribute.
+///
+/// Every field borrows from the document arena: reading an attribute through
+/// [`Document::attributes_ref`] / [`Document::attribute_ref`] allocates
+/// nothing. Qualify the name with [`AttributeRef::qualified`] where needed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttributeRef<'a> {
+    /// Namespace prefix, when the attribute is prefixed.
+    pub prefix: Option<&'a str>,
+    /// Local name.
+    pub local: &'a str,
+    /// Resolved namespace URI, when the attribute is in a namespace.
+    pub namespace: Option<&'a str>,
+    /// Decoded attribute value.
+    pub value: &'a str,
+}
+
+impl<'a> AttributeRef<'a> {
+    /// The qualified name (`prefix:local`, or `local` when unprefixed).
+    ///
+    /// Borrowed for an unprefixed attribute; an owned `String` is built only
+    /// for a prefixed name (the stored prefix and local name are separate).
+    pub fn qualified(&self) -> Cow<'a, str> {
+        match self.prefix {
+            Some(prefix) => Cow::Owned(format!("{prefix}:{}", self.local)),
+            None => Cow::Borrowed(self.local),
+        }
+    }
+
+    fn from_attribute(attribute: &'a Attribute) -> AttributeRef<'a> {
+        AttributeRef {
+            prefix: attribute.name.prefix.as_deref(),
+            local: attribute.name.local.as_str(),
+            namespace: attribute.name.namespace.as_deref(),
+            value: attribute.value.as_str(),
+        }
+    }
+}
+
+/// Borrowed iterator over an element's attributes in document order
+/// (`xmlns` declarations are not attributes and are not yielded).
+///
+/// Returned by [`Document::attributes_ref`]; yields [`AttributeRef`] values
+/// that borrow the document with no per-attribute allocation.
+#[derive(Debug, Clone)]
+pub struct AttributesRef<'a> {
+    inner: std::slice::Iter<'a, Attribute>,
+}
+
+impl<'a> Iterator for AttributesRef<'a> {
+    type Item = AttributeRef<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next().map(AttributeRef::from_attribute)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.inner.size_hint()
+    }
+}
+
+impl<'a> DoubleEndedIterator for AttributesRef<'a> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.inner.next_back().map(AttributeRef::from_attribute)
+    }
+}
+
+impl<'a> ExactSizeIterator for AttributesRef<'a> {}
+
+impl<'a> std::iter::FusedIterator for AttributesRef<'a> {}
+
+/// Whether `q`'s qualified spelling equals `name` (no allocation).
+fn qualified_name_matches(q: &QName, name: &str) -> bool {
+    match q.prefix.as_deref() {
+        Some(prefix) => name
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(|local| local == q.local),
+        None => name == q.local,
+    }
+}
+
+/// The attribute lookup rule of [`Document::attribute`]: qualified name or,
+/// for a name without a colon, bare local name (no allocation).
+fn attribute_name_matches(q: &QName, name: &str) -> bool {
+    qualified_name_matches(q, name) || (!name.contains(':') && q.local == name)
+}
+
+/// Borrows `source[range]` when the range is in bounds and valid UTF-8.
+fn utf8_source_slice(source: &[u8], range: Range<usize>) -> Option<&str> {
+    std::str::from_utf8(source.get(range)?).ok()
 }
 
 /// A namespace declaration (`xmlns` / `xmlns:p`) on an element.
@@ -1223,36 +1317,80 @@ impl Document {
     /// The Ruby-model node name: the bare element name, the PI target, the
     /// entity name, or the node-kind name (`text`, `cdata`, `comment`).
     pub fn node_name(&self, id: NodeId) -> Result<String> {
+        Ok(self.node_name_ref(id)?.to_string())
+    }
+
+    /// Borrowed form of [`Document::node_name`]: the returned slice points
+    /// into the document arena (no allocation).
+    pub fn node_name_ref(&self, id: NodeId) -> Result<&str> {
         Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
-            Node::Element(e) => e.name.local.clone(),
-            Node::Text(_) => "text".into(),
-            Node::CData(_) => "cdata".into(),
-            Node::Comment(_) => "comment".into(),
-            Node::Pi { target, .. } => target.clone(),
-            Node::EntityReference(name) => name.clone(),
+            Node::Element(e) => e.name.local.as_str(),
+            Node::Text(_) => "text",
+            Node::CData(_) => "cdata",
+            Node::Comment(_) => "comment",
+            Node::Pi { target, .. } => target.as_str(),
+            Node::EntityReference(name) => name.as_str(),
         })
     }
 
     /// The node's own content (descendant character data for elements).
     pub fn content(&self, id: NodeId) -> Result<String> {
+        Ok(self.content_ref(id)?.into_owned())
+    }
+
+    /// Borrowed form of [`Document::content`].
+    ///
+    /// Leaf content (Text, CDATA, Comment, PI data) is borrowed from the
+    /// arena and never allocates; an element's concatenated descendant text
+    /// is borrowed when it comes from a single Text/CDATA descendant, and
+    /// owned only when several descendant runs must be joined (or when the
+    /// element has no descendant text: an empty borrowed slice). The value
+    /// is always identical to [`Document::content`].
+    pub fn content_ref(&self, id: NodeId) -> Result<Cow<'_, str>> {
         match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
-            Node::Element(_) => self.descendant_text(id),
-            Node::Text(t) | Node::CData(t) | Node::Comment(t) => Ok(t.clone()),
-            Node::Pi { data, .. } => Ok(data.clone()),
-            Node::EntityReference(_) => Ok(String::new()),
+            Node::Element(_) => self.descendant_text_ref(id),
+            Node::Text(t) | Node::CData(t) | Node::Comment(t) => Ok(Cow::Borrowed(t.as_str())),
+            Node::Pi { data, .. } => Ok(Cow::Borrowed(data.as_str())),
+            Node::EntityReference(_) => Ok(Cow::Borrowed("")),
         }
     }
 
     /// Concatenated descendant character data (Text, CDATA and preserved
     /// entity references), document order, iterative.
     pub fn descendant_text(&self, id: NodeId) -> Result<String> {
-        self.node_exists(id)?;
-        let mut out = String::new();
+        Ok(self.descendant_text_ref(id)?.into_owned())
+    }
+
+    /// Borrowed form of [`Document::descendant_text`].
+    ///
+    /// Returns `Cow::Borrowed` when the descendant character data is empty or
+    /// held in a single Text/CDATA node (including a leaf Text/CDATA node
+    /// itself); `Cow::Owned` is returned only when two or more descendant
+    /// Text/CDATA nodes must be concatenated. The value is always identical
+    /// to [`Document::descendant_text`].
+    pub fn descendant_text_ref(&self, id: NodeId) -> Result<Cow<'_, str>> {
+        match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
+            Node::Text(t) | Node::CData(t) => return Ok(Cow::Borrowed(t.as_str())),
+            Node::Element(_) => {}
+            _ => return Ok(Cow::Borrowed("")),
+        }
+        let mut owned: Option<String> = None;
+        let mut first: Option<&str> = None;
         let mut stack = vec![id];
         while let Some(current) = stack.pop() {
             match &self.nodes[current.0] {
-                Node::Text(t) | Node::CData(t) => out.push_str(t),
-                Node::EntityReference(_) => {}
+                Node::Text(t) | Node::CData(t) => {
+                    if let Some(out) = owned.as_mut() {
+                        out.push_str(t);
+                    } else if let Some(head) = first {
+                        let mut out = String::with_capacity(head.len() + t.len());
+                        out.push_str(head);
+                        out.push_str(t);
+                        owned = Some(out);
+                    } else {
+                        first = Some(t.as_str());
+                    }
+                }
                 Node::Element(e) => {
                     for child in e.children.iter().rev() {
                         stack.push(*child);
@@ -1261,7 +1399,10 @@ impl Document {
                 _ => {}
             }
         }
-        Ok(out)
+        Ok(match owned {
+            Some(out) => Cow::Owned(out),
+            None => Cow::Borrowed(first.unwrap_or("")),
+        })
     }
 
     pub fn previous_sibling(&self, id: NodeId) -> Result<Option<NodeId>> {
@@ -1293,22 +1434,37 @@ impl Document {
     }
 
     pub fn local_name(&self, id: NodeId) -> Result<String> {
-        Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
-            Node::Element(e) => e.name.local.clone(),
-            _ => self.node_name(id)?,
-        })
+        Ok(self.local_name_ref(id)?.to_string())
+    }
+
+    /// Borrowed form of [`Document::local_name`].
+    pub fn local_name_ref(&self, id: NodeId) -> Result<&str> {
+        match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
+            Node::Element(e) => Ok(e.name.local.as_str()),
+            _ => self.node_name_ref(id),
+        }
     }
 
     pub fn prefix(&self, id: NodeId) -> Result<Option<String>> {
+        Ok(self.prefix_ref(id)?.map(str::to_string))
+    }
+
+    /// Borrowed form of [`Document::prefix`].
+    pub fn prefix_ref(&self, id: NodeId) -> Result<Option<&str>> {
         Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
-            Node::Element(e) => e.name.prefix.clone(),
+            Node::Element(e) => e.name.prefix.as_deref(),
             _ => None,
         })
     }
 
     pub fn namespace_uri(&self, id: NodeId) -> Result<Option<String>> {
+        Ok(self.namespace_uri_ref(id)?.map(str::to_string))
+    }
+
+    /// Borrowed form of [`Document::namespace_uri`].
+    pub fn namespace_uri_ref(&self, id: NodeId) -> Result<Option<&str>> {
         Ok(match self.nodes.get(id.0).ok_or(Error::InvalidNode)? {
-            Node::Element(e) => e.name.namespace.as_deref().map(str::to_string),
+            Node::Element(e) => e.name.namespace.as_deref(),
             _ => None,
         })
     }
@@ -1360,8 +1516,19 @@ impl Document {
         let found = e
             .attributes
             .iter()
-            .find(|a| a.name.qualified() == name || (!name.contains(':') && a.name.local == name));
+            .find(|a| attribute_name_matches(&a.name, name));
         Ok(found.cloned())
+    }
+
+    /// Borrowed lookup of an attribute by qualified or bare local name
+    /// (namespace declarations excluded), using the same first-match rule as
+    /// [`Document::attribute`]. Allocates nothing.
+    pub fn attribute_ref(&self, id: NodeId, name: &str) -> Result<Option<AttributeRef<'_>>> {
+        let e = self.element(id)?;
+        Ok(e.attributes
+            .iter()
+            .find(|a| attribute_name_matches(&a.name, name))
+            .map(AttributeRef::from_attribute))
     }
 
     /// The attribute `(name, value)` pairs in document order.
@@ -1374,11 +1541,30 @@ impl Document {
             .collect())
     }
 
+    /// Borrowed form of [`Document::attribute_pairs`]: `(name, value)` pairs
+    /// in document order. Values are borrowed; a qualified name is borrowed
+    /// when the attribute is unprefixed and owned only when prefixed.
+    pub fn attribute_pairs_ref(&self, id: NodeId) -> Result<Vec<(Cow<'_, str>, &str)>> {
+        Ok(self
+            .attributes_ref(id)?
+            .map(|a| (a.qualified(), a.value))
+            .collect())
+    }
+
+    /// Borrowed iterator over an element's attributes in document order
+    /// (`xmlns` declarations excluded). Allocates nothing.
+    pub fn attributes_ref(&self, id: NodeId) -> Result<AttributesRef<'_>> {
+        Ok(AttributesRef {
+            inner: self.element(id)?.attributes.iter(),
+        })
+    }
+
     pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> Result<Option<Attribute>> {
         let e = self.element_mut(id)?;
-        let pos = e.attributes.iter().position(|a| {
-            a.name.qualified() == name || (!name.contains(':') && a.name.local == name)
-        });
+        let pos = e
+            .attributes
+            .iter()
+            .position(|a| attribute_name_matches(&a.name, name));
         let Some(pos) = pos else {
             return Ok(None);
         };
@@ -1864,7 +2050,14 @@ impl Document {
     }
 
     pub fn attribute_value(&self, id: NodeId, name: &str) -> Result<Option<String>> {
-        Ok(self.attribute(id, name)?.map(|a| a.value))
+        Ok(self.attribute_value_ref(id, name)?.map(str::to_string))
+    }
+
+    /// Borrowed form of [`Document::attribute_value`]: returns the decoded
+    /// attribute value by qualified or bare local name, borrowed from the
+    /// document arena. Allocates nothing (including the name lookup).
+    pub fn attribute_value_ref(&self, id: NodeId, name: &str) -> Result<Option<&str>> {
+        Ok(self.attribute_ref(id, name)?.map(|a| a.value))
     }
 
     /// A simple XPath-like path for an element node (`/root[1]/a[2]`).
@@ -1917,14 +2110,46 @@ impl Document {
 
     /// Concatenated direct Text and CDATA content.
     pub fn text(&self, id: NodeId) -> Result<String> {
-        let mut s = String::new();
-        for c in &self.element(id)?.children {
-            match &self.nodes[c.0] {
-                Node::Text(t) | Node::CData(t) => s.push_str(t),
-                _ => {}
+        Ok(self.text_ref(id)?.into_owned())
+    }
+
+    /// Borrowed form of [`Document::text`]: concatenated direct Text and
+    /// CDATA content (`text`/`cdata` nodes only; child elements, comments,
+    /// PIs and entity references are not included, exactly like
+    /// [`Document::text`]).
+    ///
+    /// Returns `Cow::Borrowed` when the element has no direct Text/CDATA
+    /// content (an empty borrowed slice) or exactly one such node, which is
+    /// the common case. `Cow::Owned` is returned only when two or more
+    /// Text/CDATA children must be concatenated (mixed content, adjacent
+    /// CDATA, or text split by entity references in keep mode). Parsed
+    /// content is already decoded at parse time — entities expanded,
+    /// character references resolved, line endings normalised, CDATA
+    /// unwrapped — so the borrowed slice carries the same decoded text as
+    /// the owned accessor. The borrow is tied to `&self`; any mutation
+    /// requires `&mut self` and therefore cannot race a live borrow.
+    pub fn text_ref(&self, id: NodeId) -> Result<Cow<'_, str>> {
+        let e = self.element(id)?;
+        let mut first: Option<&str> = None;
+        let mut owned: Option<String> = None;
+        for c in &e.children {
+            if let Node::Text(t) | Node::CData(t) = &self.nodes[c.0] {
+                if let Some(out) = owned.as_mut() {
+                    out.push_str(t);
+                } else if let Some(head) = first {
+                    let mut out = String::with_capacity(head.len() + t.len());
+                    out.push_str(head);
+                    out.push_str(t);
+                    owned = Some(out);
+                } else {
+                    first = Some(t.as_str());
+                }
             }
         }
-        Ok(s)
+        Ok(match owned {
+            Some(out) => Cow::Owned(out),
+            None => Cow::Borrowed(first.unwrap_or("")),
+        })
     }
 
     /// Full source byte range of a parsed element (`<a/>` or
@@ -1983,6 +2208,73 @@ impl Document {
         e.source
             .as_ref()
             .and_then(|s| s.attribute_value_spans.get(index).cloned().flatten())
+    }
+
+    /// Borrowed raw source slice of an unchanged parsed attribute's literal
+    /// value (the bytes between the quotes in `source`), looked up with the
+    /// same qualified-or-bare-local rule as [`Document::attribute_value_ref`].
+    ///
+    /// `source` must be the UTF-8 parse input the document came from (the
+    /// document does not retain a copy of the input, so the borrow is tied
+    /// to the caller's buffer). Returns `None` when the attribute is absent,
+    /// when its span is gone (built documents, `LeptrisEngine` parses, or an
+    /// attribute edited through [`Document::set_attribute`] /
+    /// [`Document::remove_attribute`]), when the range is out of bounds for
+    /// `source`, or when the slice is not valid UTF-8 (for example a
+    /// non-UTF-8 encoded input whose spans index decoded text). The literal
+    /// slice keeps its source spelling (`&amp;` stays `&amp;`), unlike
+    /// [`Document::attribute_value_ref`], which returns the decoded value.
+    pub fn attribute_value_source_ref<'a>(
+        &self,
+        source: &'a [u8],
+        id: NodeId,
+        name: &str,
+    ) -> Option<&'a str> {
+        let e = self.element(id).ok()?;
+        let index = e
+            .attributes
+            .iter()
+            .position(|a| attribute_name_matches(&a.name, name))?;
+        let span = e
+            .source
+            .as_ref()?
+            .attribute_value_spans
+            .get(index)?
+            .clone()?;
+        utf8_source_slice(source, span)
+    }
+
+    /// Borrowed raw source slice of a parsed element's complete markup (the
+    /// same range as [`Document::node_span`]) from the caller's parse
+    /// input. `None` for built elements, non-element handles, ranges out of
+    /// bounds for `source`, or non-UTF-8 slices.
+    pub fn node_source_ref<'a>(&self, source: &'a [u8], id: NodeId) -> Option<&'a str> {
+        let span = self.node_span(id)?;
+        utf8_source_slice(source, span)
+    }
+
+    /// Borrowed raw source slice of a parsed element's content — the bytes
+    /// between the end of the start tag and the start of the end tag — from
+    /// the caller's parse input (empty for a parsed self-closing element).
+    ///
+    /// This is the raw text/markup spelling (entities, CDATA delimiters and
+    /// tags kept verbatim), unlike [`Document::text_ref`], which returns the
+    /// decoded character data. `None` for built elements, non-element
+    /// handles, elements without a closed content span, out-of-bounds
+    /// ranges, or non-UTF-8 slices. The spans are parse provenance: they
+    /// are not moved by later child edits (attribute spans are cleared by
+    /// attribute edits), so only rely on the result for unmodified elements.
+    pub fn inner_source_ref<'a>(&self, source: &'a [u8], id: NodeId) -> Option<&'a str> {
+        let Node::Element(e) = self.nodes.get(id.0)? else {
+            return None;
+        };
+        let span = &e.source.as_ref()?.span;
+        if span.self_closing {
+            source.get(span.full.clone())?;
+            return Some("");
+        }
+        let end_tag = span.end_tag.as_ref()?;
+        utf8_source_slice(source, span.start_tag.end..end_tag.start)
     }
 
     pub fn append_element(&mut self, parent: NodeId, name: QName) -> Result<NodeId> {
