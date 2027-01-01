@@ -40,10 +40,9 @@ fn capability_report_carries_every_model_face() {
 }
 
 #[test]
-fn native_build_serves_every_face_except_the_xpath2_lane() {
+fn native_build_serves_every_face() {
     let report = capabilities();
     for (key, served) in &report {
-        let expected = *key != "xpath2";
-        assert_eq!(*served, expected, "capability {key}");
+        assert!(*served, "capability {key}");
     }
 }
