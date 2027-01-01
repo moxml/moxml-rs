@@ -26,11 +26,35 @@ Parity PRs opened for this audit:
 |---|---|
 | `moxml/moxml-rs#131` | `moxml::catalog` (OASIS XML Catalogs 1.1), `moxml::xinclude` (XInclude 1.0), `moxml::namespace_fixup` |
 | `moxml/moxml-rs#132` | schema-aware XSLT 3.0, XSLT 3.0 streaming mode, `apply`/`apply_with_params` aliases, XSLT capability report |
-| `moxml/moxml-rs#135` | `moxml::xpath2` lane (XPath 2.0/3.1) and `xpath2: true` capability |
+| `moxml/moxml-rs#135` | moxml::xpath2 lane (XPath 2.0/3.1) and xpath2: true capability |
+| `moxml/moxml-rs#141` | this parity audit document |
+| `moxml/moxml-rs#142` | XML Encryption 1.1 model/parser/serializer + RSA-OAEP/RSAES-PKCS1-v1_5 key transport (existing `rsa` 0.10 dependency only; AES/ECDH/KW/ML-KEM arms blocked, #137) |
 
 Follow-up issues for the remaining deltas: `#136` (XPath2 typed values),
-`#137` (XML Encryption 1.1), `#138` (XAdES), `#139` (XSLT surface
-completion), `#140` (catalog integration/loader).
+`#137` (XML Encryption 1.1 blocked arms), `#138` (XAdES), `#139` (XSLT
+surface completion), `#140` (catalog integration/loader).
+
+### XPath2 / XSLT2 lane design context (`#897`)
+
+moxml-ruby's XPath 2.0/3.1 and XSLT 2.0/3.0 lanes are **pure-Ruby
+reference engines** (`Moxml::XPath2`, `Moxml::XSLT2`, #897) that run on
+every adapter with typed Ruby exports. moxml-rs does not have a pure-Rust
+reference implementation of those two lanes; its lane is the engine's
+XPath 3.1 evaluator plus libleptris's engine-backed XSLT processor, with
+the value-model and surface deltas below. Options for closing the
+remaining gap:
+
+1. **Upstream engine result API (`#136`)**: add typed XPath sequence/item,
+   map/array, function-item and variable accessors to libleptris and
+   enforce versioned grammar; extends `moxml::xpath2` to full typed parity.
+2. **Pure-Rust reference lane**: port the Ruby XPath2/XSLT2 engine subset
+   to Rust (large; would give wasm parity and typed exports, but duplicates
+   engine logic).
+3. **Keep the engine-backed lane with documented limits**: current state;
+   `moxml::xpath2` reports `xpath2: true` for expression evaluation while
+   `docs/xpath2.md` records the typed-value delta; XSLT 2.0/3.0 runs
+   engine-backed on native targets with the streaming/schema-aware faces
+   from #132.
 
 ## 1. Core document model and parsing
 
@@ -62,10 +86,10 @@ completion), `#140` (catalog integration/loader).
 | moxml-ruby face | moxml-rs face | Status | Notes |
 |---|---|---|---|
 | `XPath` (XPath 1.0), `XPath::Engine`, `XPath::Compiler`, cache | `xpath::{evaluate, evaluate_from, evaluate_with_variables, evaluate_with_functions, XPathEvaluator, XPathValue, XPathNode, XPathVariable}`, `Document::xpath*` | present | Namespaces, variables, extension functions, cached `XPathEvaluator`; C engine lanes. |
-| `XPath2` (XPath 2.0/3.1), `XPath.evaluate(..., version: 2.0)` | `xpath2::{evaluate, evaluate_sequence, evaluate_from*, evaluate_with_variables, evaluate_with_options, XPath2Result, XPath2Item, XPath2Options, XPathVersion}`, capability `xpath2: true` (PR #135) | partial | Expression coverage served by engine XPath 3.1 (sequences, FLWOR, quantified/conditional, comparisons, constructors, function library, maps/arrays, extension functions). Value-model gaps at engine result boundary: sequence atomic types erased to strings, function items unmapped, map/array carrier leaf types, version-specific rejection, typed date/time/QName atoms, `current_datetime` injection, sequence-valued variables — tracked in `#136` and `docs/xpath2.md`. |
+| `XPath2` (XPath 2.0/3.1), `XPath.evaluate(..., version: 2.0)` | `xpath2::{evaluate, evaluate_sequence, evaluate_from*, evaluate_with_variables, evaluate_with_options, XPath2Result, XPath2Item, XPath2Options, XPathVersion}`, capability `xpath2: true` (PR #135) | partial | Engine-evaluated XPath 3.1 expression lane, not a pure-Rust port of the Ruby reference lane (`#897` design context above). Served: sequences, FLWOR, quantified/conditional, comparisons, constructors, function library, maps/arrays, extension functions. Value-model gaps at engine result boundary: sequence atomic types erased to strings, function items unmapped, map/array carrier leaf types, version-specific rejection, typed date/time/QName atoms, `current_datetime` injection, sequence-valued variables — tracked in `#136` and `docs/xpath2.md`; the capability reports lane presence, not full typed parity. |
 | `Css` | `css::{to_xpath, ...}`, `Document::css*`, `at_css` | present | |
 | `XSLT` 1.0 native engine surface (`Stylesheet`, params, apply/apply_to/apply_to_string, `supported?`) | `xslt::{Stylesheet, supported, capabilities, TransformOptions, ExtensionFunction(s), Arity, ExtensionError}`, `apply/apply_with_params/apply_to*/apply_to_string*` (PR #132 adds aliases) | present | Engine-backed XSLT 1.0–3.0; params, per-transform extension functions (string-valued callbacks), `RecordStreamer`. |
-| `XSLT` XSLT 2.0/3.0 pure-Ruby lane (`XSLT2`, `XSLT.compile`) | Engine-backed `xslt::Stylesheet` evaluates XSLT 2.0/3.0 stylesheets (probed: `sum`, `string-join`, FLWOR; tests) | partial | No pure-Rust XSLT2 lane: XSLT is native-only (no wasm export), whereas Ruby's lane runs on every adapter; engine supports XSLT 2.0/3.0 semantics through libleptris. `xsl:result-document` secondary-output collection (`documents:`) is not exposed. Tracked in `#139`. |
+| `XSLT` XSLT 2.0/3.0 pure-Ruby lane (`XSLT2`, `XSLT.compile`) | Engine-backed `xslt::Stylesheet` evaluates XSLT 2.0/3.0 stylesheets (probed: `sum`, `string-join`, FLWOR; tests) | partial | No pure-Rust XSLT2 lane (`#897` design context above): XSLT is native-only (no wasm export), whereas Ruby's pure-Ruby lane runs on every adapter; engine supports XSLT 2.0/3.0 semantics through libleptris. `xsl:result-document` secondary-output collection (`documents:`) is not exposed. Tracked in `#139`. |
 | `XSLT` extension functions (typed/focus/state in Ruby pure lane) | `extension::{ExtensionFunction, ExtensionFunctions, Arity}` string-valued callbacks | partial | Engine has `leptris_xslt_register_function_ex` (typed args, node-set/sequence, focus, state, typed returns) not yet wrapped; tracked in `#139`. |
 | `XSLT::RecordStreamer` | `xslt::{RecordStreamer, RecordStreamResult, RecordStreamError}`, `Stylesheet::stream_records` | present | |
 | XSLT schema-aware (`SchemaAwareStylesheet` contract in Ruby docs; no Ruby class implementation) | `xslt::{SchemaAwareStylesheet, CompileOptions, SchemaResolver, ValidationMode, StreamOptions}`, `Stylesheet::{compile_with_options, compile_file_with_options, is_schema_aware, validate_source*, into_schema_aware}`, `capabilities().schema_aware == true` (PR #132) | present | Engine-backed `xsl:import-schema` (inline/schema-location/resolver), strict/lax validation, XSD 1.1 dialect flag. Engine subset limits tracked at leptris/leptris#2692 / `#139`. |
@@ -109,7 +133,7 @@ completion), `#140` (catalog integration/loader).
 |---|---|---|---|
 | `Signature` model/parser/serializer/signer/verifier (xmldsig-core 1.1), algorithms (RSA PKCS#1/PSS, HMAC, ECDSA, DSA, EdDSA, PQ ML-DSA/SLH-DSA, SHA-1/2/3), `ContextPolicy`, `KeyExtractor`, `KeyInfoBuilder`, `TransformPipeline`, verification results | `signature::{sign, verify*, SignOptions, VerificationResult, SingleVerificationResult, ReferenceResult, VerificationCode, Coverage, Key, EcdsaCurve, EcdsaMaterial, KeyInfo, ...}`, `signature::pq`, `signature::context_policy` | present | Rust adds hardened transform allowlist, ambiguous-ID rejection, coverage/wrapping policy; 24 OR13 classical vectors + PQ tests. |
 | `Signature::XAdES` (B-B, B-T, B-LT, B-LTA, `RenewedDigestsV2`, timestamp tokens, renewal) | — | missing | Explicit unsupported decision recorded in `docs/signature.md`/`docs/mcp.md` (`features.xades: false`) from `#96`; now a parity delta under `#130`, tracked by `#138`. |
-| `Encryption` (W3C XML Encryption 1.1: AES-GCM/CBC, RSA-OAEP/PKCS1v15, ECDH-ES/ConcatKDF/AES-KW, ML-KEM, model/parser/serializer/encrypt/decrypt/decrypt_key) | — | missing | Explicit unsupported decision recorded in `docs/signature.md` from `#96`; now a parity delta under `#130`, tracked by `#137`. Needs owner approval for RustCrypto `aes`/`aes-gcm`/`cbc` deps + `ecdh` feature on p256/p384/p521 + `ml-kem` (rsa 0.10 already covers OAEP/PKCS1v15). |
+| `Encryption` (W3C XML Encryption 1.1: AES-GCM/CBC, RSA-OAEP/PKCS1v15, ECDH-ES/ConcatKDF/AES-KW, ML-KEM, model/parser/serializer/encrypt/decrypt/decrypt_key) | `encryption::{EncryptedData, EncryptedKey, EncryptedType, EncryptionMethod, CipherReference, KeyInfo, ReferenceList, AgreementMethod, KeyDerivationMethod, ConcatKdfParams, parse*, serialize*, wrap_key*, unwrap_key, encrypt_key*, decrypt_key*, algorithm_uri, alias_uri}` (PR #142) | partial | Landed without new dependencies: full model/parser/serializer for `xenc:EncryptedData`/`EncryptedKey`/`CipherReference`/`KeyInfo`/`AgreementMethod`/`ConcatKDFParams`, algorithm URI/alias table, RSA-OAEP (`rsa-oaep-mgf1p`, `rsa-oaep` with DigestMethod/MGF/OAEPparams) and RSAES-PKCS1-v1_5 key transport using existing `rsa` 0.10 (`wrap_key`/`unwrap_key`, `encrypt_key`/`decrypt_key`; OAEP labels/MGF mismatch via caller-RNG API). Blocked on owner-gated dependency approval (#137): AES-GCM/CBC content ciphers (`aes`/`aes-gcm`/`cbc`), AES KeyWrap (`aes`), ECDH-ES (`ecdh` feature on p256/p384/p521), ML-KEM (`ml-kem`), and the `EncryptedData` content encrypt/decrypt facade — typed `EncryptionError::Unsupported` names the blocker. RSAES-PKCS1-v1_5 wrong-key unwrap follows `rsa` 0.10 implicit rejection (documented in `docs/encryption.md`). |
 
 ## 6. Catalogs, XInclude and namespace fixup
 
@@ -135,16 +159,21 @@ completion), `#140` (catalog integration/loader).
 
 Ordered by parity impact (all tracked as focused issues):
 
-1. **XML Encryption 1.1 (`#137`)** — missing; blocked on owner approval for
-   AES/ECDH/ML-KEM dependency additions (or splitting model/parser/serializer
-   + RSA-only arms without new deps). `rsa` 0.10 already provides OAEP and
-   PKCS#1 v1.5; `aes`/`aes-gcm`/`cbc`/`ml-kem` are cached but not in
-   `Cargo.toml`; `p256`/`p384`/`p521` lack the `ecdh` feature.
+1. **XML Encryption 1.1 (`#137`, partial PR #142)** — model/parser/serializer
+   and RSA-OAEP/RSAES-PKCS1-v1_5 key transport landed using existing `rsa`
+   0.10. Remaining arms are blocked on owner approval for dependency
+   additions: `aes`/`aes-gcm`/`cbc` for AES-GCM/CBC content encryption and
+   AES KeyWrap, `ecdh` feature on `p256`/`p384`/`p521` for ECDH-ES, and
+   `ml-kem` for ML-KEM key transport (all cached locally, not added to
+   `Cargo.toml`); content `EncryptedData` encrypt/decrypt follows the AES
+   ciphers.
 2. **XAdES (`#138`)** — missing; baseline profiles B-B/B-T/B-LT/B-LTA and
    `RenewedDigestsV2` over the existing signature/c14n faces.
-3. **XPath 2.0/3.1 typed value fidelity (`#136`)** — lane present and
-   `xpath2: true`, but sequence atomic types, function items, typed
-   date/time/QName atoms, map/array leaf types, version enforcement,
+3. **XPath 2.0/3.1 typed value fidelity (`#136`)** — engine-backed lane
+   present (`xpath2: true` reports lane presence per #135), not a pure-Rust
+   port of Ruby's `XPath2` reference lane (`#897` context and options
+   above). Sequence atomic types, function items, typed date/time/QName
+   atoms, map/array leaf types, version-specific rejection,
    `current_datetime` and sequence-valued variables need the upstream
    leptris typed-result/variable API (or a pure-Rust value layer).
 4. **XSLT surface completion (`#139`)** — typed/focus/state extension
