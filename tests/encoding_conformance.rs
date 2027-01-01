@@ -71,7 +71,10 @@ fn invalid_xml_declaration_encoding_names_reject() {
         "<?xml version=\"1.0\" encoding=\"XYZ+999\"?><r/>",
         "<?xml version=\"1.0\" encoding=\"just&#41;word\"?><r/>",
     ] {
-        assert!(Document::parse(xml.as_bytes()).is_err(), "should reject {xml}");
+        assert!(
+            Document::parse(xml.as_bytes()).is_err(),
+            "should reject {xml}"
+        );
     }
     assert!(Document::parse(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><r/>").is_ok());
     assert!(Document::parse(b"<?xml version=\"1.0\" standalone=\"yes\"?><r/>").is_ok());

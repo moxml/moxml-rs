@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+mod dtd;
 mod error;
 #[cfg(not(target_arch = "wasm32"))]
 mod html;
@@ -32,7 +33,6 @@ mod html_input;
 #[cfg(not(target_arch = "wasm32"))]
 mod html_scripting;
 #[cfg(not(target_arch = "wasm32"))]
-mod dtd;
 mod leptris_engine;
 mod parse;
 mod write;

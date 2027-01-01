@@ -16,9 +16,7 @@ where
 {
     let contexts: Vec<_> = nodes
         .into_iter()
-        .filter(|(local, ns, _, _)| {
-            *local == "SignatureContext" && *ns == Some(DSIG_MORE_2026_NS)
-        })
+        .filter(|(local, ns, _, _)| *local == "SignatureContext" && *ns == Some(DSIG_MORE_2026_NS))
         .collect();
     if contexts.is_empty() {
         return SignatureContextParam::Absent;
@@ -28,9 +26,7 @@ where
     }
     let (_, _, text, has_elements) = contexts[0];
     if has_elements {
-        return SignatureContextParam::Invalid(
-            "SignatureContext must be simple content".into(),
-        );
+        return SignatureContextParam::Invalid("SignatureContext must be simple content".into());
     }
     let mut encoded = String::new();
     for ch in text.chars() {
@@ -49,20 +45,14 @@ where
     let bytes = match B64.decode(encoded.as_bytes()) {
         Ok(bytes) => bytes,
         Err(_) => {
-            return SignatureContextParam::Invalid(
-                "invalid base64 in SignatureContext".into(),
-            )
+            return SignatureContextParam::Invalid("invalid base64 in SignatureContext".into())
         }
     };
     if B64.encode(&bytes) != encoded {
-        return SignatureContextParam::Invalid(
-            "noncanonical base64 in SignatureContext".into(),
-        );
+        return SignatureContextParam::Invalid("noncanonical base64 in SignatureContext".into());
     }
     if bytes.len() > MAX_CONTEXT_BYTES {
-        return SignatureContextParam::Invalid(
-            "SignatureContext exceeds 255 octets".into(),
-        );
+        return SignatureContextParam::Invalid("SignatureContext exceeds 255 octets".into());
     }
     SignatureContextParam::Present(bytes)
 }
@@ -109,8 +99,7 @@ pub fn resolve(
     if context.len() > MAX_CONTEXT_BYTES {
         return Err("SignatureContext exceeds 255 octets".into());
     }
-    if algorithm == "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed25519ctx"
-        && context.is_empty()
+    if algorithm == "http://www.w3.org/2021/04/xmldsig-more#eddsa-ed25519ctx" && context.is_empty()
     {
         return Err("ed25519ctx requires nonempty SignatureContext".into());
     }
