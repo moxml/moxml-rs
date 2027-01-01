@@ -14,6 +14,7 @@ declare -A LIMITS=(
   ["src/cbor.rs"]=19
   ["src/relaxng.rs"]=15
   ["src/xslt.rs"]=8
+  ["src/dtd.rs"]=13
   ["src/xpath.rs"]=25
   ["src/xsd.rs"]=27
   ["src/engine_registry.rs"]=1

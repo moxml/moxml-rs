@@ -280,3 +280,30 @@ pub unsafe fn doc_error(doc: *mut LeptrisDocument) -> String {
     cstr_to_string(leptris_document_last_error(doc))
         .unwrap_or_else(|| "unknown libleptris error".into())
 }
+
+// ---- DTD validation (leptris/dtd.h) --------------------------------------
+
+#[repr(C)]
+pub struct LeptrisDtd {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct LeptrisDtdError {
+    pub message: *mut c_char,
+    pub element_name: *mut c_char,
+    pub line: c_int,
+    pub column: c_int,
+}
+
+extern "C" {
+    pub fn leptris_dtd_parse(dtd_content: *const c_char, len: usize) -> *mut LeptrisDtd;
+    pub fn leptris_document_get_dtd(doc: *mut LeptrisDocument) -> *mut LeptrisDtd;
+    pub fn leptris_dtd_validate(
+        doc: *mut LeptrisDocument,
+        dtd: *mut LeptrisDtd,
+        error: *mut LeptrisDtdError,
+    ) -> c_int;
+    pub fn leptris_dtd_free(dtd: *mut LeptrisDtd);
+    pub fn leptris_dtd_error_free(error: *mut LeptrisDtdError);
+}
