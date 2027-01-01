@@ -204,6 +204,7 @@ fn main() -> ExitCode {
             "cases": gate.differential.cases,
             "divergences": gate.differential.divergences.len(),
             "unexplained": gate.differential.unexplained().len(),
+            "blocking": gate.differential.blocking().len(),
             "accepted": gate.differential.accepted().len(),
             "bench": {
                 "ran": bench,
@@ -226,17 +227,20 @@ fn main() -> ExitCode {
             gate.differential.cases
         );
         println!(
-            "differential: {} divergence(s), {} unexplained, {} dispositioned",
+            "differential: {} divergence(s), {} unexplained, {} blocking, {} accepted",
             gate.differential.divergences.len(),
             gate.differential.unexplained().len(),
+            gate.differential.blocking().len(),
             gate.differential.accepted().len()
         );
         for divergence in &gate.differential.divergences {
-            if divergence.is_dispositioned() && !verbose {
+            if divergence.is_accepted() && !verbose {
                 continue;
             }
-            let marker = if divergence.is_dispositioned() {
+            let marker = if divergence.is_accepted() {
                 "accepted"
+            } else if divergence.is_blocking() {
+                "BLOCKING"
             } else {
                 "UNEXPLAINED"
             };
@@ -250,8 +254,8 @@ fn main() -> ExitCode {
                 divergence.candidate,
                 divergence
                     .disposition
-                    .as_deref()
-                    .map(|reason| format!(" — {reason}"))
+                    .as_ref()
+                    .map(|disposition| format!(" — {}", disposition.reason))
                     .unwrap_or_default()
             );
         }
