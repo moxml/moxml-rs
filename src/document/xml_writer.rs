@@ -22,14 +22,16 @@
 //! # Engine coordination (leptris-rs#215)
 //!
 //! - Engine C API: leptris/leptris#2719 (merged), engine v1.10.38.
-//! - Engine Rust wrapper: leptris-rs `feat/xml-writer-sink` (merges after
-//!   the engine v1.10.38 tag; released as leptris crate 1.10.41).
+//! - Engine Rust wrapper: leptris-rs#215, implemented in leptris-rs#220
+//!   (merged with engine v1.10.38; released as leptris crate 1.10.41).
 //! - Engine sink activation in moxml: build with
-//!   `MOXML_LEPTRIS_XML_WRITER=1` against leptris >= 1.10.41. The default
-//!   build keeps the pure-Rust fallback and links against the current
-//!   crates.io leptris (1.10.40), so no Cargo.toml constraint or MSRV
-//!   change is needed; the `leptris = "1.10.6"` caret constraint picks up
-//!   1.10.41 once it publishes.
+//!   `MOXML_LEPTRIS_XML_WRITER=1` against leptris >= 1.10.41 (verified
+//!   against the crates.io 1.10.41 release). The default build keeps the
+//!   pure-Rust fallback; fresh resolution of the `leptris = "1.10.6"` caret
+//!   constraint selects 1.10.41, and no Cargo.toml constraint or MSRV change
+//!   is needed. Cargo does not expose resolved dependency versions to build
+//!   scripts, so automatic detection is not possible without a Cargo.toml
+//!   change (dependency floor or feature); the env flag stays opt-in.
 
 use std::fmt;
 use std::io;
@@ -871,7 +873,9 @@ impl<W: io::Write> ReferenceWriter<W> {
 use engine_sink::EngineWriter;
 
 enum Backend<W: io::Write> {
-    Reference(ReferenceWriter<W>),
+    // Boxed to keep the reference and engine variants close in size
+    // (clippy::large_enum_variant); one allocation per writer creation.
+    Reference(Box<ReferenceWriter<W>>),
     #[cfg(all(moxml_leptris_xml_writer, not(target_arch = "wasm32")))]
     Engine(EngineWriter<W>),
 }
@@ -910,10 +914,10 @@ impl<W: io::Write> XmlWriter<W> {
         let backend = if engine_contract_compatible(options) {
             Backend::Engine(EngineWriter::new(sink, options)?)
         } else {
-            Backend::Reference(ReferenceWriter::new(sink, options)?)
+            Backend::Reference(Box::new(ReferenceWriter::new(sink, options)?))
         };
         #[cfg(not(all(moxml_leptris_xml_writer, not(target_arch = "wasm32"))))]
-        let backend = Backend::Reference(ReferenceWriter::new(sink, options)?);
+        let backend = Backend::Reference(Box::new(ReferenceWriter::new(sink, options)?));
         Ok(XmlWriter {
             options: options.clone(),
             backend,
@@ -932,7 +936,7 @@ impl<W: io::Write> XmlWriter<W> {
         validate_writer_options(options)?;
         Ok(XmlWriter {
             options: options.clone(),
-            backend: Backend::Reference(ReferenceWriter::new(sink, options)?),
+            backend: Backend::Reference(Box::new(ReferenceWriter::new(sink, options)?)),
             open: Vec::new(),
             document_started: false,
         })
