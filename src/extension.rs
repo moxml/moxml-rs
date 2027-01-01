@@ -505,7 +505,7 @@ unsafe extern "C" fn extension_trampoline(
 /// the `user_data` pointers live for the document's lifetime. Drop the
 /// engine document before this registration.
 pub(crate) struct FunctionRegistration {
-    slots: Vec<Box<CallbackSlot>>,
+    slots: Vec<CallbackSlot>,
 }
 
 impl FunctionRegistration {
@@ -537,13 +537,11 @@ impl FunctionRegistration {
                 )));
             }
         }
-        let slots: Vec<Box<CallbackSlot>> = functions
+        let slots: Vec<CallbackSlot> = functions
             .iter()
-            .map(|function| {
-                Box::new(CallbackSlot {
-                    function: function.clone(),
-                    error: Mutex::new(None),
-                })
+            .map(|function| CallbackSlot {
+                function: function.clone(),
+                error: Mutex::new(None),
             })
             .collect();
         for slot in &slots {
@@ -555,7 +553,7 @@ impl FunctionRegistration {
                     raw_doc,
                     cname.as_ptr(),
                     extension_trampoline,
-                    (&**slot as *const CallbackSlot) as *mut c_void,
+                    (slot as *const CallbackSlot) as *mut c_void,
                 )
             };
             if status != ffi::LEPTRIS_OK {
