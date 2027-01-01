@@ -181,7 +181,7 @@ moxml-rs implements XML Signature (classical + PQ) and, since
 moxml/moxml-rs#142, the XML Encryption 1.1 model/parser/serializer plus
 RSA-OAEP/RSAES-PKCS1-v1_5 key transport over the existing `rsa` 0.10
 dependency (see `docs/encryption.md`). XAdES remains Ruby-first
-(moxml-muby `Moxml::Signature::Xades`), while Python inherits the
+(moxml-ruby `Moxml::Signature::Xades`), while Python inherits the
 moxml-rs signature layer and TypeScript reports `signature: false` in
 the generated capability matrix. The earlier explicit unsupported
 decision (moxml/moxml-rs#96) is superseded by the moxml/moxml-rs#130
