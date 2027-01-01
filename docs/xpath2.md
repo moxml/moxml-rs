@@ -90,6 +90,11 @@ documents the remaining boundary gaps (tracked on moxml/moxml-rs#130):
   upstream result API.
 - **Sequence-valued external variables** (`variables: { "x" => [1, 2] }`
   in Ruby): the engine variable set exposes boolean/number/string only.
+- **Regex-backed functions on Windows**: the linked engine build on
+  Windows omits its regex engine (`#686` family), so `matches`, `replace`
+  and `tokenize` return a typed `Error::XPath("Regex functions unavailable
+  in this platform build ...")` instead of a result; other XPath 2.0/3.1
+  functions are unaffected.
 
 ## Cross-runtime notes
 
