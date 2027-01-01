@@ -12,6 +12,7 @@ use std::ffi::CString;
 use std::ptr;
 
 use crate::document::{Document, Error, NodeId, NodeKind, Result, SerializeOptions};
+use crate::extension::{ExtensionFunctions, FunctionRegistration};
 use crate::leptris_ffi as ffi;
 
 /// The XPath node kind of a node-set entry.
@@ -225,13 +226,20 @@ unsafe fn raw_preorder(doc: *mut ffi::LeptrisDocument) -> Vec<ffi::LeptrisNodeRe
 
 struct EvaluationContext {
     raw: RawDocument,
+    /// Custom extension functions registered on `raw` for this
+    /// evaluation's lifetime (declared after `raw`, so the engine
+    /// document is freed before the callback slots).
+    registration: Option<FunctionRegistration>,
     /// raw node pointer -> arena handle
     raw_to_arena: HashMap<usize, NodeId>,
     /// arena handle -> raw node pointer
     arena_to_raw: HashMap<NodeId, usize>,
 }
 
-fn build_eval_context(doc: &Document) -> Result<EvaluationContext> {
+fn build_eval_context(
+    doc: &Document,
+    functions: Option<&ExtensionFunctions>,
+) -> Result<EvaluationContext> {
     let opts = SerializeOptions {
         xml_declaration: false,
         preserve_declaration: false,
@@ -262,6 +270,13 @@ fn build_eval_context(doc: &Document) -> Result<EvaluationContext> {
         )));
     }
     let raw = RawDocument { ptr: raw_ptr, xml };
+    let registration = match functions {
+        Some(set) if !set.is_empty() => Some(
+            FunctionRegistration::register(raw.ptr, set)
+                .map_err(|err| Error::XPath(err.to_string()))?,
+        ),
+        _ => None,
+    };
     let ours = our_preorder(doc);
     let mut raw_nodes = unsafe { raw_preorder(raw.ptr) };
     raw_nodes.retain(
@@ -296,6 +311,7 @@ fn build_eval_context(doc: &Document) -> Result<EvaluationContext> {
     }
     Ok(EvaluationContext {
         raw,
+        registration,
         raw_to_arena,
         arena_to_raw,
     })
@@ -315,7 +331,7 @@ pub fn evaluate(
     expression: &str,
     namespaces: &HashMap<String, String>,
 ) -> Result<XPathValue> {
-    evaluate_inner(doc, None, expression, namespaces, &HashMap::new())
+    evaluate_inner(doc, None, expression, namespaces, &HashMap::new(), None)
 }
 
 /// Evaluates `expression` with `node` as the XPath context node.
@@ -325,7 +341,14 @@ pub fn evaluate_from(
     expression: &str,
     namespaces: &HashMap<String, String>,
 ) -> Result<XPathValue> {
-    evaluate_inner(doc, Some(node), expression, namespaces, &HashMap::new())
+    evaluate_inner(
+        doc,
+        Some(node),
+        expression,
+        namespaces,
+        &HashMap::new(),
+        None,
+    )
 }
 
 /// Evaluates with XPath variables bound.
@@ -336,7 +359,28 @@ pub fn evaluate_with_variables(
     namespaces: &HashMap<String, String>,
     variables: &HashMap<String, XPathVariable>,
 ) -> Result<XPathValue> {
-    evaluate_inner(doc, node, expression, namespaces, variables)
+    evaluate_inner(doc, node, expression, namespaces, variables, None)
+}
+
+/// Evaluates `expression` with custom extension functions callable by
+/// name. The functions are registered on the evaluation's own engine
+/// document and released with it — nothing leaks into another call.
+pub fn evaluate_with_functions(
+    doc: &Document,
+    node: Option<NodeId>,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+    variables: &HashMap<String, XPathVariable>,
+    functions: &ExtensionFunctions,
+) -> Result<XPathValue> {
+    evaluate_inner(
+        doc,
+        node,
+        expression,
+        namespaces,
+        variables,
+        Some(functions),
+    )
 }
 
 /// A document serialized and parsed once for repeated XPath evaluation.
@@ -345,9 +389,10 @@ pub fn evaluate_with_variables(
 /// moxml arena; an evaluator keeps that prepared document (and the
 /// arena node mapping) alive so a validation pass can evaluate many
 /// expressions without re-serializing the tree each time. The
-/// snapshot is taken at [`XPathEvaluator::new`]; later mutations of
-/// the document are not seen. Not thread-safe (one evaluation at a
-/// time, as with the free functions).
+/// snapshot is taken at [`XPathEvaluator::new`] /
+/// [`XPathEvaluator::new_with_functions`]; later mutations of the
+/// document are not seen. Not thread-safe (one evaluation at a time,
+/// as with the free functions).
 pub struct XPathEvaluator {
     ctx: EvaluationContext,
 }
@@ -356,7 +401,18 @@ impl XPathEvaluator {
     /// Prepares `doc` for repeated evaluation.
     pub fn new(doc: &Document) -> Result<XPathEvaluator> {
         Ok(XPathEvaluator {
-            ctx: build_eval_context(doc)?,
+            ctx: build_eval_context(doc, None)?,
+        })
+    }
+
+    /// Prepares `doc` for repeated evaluation with custom extension
+    /// functions registered for the evaluator's lifetime.
+    pub fn new_with_functions(
+        doc: &Document,
+        functions: &ExtensionFunctions,
+    ) -> Result<XPathEvaluator> {
+        Ok(XPathEvaluator {
+            ctx: build_eval_context(doc, Some(functions))?,
         })
     }
 
@@ -380,11 +436,12 @@ fn evaluate_inner(
     expression: &str,
     namespaces: &HashMap<String, String>,
     variables: &HashMap<String, XPathVariable>,
+    functions: Option<&ExtensionFunctions>,
 ) -> Result<XPathValue> {
     if expression.trim().is_empty() {
         return Err(Error::XPath("empty expression".into()));
     }
-    let ctx = build_eval_context(doc)?;
+    let ctx = build_eval_context(doc, functions)?;
     evaluate_prepared(&ctx, doc, context, expression, namespaces, variables)
 }
 
@@ -398,6 +455,9 @@ fn evaluate_prepared(
 ) -> Result<XPathValue> {
     if expression.trim().is_empty() {
         return Err(Error::XPath("empty expression".into()));
+    }
+    if let Some(registration) = &ctx.registration {
+        registration.clear_errors();
     }
     let expr = CString::new(expression).map_err(|_| Error::XPath("NUL in expression".into()))?;
 
@@ -507,7 +567,15 @@ fn evaluate_prepared(
         unsafe { ffi::leptris_xpath_ns_set_free(ns_set) };
     }
     if result.is_null() {
-        let message = unsafe { ffi::last_error() };
+        if let Some(message) = ctx
+            .registration
+            .as_ref()
+            .and_then(|registration| registration.take_error())
+        {
+            return Err(Error::XPath(message));
+        }
+        let message = unsafe { ffi::doc_error_opt(ctx.raw.ptr) }
+            .unwrap_or_else(|| unsafe { ffi::last_error() });
         return Err(Error::XPath(message));
     }
     let value = unsafe { read_result(ctx, result, doc) };
@@ -601,6 +669,25 @@ impl Document {
         namespaces: &HashMap<String, String>,
     ) -> Result<XPathValue> {
         evaluate_from(self, node, expression, namespaces)
+    }
+
+    /// Evaluates an XPath expression with custom extension functions
+    /// callable from the expression (registered for this evaluation
+    /// only).
+    pub fn xpath_with_functions(
+        &self,
+        expression: &str,
+        namespaces: &HashMap<String, String>,
+        functions: &ExtensionFunctions,
+    ) -> Result<XPathValue> {
+        evaluate_with_functions(
+            self,
+            None,
+            expression,
+            namespaces,
+            &HashMap::new(),
+            functions,
+        )
     }
 
     /// All element handles matched by an XPath expression.
