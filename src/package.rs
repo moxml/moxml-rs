@@ -422,7 +422,9 @@ impl ContentTypes {
             return Some(media_type);
         }
         let extension = normalized.rsplit('/').next()?.rsplit_once('.')?.1;
-        self.defaults.get(&extension.to_ascii_lowercase()).map(String::as_str)
+        self.defaults
+            .get(&extension.to_ascii_lowercase())
+            .map(String::as_str)
     }
 }
 
@@ -496,7 +498,9 @@ fn rels_source(rels_part: &str) -> Option<String> {
         return Some(String::new());
     }
     let (dir, file) = rels_part.rsplit_once('/')?;
-    let file_dir = dir.strip_suffix("/_rels").or_else(|| (dir == "_rels").then_some(""))?;
+    let file_dir = dir
+        .strip_suffix("/_rels")
+        .or_else(|| (dir == "_rels").then_some(""))?;
     let source_file = file.strip_suffix(".rels")?;
     if source_file.is_empty() {
         return None;
@@ -521,14 +525,15 @@ fn parse_relationships(
         });
     }
     let mut relationships = Vec::new();
-    for child in document.child_elements(root).map_err(|error| {
-        PackageError::MalformedXml {
+    for child in document
+        .child_elements(root)
+        .map_err(|error| PackageError::MalformedXml {
             part: rels_part.to_string(),
             line: 0,
             column: 0,
             message: error.to_string(),
-        }
-    })? {
+        })?
+    {
         if document.local_name(child).as_deref() != Ok("Relationship") {
             continue;
         }
@@ -802,7 +807,10 @@ impl Package {
     ///
     /// `raw_parts` must be in physical container order (the EPUB
     /// `mimetype` first-entry rule is checked against the first entry).
-    pub fn from_parts(raw_parts: Vec<RawPart>, limits: &PackageLimits) -> Result<Package, PackageError> {
+    pub fn from_parts(
+        raw_parts: Vec<RawPart>,
+        limits: &PackageLimits,
+    ) -> Result<Package, PackageError> {
         if raw_parts.len() > limits.max_entries {
             return Err(PackageError::LimitExceeded {
                 limit: "max_entries",
@@ -899,7 +907,8 @@ impl Package {
         let mut relationships: Vec<Relationship> = Vec::new();
         for part in &parts {
             let name = part.name.as_str();
-            let is_rels = name == "_rels/.rels" || (name.contains("_rels/") && name.ends_with(".rels"));
+            let is_rels =
+                name == "_rels/.rels" || (name.contains("_rels/") && name.ends_with(".rels"));
             if !is_rels {
                 continue;
             }
@@ -992,9 +1001,10 @@ impl Package {
 
     /// The part with a canonical name, or a structured error.
     pub fn require_part(&self, name: &str) -> Result<&Part, PackageError> {
-        self.part_by_name(name).ok_or_else(|| PackageError::PartNotFound {
-            name: name.to_string(),
-        })
+        self.part_by_name(name)
+            .ok_or_else(|| PackageError::PartNotFound {
+                name: name.to_string(),
+            })
     }
 
     /// The OPC content-types map.
@@ -1090,16 +1100,22 @@ fn main_document_rel(package: &Package) -> Option<&Part> {
         .relationships_from("")
         .filter(|relationship| {
             relationship.rel_type.ends_with("/officeDocument")
-                || relationship.rel_type.ends_with("/officeDocument/2006/relationships/officeDocument")
+                || relationship
+                    .rel_type
+                    .ends_with("/officeDocument/2006/relationships/officeDocument")
         })
         .find_map(|relationship| package.related_part(relationship))
 }
 
 fn build_ooxml(package: &Package) -> Result<OoxmlInfo, PackageError> {
     let main = main_document_rel(package).or_else(|| {
-        ["word/document.xml", "xl/workbook.xml", "ppt/presentation.xml"]
-            .iter()
-            .find_map(|name| package.part_by_name(name))
+        [
+            "word/document.xml",
+            "xl/workbook.xml",
+            "ppt/presentation.xml",
+        ]
+        .iter()
+        .find_map(|name| package.part_by_name(name))
     });
     let main_part = main.map(|part| part.id);
     let flavor = match main.map(|part| part.name.as_str()) {
@@ -1116,11 +1132,14 @@ fn build_ooxml(package: &Package) -> Result<OoxmlInfo, PackageError> {
         .unwrap_or_default();
 
     let rel_part = |suffix: &str| -> Option<PartId> {
-        let rel_type = format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{suffix}");
+        let rel_type =
+            format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{suffix}");
         let strict = format!("http://purl.oclc.org/ooxml/officeDocument/relationships/{suffix}");
         package
             .relationships_from(&dir)
-            .filter(|relationship| relationship.rel_type == rel_type || relationship.rel_type == strict)
+            .filter(|relationship| {
+                relationship.rel_type == rel_type || relationship.rel_type == strict
+            })
             .find_map(|relationship| package.related_part(relationship))
             .map(|part| part.id)
     };
@@ -1148,12 +1167,15 @@ fn build_odf(package: &Package, mimetype: String) -> Result<OdfInfo, PackageErro
     if let Some(part) = package.part_by_name("META-INF/manifest.xml") {
         let document = parse_xml_part(part.name.as_str(), &part.bytes)?;
         let root = document.root();
-        let children = document.child_elements(root).map_err(|error| PackageError::MalformedXml {
-            part: part.name.as_str().to_string(),
-            line: 0,
-            column: 0,
-            message: error.to_string(),
-        })?;
+        let children =
+            document
+                .child_elements(root)
+                .map_err(|error| PackageError::MalformedXml {
+                    part: part.name.as_str().to_string(),
+                    line: 0,
+                    column: 0,
+                    message: error.to_string(),
+                })?;
         for file_entry in children {
             if document.local_name(file_entry).as_deref() != Ok("file-entry") {
                 continue;
@@ -1168,7 +1190,10 @@ fn build_odf(package: &Package, mimetype: String) -> Result<OdfInfo, PackageErro
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            let version = document.attribute_value(file_entry, "version").ok().flatten();
+            let version = document
+                .attribute_value(file_entry, "version")
+                .ok()
+                .flatten();
             if !full_path.is_empty() {
                 manifest.push(OdfManifestEntry {
                     full_path,
@@ -1201,11 +1226,7 @@ fn build_epub(package: &Package, mimetype: String) -> Result<EpubInfo, PackageEr
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if container.local_name(node).as_deref() == Ok("rootfile") {
-            if let Some(full_path) = container
-                .attribute_value(node, "full-path")
-                .ok()
-                .flatten()
-            {
+            if let Some(full_path) = container.attribute_value(node, "full-path").ok().flatten() {
                 opf_path = Some(full_path);
                 break;
             }
@@ -1214,8 +1235,12 @@ fn build_epub(package: &Package, mimetype: String) -> Result<EpubInfo, PackageEr
             stack.extend(children);
         }
     }
-    let opf_path = opf_path
-        .ok_or_else(|| PackageError::malformed(Some(container_part.name.as_str()), "container.xml has no rootfile full-path"))?;
+    let opf_path = opf_path.ok_or_else(|| {
+        PackageError::malformed(
+            Some(container_part.name.as_str()),
+            "container.xml has no rootfile full-path",
+        )
+    })?;
     let opf_part = package
         .part_by_name(&opf_path)
         .ok_or_else(|| PackageError::PartNotFound {
@@ -1225,7 +1250,11 @@ fn build_epub(package: &Package, mimetype: String) -> Result<EpubInfo, PackageEr
 
     let opf = parse_xml_part(opf_part.name.as_str(), &opf_part.bytes)?;
     let root = opf.root();
-    info.version = opf.attribute_value(root, "version").ok().flatten().unwrap_or_default();
+    info.version = opf
+        .attribute_value(root, "version")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
 
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
