@@ -165,6 +165,9 @@ fn sniff_declared_encoding(xml: &[u8]) -> Option<String> {
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String> {
+    if bytes.is_empty() {
+        return Err(Error::Encoding);
+    }
     if !bytes.len().is_multiple_of(2) {
         return Err(Error::Encoding);
     }
