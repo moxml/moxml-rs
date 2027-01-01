@@ -200,6 +200,20 @@ bundle release; meanwhile `moxml-ts` exposes the API surface and
 reports the capability unsupported with a typed error (see
 `moxml-ts` README and `docs/acceptance-gap.md`).
 
+## Tracking and upstream blockers (SOTA 2027)
+
+Tracked by moxml/moxml-rs#111 (extension registry, streaming/schema-aware
+transforms, wasm/bindings parity). Engine-side items still landing in
+leptris are recorded here and are not simulated:
+
+| Area | Current moxml-rs slice | Upstream blocker |
+|---|---|---|
+| Extension functions | Per-transform `leptris_xpath_register_function` wrapping (string-valued callbacks, arity, panic containment, errors naming the function) via `ExtensionFunction` / `TransformOptions` | leptris/leptris#2693: expanded-QName + arity engine API, typed XPath values/sequences, focus/context item/params/namespaces, engine-managed per-transform user state, `xsl:try`-catchable errors, extension instructions, output-sink registry, Xalan `nodeset`/EXSLT aliases, wasm/native parity |
+| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level) + automatic engine result-tree streaming (`result_streaming: true`) | leptris/leptris#2691: XSLT 3.0 streaming mode (`xsl:mode streamable`, `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators), event/result sink, virtual `xsl:result-document` output |
+| Schema-aware XSLT | `capabilities().schema_aware == false`, `SchemaAwareStylesheet` placeholder returning unsupported | leptris/leptris#2692: schema-aware XSLT 3.0 (`xsl:import-schema`, `xsl:validate`, schema-element/schema-attribute patterns, typed atomization/casts, schema-aware XPath functions) |
+| WebAssembly | XSLT API surface in moxml-ts reports `XsltUnsupportedError`; wasm build documented | leptris/leptris#2693 wasm acceptance + wasm-bindgen/export wrappers in the wasm engine bundle, then moxml-ts binding; moxml-rs `xslt` remains native-only |
+| Bindings | moxml-py #31, moxml-c ABI, moxml-ts #81, moxml-ruby #1006 (pure-Ruby XSLT 2.0/3.0 lane) | Ruby native XSLT 1.0 extension functions need a safe registration surface in leptris-ruby; typed/event-stream parity follows the engine issues above |
+
 ## Cross-runtime status
 
 | Runtime | Extension functions | Params | Record-window streaming | Schema-aware |
@@ -208,4 +222,4 @@ reports the capability unsupported with a typed error (see
 | moxml-py | `functions=` mapping / `ExtensionFunction` | yes | `xslt_stream_records` | `xslt_capabilities()["schema_aware"] == False` |
 | moxml-c | `moxml_xslt_options` + `*_with_options` | — | `moxml_stylesheet_stream_records` | `moxml_stylesheet_compile_schema_aware` reports unsupported; capabilities query |
 | moxml-ts | API surface (`ExtensionFunctionTable` validation); wasm reports unsupported | — | API surface reports unsupported | capability `false` |
-| moxml-ruby | XSLT 1.0 goes through leptris-ruby (no custom function face in the binding); XSLT 2.0/3.0 pure-Ruby lane has an internal function resolver; no public extension-function registration API yet | yes | `Moxml::XSLT::RecordStreamer` | not supported |
+| moxml-ruby | `Moxml::XSLT::ExtensionFunction` + `functions:` on compile/apply/context/stream_records for the pure-Ruby XSLT 2.0/3.0 lane; native XSLT 1.0 lane raises typed unsupported | yes | `Moxml::XSLT::RecordStreamer` (functions forwarded) | `capabilities[:schema_aware] == false`; `SchemaAwareStylesheet.compile` raises |
