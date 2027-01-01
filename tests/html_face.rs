@@ -129,6 +129,20 @@ fn invalid_utf8_is_rejected() {
 }
 
 #[test]
+fn fragment_context_filtering_handles_multibyte_text() {
+    // Fuzz smoke crash (html target, main run 53130770341): a leading
+    // multibyte character (U+0311, bytes CC 91) followed by text and an
+    // unterminated '<' tripped a byte-index slice inside tokenize.
+    let data = [204, 145, 86, 13, 0, 60];
+    let _ = Document::parse_html_fragment(&data);
+    for context in [
+        "body", "head", "div", "table", "tbody", "tr", "select", "p", "html", "template",
+    ] {
+        let _ = Document::parse_html_fragment_with(&data, context);
+    }
+}
+
+#[test]
 fn whatwg_html5_is_the_default_and_html4_lane_stays_available() {
     let src = b"<script>x</script><p>y</p>";
     let default = Document::parse_html(src).unwrap();
