@@ -60,9 +60,16 @@ fn capability_report_lists_engines_formats_and_manifest_contract() {
     // version; the known-but-unlinked Rust RDF engine reports its blocker.
     for name in ["leptris", "yeptris", "teptris", "reference"] {
         let engine = report.engine(name).unwrap();
-        assert!(engine.available, "{name} should be available: {:?}", engine.abi);
+        assert!(
+            engine.available,
+            "{name} should be available: {:?}",
+            engine.abi
+        );
         assert_eq!(engine.abi, AbiCheck::Ok);
-        let runtime = engine.runtime.as_ref().expect("linked engine has runtime info");
+        let runtime = engine
+            .runtime
+            .as_ref()
+            .expect("linked engine has runtime info");
         assert!(!runtime.engine_version.is_empty());
         assert!(!runtime.target.is_empty());
     }
@@ -86,9 +93,16 @@ fn capability_report_lists_engines_formats_and_manifest_contract() {
             .find(|row| row.format == format)
             .unwrap_or_else(|| panic!("format row {format} missing"));
         assert_eq!(row.selected, None, "{format} has no engine yet");
-        assert!(row.blocked.as_deref().is_some(), "{format} must name its blocker");
+        assert!(
+            row.blocked.as_deref().is_some(),
+            "{format} must name its blocker"
+        );
     }
-    let package = report.formats.iter().find(|r| r.format == "package").unwrap();
+    let package = report
+        .formats
+        .iter()
+        .find(|r| r.format == "package")
+        .unwrap();
     assert!(package.blocked.as_deref().unwrap().contains("2689"));
     let rdf = report.formats.iter().find(|r| r.format == "rdf").unwrap();
     assert!(rdf.blocked.as_deref().unwrap().contains("reptirs"));
@@ -309,9 +323,7 @@ fn limits_propagate_to_the_leptris_engine() {
         max_depth: 2,
         ..ParserPolicy::default()
     };
-    assert!(LeptrisEngine
-        .parse(b"<a><b/></a>", &shallow)
-        .is_ok());
+    assert!(LeptrisEngine.parse(b"<a><b/></a>", &shallow).is_ok());
     assert_eq!(
         expect_doc_err(LeptrisEngine.parse(b"<a><b><c/></b></a>", &shallow)),
         Error::DepthLimit
@@ -341,7 +353,10 @@ fn limits_propagate_to_the_leptris_engine() {
         .with_max_entity_expansion(64);
     assert_eq!(limits.parser_policy().max_depth, 2);
     let (options, parse_limits) = limits.leptris_options(false);
-    assert_eq!(options.flags & leptris::parse_flags::REJECT_DOCTYPE, leptris::parse_flags::REJECT_DOCTYPE);
+    assert_eq!(
+        options.flags & leptris::parse_flags::REJECT_DOCTYPE,
+        leptris::parse_flags::REJECT_DOCTYPE
+    );
     assert_eq!(options.max_depth, 1);
     assert_eq!(parse_limits.max_entity_expansion, 64);
 }

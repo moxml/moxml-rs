@@ -213,7 +213,10 @@ impl fmt::Display for ManifestError {
         match self {
             ManifestError::Json(message) => write!(f, "invalid manifest JSON: {message}"),
             ManifestError::Schema { found, expected } => {
-                write!(f, "unsupported manifest schema {found:?} (expected {expected:?})")
+                write!(
+                    f,
+                    "unsupported manifest schema {found:?} (expected {expected:?})"
+                )
             }
             ManifestError::SpiVersion { found, supported } => write!(
                 f,
@@ -445,7 +448,10 @@ impl RegisteredEngine {
         }
         let Some(runtime) = &self.runtime else {
             return AbiCheck::Unavailable {
-                blocker: format!("engine {} is not linked into this build", self.manifest.name),
+                blocker: format!(
+                    "engine {} is not linked into this build",
+                    self.manifest.name
+                ),
             };
         };
         match (
@@ -479,10 +485,7 @@ fn priorities_to_map(priorities: &[(&str, i32)]) -> BTreeMap<String, i32> {
 pub fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
     let mut parts = version.split(|c: char| c == '.' || c == '-' || c == '+');
     let leading = |part: Option<&str>| -> Option<u64> {
-        let digits: String = part?
-            .chars()
-            .take_while(|c| c.is_ascii_digit())
-            .collect();
+        let digits: String = part?.chars().take_while(|c| c.is_ascii_digit()).collect();
         if digits.is_empty() {
             None
         } else {
@@ -545,10 +548,7 @@ pub struct Selection {
 pub enum SelectionError {
     /// No registered engine declares the format and no blocker is
     /// recorded for it.
-    UnknownFormat {
-        format: String,
-        known: Vec<String>,
-    },
+    UnknownFormat { format: String, known: Vec<String> },
     /// The format is known but no candidate is available.
     Unavailable { format: String, blocker: String },
     /// The environment override names no candidate for the format.
@@ -921,7 +921,13 @@ impl EngineRegistry {
             let matches: Vec<&Candidate<'_>> = if by_name.is_empty() {
                 candidates
                     .iter()
-                    .filter(|c| c.engine.manifest.implementation.as_str().eq_ignore_ascii_case(&value))
+                    .filter(|c| {
+                        c.engine
+                            .manifest
+                            .implementation
+                            .as_str()
+                            .eq_ignore_ascii_case(&value)
+                    })
                     .collect()
             } else {
                 by_name
@@ -941,11 +947,9 @@ impl EngineRegistry {
                 matches.iter().copied().filter(|c| c.available).collect();
             if available.is_empty() {
                 let chosen = matches[0];
-                let blocker = chosen
-                    .abi
-                    .blocker()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("engine {} is unavailable", chosen.engine.manifest.name));
+                let blocker = chosen.abi.blocker().map(str::to_string).unwrap_or_else(|| {
+                    format!("engine {} is unavailable", chosen.engine.manifest.name)
+                });
                 return Err(SelectionError::OverrideUnavailable {
                     format,
                     variable,
@@ -1147,7 +1151,9 @@ pub fn selected_xml_backend() -> Result<XmlBackend, SelectionError> {
         .clone()
 }
 
-fn backend_from_selection(selection: Result<Selection, SelectionError>) -> Result<XmlBackend, SelectionError> {
+fn backend_from_selection(
+    selection: Result<Selection, SelectionError>,
+) -> Result<XmlBackend, SelectionError> {
     let selection = selection?;
     XmlBackend::from_engine(&selection.engine).ok_or_else(|| SelectionError::Unavailable {
         format: selection.format.clone(),
@@ -1261,7 +1267,10 @@ impl EngineLimits {
     /// allows a root and `E` children), so moxml's element-level cap is
     /// passed as `max_depth - 1`; a missing cap passes `0` (the engine
     /// default).
-    pub fn leptris_options(&self, allow_doctype: bool) -> (leptris::ParseOptions, leptris::ParseLimits) {
+    pub fn leptris_options(
+        &self,
+        allow_doctype: bool,
+    ) -> (leptris::ParseOptions, leptris::ParseLimits) {
         let max_depth = self
             .max_depth
             .map(|depth| u32::try_from(depth.saturating_sub(1).max(1)).unwrap_or(u32::MAX))
@@ -1427,7 +1436,13 @@ pub struct EngineError {
 
 impl EngineError {
     /// Build a typed error from an `(engine, raw code)` pair.
-    pub fn new(engine: &str, code: i32, message: Option<String>, line: u32, col: u32) -> EngineError {
+    pub fn new(
+        engine: &str,
+        code: i32,
+        message: Option<String>,
+        line: u32,
+        col: u32,
+    ) -> EngineError {
         EngineError {
             engine: engine.to_ascii_lowercase(),
             code,
@@ -1555,7 +1570,11 @@ impl EngineError {
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} engine {} error ({})", self.engine, self.name, self.code)?;
+        write!(
+            f,
+            "{} engine {} error ({})",
+            self.engine, self.name, self.code
+        )?;
         if let Some(message) = &self.message {
             write!(f, ": {message}")?;
         }
@@ -1695,7 +1714,10 @@ mod tests {
             .replace("\"spi_version\": 1", "\"spi_version\": 2");
         assert!(matches!(
             EngineManifest::parse(&json),
-            Err(ManifestError::SpiVersion { found: 2, supported: 1 })
+            Err(ManifestError::SpiVersion {
+                found: 2,
+                supported: 1
+            })
         ));
     }
 
@@ -1798,11 +1820,8 @@ mod tests {
     fn abi_check_flags_old_runtime_and_mismatched_abi() {
         let mut manifest = reference_manifest().clone();
         manifest.engine_version_min = "99.0.0".into();
-        let engine = RegisteredEngine::linked(
-            manifest,
-            RuntimeInfo::current("0.1.27"),
-            &[("xml", 1)],
-        );
+        let engine =
+            RegisteredEngine::linked(manifest, RuntimeInfo::current("0.1.27"), &[("xml", 1)]);
         assert!(matches!(engine.abi_check(), AbiCheck::VersionTooOld { .. }));
         let mut manifest = reference_manifest().clone();
         manifest.abi_version = 99;
