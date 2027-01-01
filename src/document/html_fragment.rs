@@ -345,7 +345,11 @@ fn tokenize(data: &str) -> Vec<&str> {
                 }
             }
         }
-        let next = data[i + 1..].find('<').map(|p| i + 1 + p).unwrap_or(len);
+        let step = data[i..].chars().next().map_or(1, char::len_utf8);
+        let next = data[i + step..]
+            .find('<')
+            .map(|p| i + step + p)
+            .unwrap_or(len);
         out.push(&data[i..next]);
         i = next;
     }
