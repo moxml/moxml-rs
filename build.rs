@@ -10,6 +10,11 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(moxml_leptris_xml_writer)");
+    println!("cargo:rerun-if-env-changed=MOXML_LEPTRIS_XML_WRITER");
+    if std::env::var_os("MOXML_LEPTRIS_XML_WRITER").is_some_and(|value| value != "0") {
+        println!("cargo:rustc-cfg=moxml_leptris_xml_writer");
+    }
     println!("cargo:rerun-if-env-changed=TEPTRIS_LIB_PATH");
     if let Ok(path) = std::env::var("TEPTRIS_LIB_PATH") {
         let mut p = PathBuf::from(&path);

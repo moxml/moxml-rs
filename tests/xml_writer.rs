@@ -1,33 +1,65 @@
 //! Streaming push XML writer and byte-sink serialization (moxml-rs#129).
 //!
-//! Parity tests compare `XmlWriter` (fed by an independent public-API walk
-//! over a `Document`) and the byte-sink methods against
-//! `Document::to_xml_with` across fixtures and option combinations.
+//! The public event surface mirrors `leptris::XmlWriter` (leptris-rs#215).
+//! Parity tests compare an independent public-API `Document` push walk and
+//! the byte-sink methods against `Document::to_xml_with` across fixtures and
+//! option combinations.
 
 use std::io::{self, Write};
 
 use moxml::document::{
-    Document, ElementLayout, ElementSpec, Error, LineEnding, NodeId, NodeKind, ParseConfig,
-    ParserPolicy, QName, SerializeOptions, XmlAttr, XmlName, XmlWriteError, XmlWriter, XML_NS,
+    Document, ElementSpec, Error, LineEnding, NodeId, NodeKind, ParseConfig, ParserPolicy, QName,
+    SerializeOptions, XmlWriteError, XmlWriter, XmlWriterOptions, XML_NS,
 };
 
 // ---- independent Document -> XmlWriter event walk ----------------------
 
-enum Task {
-    Enter(NodeId),
-    Close,
+fn writer_options_for_doc(doc: &Document, opts: &SerializeOptions) -> XmlWriterOptions {
+    let declaration = doc.declaration();
+    let encoding = match declaration {
+        Some(declaration) => declaration.encoding.clone(),
+        None if opts.xml_declaration => Some("UTF-8".to_string()),
+        None => None,
+    };
+    let xml_version = declaration.and_then(|declaration| {
+        if declaration.version.is_empty() {
+            None
+        } else {
+            Some(declaration.version.clone())
+        }
+    });
+    let standalone = declaration.and_then(|declaration| match declaration.standalone.as_deref() {
+        Some("yes") => Some(true),
+        Some("no") => Some(false),
+        _ => None,
+    });
+    XmlWriterOptions {
+        options: opts.clone(),
+        encoding,
+        xml_version,
+        standalone,
+        indent_unit: None,
+        line_ending: None,
+        bom: false,
+    }
+}
+
+fn qualified(prefix: Option<&str>, local: &str) -> String {
+    match prefix {
+        Some(prefix) => format!("{prefix}:{local}"),
+        None => local.to_string(),
+    }
 }
 
 fn push_document(doc: &Document, opts: &SerializeOptions) -> Result<Vec<u8>, XmlWriteError> {
-    let mut writer = XmlWriter::buffer(opts.clone());
-    if let Some(declaration) = doc.declaration() {
-        writer.declaration(
-            &declaration.version,
-            declaration.encoding.as_deref(),
-            declaration.standalone.as_deref(),
-        )?;
-    } else if opts.xml_declaration {
-        writer.declaration("1.0", Some("UTF-8"), None)?;
+    let writer_options = writer_options_for_doc(doc, opts);
+    let mut writer = XmlWriter::with_buffer(&writer_options)?;
+    let emit_declaration = match doc.declaration() {
+        Some(_) => opts.xml_declaration || opts.preserve_declaration,
+        None => opts.xml_declaration,
+    };
+    if emit_declaration {
+        writer.declaration()?;
     }
     if let Some(doctype) = doc.doctype() {
         writer.doctype_raw(&doctype.raw)?;
@@ -35,41 +67,80 @@ fn push_document(doc: &Document, opts: &SerializeOptions) -> Result<Vec<u8>, Xml
     for &id in doc.prolog() {
         match doc.node_kind(id).unwrap() {
             NodeKind::Comment => writer.prolog_comment(&doc.content(id).unwrap())?,
-            NodeKind::ProcessingInstruction => {
-                writer.prolog_processing_instruction(
-                    &doc.node_name(id).unwrap(),
-                    &doc.content(id).unwrap(),
-                )?;
-            }
+            NodeKind::ProcessingInstruction => writer.prolog_processing_instruction(
+                &doc.node_name(id).unwrap(),
+                &doc.content(id).unwrap(),
+            )?,
             other => panic!("unexpected prolog node {other:?}"),
+        }
+    }
+
+    enum Task {
+        Enter(NodeId),
+        Close(usize),
+    }
+    let mut scope: Vec<(Option<String>, String)> = vec![(Some("xml".into()), XML_NS.into())];
+    fn need(
+        scope: &mut Vec<(Option<String>, String)>,
+        decls: &mut Vec<(Option<String>, String)>,
+        prefix: Option<&str>,
+        uri: Option<&str>,
+    ) {
+        let want = uri.unwrap_or("");
+        let have = scope
+            .iter()
+            .rev()
+            .find(|(p, _)| p.as_deref() == prefix)
+            .map(|(_, u)| u.as_str())
+            .unwrap_or("");
+        if have != want && !(prefix == Some("xml") && want == XML_NS) {
+            let owned = (prefix.map(str::to_string), want.to_string());
+            scope.push(owned.clone());
+            decls.push(owned);
         }
     }
     let mut tasks = vec![Task::Enter(doc.root())];
     while let Some(task) = tasks.pop() {
         match task {
-            Task::Close => writer.end_element()?,
+            Task::Close(mark) => {
+                writer.end_element()?;
+                scope.truncate(mark);
+            }
             Task::Enter(id) => match doc.node_kind(id).unwrap() {
                 NodeKind::Element => {
+                    let mark = scope.len();
                     let name = doc.name(id).unwrap();
                     let declared = doc.namespace_declarations(id).unwrap();
-                    let namespaces: Vec<(Option<&str>, &str)> = declared
+                    let mut decls: Vec<(Option<String>, String)> = declared
                         .iter()
-                        .map(|decl| (decl.prefix.as_deref(), decl.uri.as_str()))
+                        .map(|decl| (decl.prefix.clone(), decl.uri.clone()))
                         .collect();
-                    let owned_attrs = doc.attributes(id).unwrap();
-                    let attributes: Vec<XmlAttr<'_>> = owned_attrs
-                        .iter()
-                        .map(|attr| {
-                            XmlAttr::new(
-                                XmlName {
-                                    prefix: attr.name.prefix.as_deref(),
-                                    local: attr.name.local.as_str(),
-                                    namespace: attr.name.namespace.as_deref(),
-                                },
-                                attr.value.as_str(),
-                            )
-                        })
-                        .collect();
+                    for (prefix, uri) in &decls {
+                        scope.push((prefix.clone(), uri.clone()));
+                    }
+                    if let Some(prefix) = name.prefix.as_deref() {
+                        need(
+                            &mut scope,
+                            &mut decls,
+                            Some(prefix),
+                            name.namespace.as_deref(),
+                        );
+                    } else {
+                        need(&mut scope, &mut decls, None, name.namespace.as_deref());
+                    }
+                    let attrs = doc.attributes(id).unwrap();
+                    for attr in attrs {
+                        if let (Some(prefix), Some(_)) =
+                            (attr.name.prefix.as_deref(), attr.name.namespace.as_deref())
+                        {
+                            need(
+                                &mut scope,
+                                &mut decls,
+                                Some(prefix),
+                                attr.name.namespace.as_deref(),
+                            );
+                        }
+                    }
                     let mut children = Vec::new();
                     let mut mixed = false;
                     let mut child = doc.first_child(id).unwrap();
@@ -83,33 +154,45 @@ fn push_document(doc: &Document, opts: &SerializeOptions) -> Result<Vec<u8>, Xml
                         children.push(child_id);
                         child = doc.next_sibling(child_id).unwrap();
                     }
-                    let layout = if mixed {
-                        ElementLayout::Mixed
+                    if mixed {
+                        writer.start_element_mixed(name.prefix.as_deref(), &name.local)?;
                     } else {
-                        ElementLayout::Auto
-                    };
-                    writer.start_element_with_layout(
-                        XmlName {
-                            prefix: name.prefix.as_deref(),
-                            local: name.local.as_str(),
-                            namespace: name.namespace.as_deref(),
-                        },
-                        &namespaces,
-                        &attributes,
-                        layout,
-                    )?;
-                    tasks.push(Task::Close);
+                        writer.start_element(name.prefix.as_deref(), &name.local)?;
+                    }
+                    for (prefix, uri) in &decls {
+                        writer.ns_decl(prefix.as_deref(), uri)?;
+                    }
+                    for attr in attrs {
+                        writer.attribute(
+                            &qualified(attr.name.prefix.as_deref(), &attr.name.local),
+                            &attr.value,
+                        )?;
+                    }
+                    tasks.push(Task::Close(mark));
                     for child_id in children.into_iter().rev() {
                         tasks.push(Task::Enter(child_id));
                     }
                 }
-                NodeKind::Text => writer.text(&doc.content(id).unwrap())?,
+                NodeKind::Text => {
+                    let content = doc.content(id).unwrap();
+                    if content.is_empty() {
+                        writer.text("")?;
+                        // Empty Text node with expand_empty=false keeps the
+                        // long form in the Reference contract; fixture docs
+                        // don't include empty text nodes, so nothing else.
+                    } else {
+                        writer.text(&content)?;
+                    }
+                }
                 NodeKind::CData => writer.cdata(&doc.content(id).unwrap())?,
                 NodeKind::Comment => writer.comment(&doc.content(id).unwrap())?,
-                NodeKind::ProcessingInstruction => writer.processing_instruction(
-                    &doc.node_name(id).unwrap(),
-                    &doc.content(id).unwrap(),
-                )?,
+                NodeKind::ProcessingInstruction => {
+                    let data = doc.content(id).unwrap();
+                    writer.pi(
+                        &doc.node_name(id).unwrap(),
+                        (!data.is_empty()).then_some(data.as_str()),
+                    )?;
+                }
                 NodeKind::EntityReference => {
                     writer.entity_reference(&doc.node_name(id).unwrap())?
                 }
@@ -119,12 +202,10 @@ fn push_document(doc: &Document, opts: &SerializeOptions) -> Result<Vec<u8>, Xml
     for &id in doc.epilog() {
         match doc.node_kind(id).unwrap() {
             NodeKind::Comment => writer.epilog_comment(&doc.content(id).unwrap())?,
-            NodeKind::ProcessingInstruction => {
-                writer.epilog_processing_instruction(
-                    &doc.node_name(id).unwrap(),
-                    &doc.content(id).unwrap(),
-                )?;
-            }
+            NodeKind::ProcessingInstruction => writer.epilog_processing_instruction(
+                &doc.node_name(id).unwrap(),
+                &doc.content(id).unwrap(),
+            )?,
             other => panic!("unexpected epilog node {other:?}"),
         }
     }
@@ -336,23 +417,20 @@ fn streaming_writer_matches_document_serializer_for_all_fixtures_and_options() {
 #[test]
 fn streaming_writer_matches_document_serializer_for_mixed_layout_hint() {
     let doc = Document::parse(b"<r><b>one</b>two<i>three</i></r>").unwrap();
-    // Auto would reject the late text after clean markup when indentation is
-    // on; the explicit Mixed hint matches the document serializer.
     let opts = SerializeOptions {
         indent: Some(2),
         ..SerializeOptions::default()
     };
     assert_parity("mixed-markup-first", &doc, &opts);
 
-    let mut writer = XmlWriter::buffer(opts.clone());
-    writer
-        .start_element_with_layout(XmlName::local("r"), &[], &[], ElementLayout::Mixed)
-        .unwrap();
-    writer.start_element(XmlName::local("b"), &[], &[]).unwrap();
+    let writer_options = XmlWriterOptions::new(opts);
+    let mut writer = XmlWriter::with_buffer(&writer_options).unwrap();
+    writer.start_element_mixed(None, "r").unwrap();
+    writer.start_element(None, "b").unwrap();
     writer.text("one").unwrap();
     writer.end_element().unwrap();
     writer.text("two").unwrap();
-    writer.start_element(XmlName::local("i"), &[], &[]).unwrap();
+    writer.start_element(None, "i").unwrap();
     writer.text("three").unwrap();
     writer.end_element().unwrap();
     writer.end_element().unwrap();
@@ -363,40 +441,49 @@ fn streaming_writer_matches_document_serializer_for_mixed_layout_hint() {
 }
 
 #[test]
+fn engine_shaped_event_api_emits_namespaces_before_attributes() {
+    let mut options = XmlWriterOptions::default();
+    options.options.expand_empty = false;
+    let mut writer = XmlWriter::with_buffer(&options).unwrap();
+    writer.start_element(Some("p"), "root").unwrap();
+    writer.attribute("id", "1").unwrap();
+    writer.ns_decl(Some("p"), "urn:p").unwrap();
+    writer.namespace_decl(None, "urn:d").unwrap();
+    writer.end_element().unwrap();
+    assert_eq!(
+        writer.into_string().unwrap(),
+        r#"<p:root xmlns:p="urn:p" xmlns="urn:d" id="1"/>"#
+    );
+}
+
+#[test]
 fn empty_element_form_follows_expand_empty() {
-    let long = SerializeOptions {
+    let long = XmlWriterOptions::new(SerializeOptions {
         expand_empty: true,
         ..SerializeOptions::default()
-    };
-    let short = SerializeOptions {
+    });
+    let short = XmlWriterOptions::new(SerializeOptions {
         expand_empty: false,
         ..SerializeOptions::default()
-    };
-    for (opts, expected) in [(long, "<r><a></a></r>"), (short, "<r><a/></r>")] {
-        let mut writer = XmlWriter::buffer(opts);
-        writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
-        writer.empty_element(XmlName::local("a"), &[], &[]).unwrap();
+    });
+    for (opts, expected) in [(&long, "<r><a></a></r>"), (&short, "<r><a/></r>")] {
+        let mut writer = XmlWriter::with_buffer(opts).unwrap();
+        writer.start_element(None, "r").unwrap();
+        writer.empty_element(None, "a").unwrap();
         writer.end_element().unwrap();
         assert_eq!(writer.into_string().unwrap(), expected);
     }
-    for (opts, expected) in [
-        (
-            SerializeOptions {
-                expand_empty: true,
-                ..SerializeOptions::default()
-            },
-            "<r></r>",
-        ),
-        (
-            SerializeOptions {
-                expand_empty: false,
-                ..SerializeOptions::default()
-            },
-            "<r/>",
-        ),
-    ] {
-        let mut writer = XmlWriter::buffer(opts);
-        writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
+    let long_empty = XmlWriterOptions::new(SerializeOptions {
+        expand_empty: true,
+        ..SerializeOptions::default()
+    });
+    let short_empty = XmlWriterOptions::new(SerializeOptions {
+        expand_empty: false,
+        ..SerializeOptions::default()
+    });
+    for (opts, expected) in [(&long_empty, "<r></r>"), (&short_empty, "<r/>")] {
+        let mut writer = XmlWriter::with_buffer(opts).unwrap();
+        writer.start_element(None, "r").unwrap();
         writer.end_element().unwrap();
         assert_eq!(writer.into_string().unwrap(), expected);
     }
@@ -404,145 +491,212 @@ fn empty_element_form_follows_expand_empty() {
 
 #[test]
 fn declaration_doctype_and_prolog_epilog_helpers_match_the_contract() {
-    let opts = SerializeOptions::default();
-    let mut writer = XmlWriter::buffer(opts.clone());
+    let mut opts = XmlWriterOptions::default();
+    opts.options.expand_empty = false;
+    let mut writer = XmlWriter::with_buffer(&opts).unwrap();
+    writer.start_document().unwrap();
     writer
-        .declaration("1.0", Some("UTF-8"), Some("yes"))
+        .doctype("r", Some("pub-id"), Some("sys-id"), None)
         .unwrap();
-    writer.doctype("r", Some("pub-id"), Some("sys-id")).unwrap();
     writer.prolog_comment("before").unwrap();
     writer
         .prolog_processing_instruction("target", "data")
         .unwrap();
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
+    writer.start_element(None, "r").unwrap();
     writer.end_element().unwrap();
     writer.epilog_comment("after").unwrap();
     writer.epilog_processing_instruction("tail", "d").unwrap();
     assert_eq!(
         writer.into_string().unwrap(),
         concat!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
             "<!DOCTYPE r PUBLIC \"pub-id\" \"sys-id\">\n",
             "<!--before-->\n",
             "<?target data?>\n",
-            "<r></r>",
+            "<r/>",
             "\n<!--after-->",
             "\n<?tail d?>"
         )
     );
 
-    // Empty version falls back to 1.0; optional fields are omitted.
-    let mut writer = XmlWriter::buffer(opts);
-    writer.declaration("", None, None).unwrap();
-    writer.doctype("r", None, None).unwrap();
+    // Explicit declaration() with version/encoding/standalone options.
+    let decl_opts = XmlWriterOptions {
+        options: SerializeOptions {
+            expand_empty: false,
+            ..SerializeOptions::default()
+        },
+        encoding: None,
+        xml_version: Some("1.1".to_string()),
+        standalone: Some(false),
+        ..XmlWriterOptions::default()
+    };
+    let mut writer = XmlWriter::with_buffer(&decl_opts).unwrap();
+    writer.declaration().unwrap();
+    writer.empty_element(None, "r").unwrap();
     assert_eq!(
         writer.into_string().unwrap(),
-        "<?xml version=\"1.0\"?>\n<!DOCTYPE r>\n"
+        "<?xml version=\"1.1\" standalone=\"no\"?>\n<r/>"
     );
 
-    // Both declaration gates off: declarations are omitted like the document
-    // serializer. include_* off omits doctype/prolog/epilog.
-    let silent = SerializeOptions {
+    // start_document with xml_declaration emits BOM + declaration + newline
+    // (moxml contract; newline even in compact mode).
+    let started = XmlWriterOptions {
+        options: SerializeOptions {
+            xml_declaration: true,
+            expand_empty: false,
+            ..SerializeOptions::default()
+        },
+        bom: true,
+        ..XmlWriterOptions::default()
+    };
+    let mut writer = XmlWriter::with_buffer(&started).unwrap();
+    writer.start_document().unwrap();
+    writer.empty_element(None, "r").unwrap();
+    let bytes = writer.into_bytes().unwrap();
+    assert_eq!(&bytes[..3], &[0xEF, 0xBB, 0xBF]);
+    assert_eq!(
+        std::str::from_utf8(&bytes[3..]).unwrap(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<r/>"
+    );
+
+    // Gates off: declaration/doctype/prolog/epilog omitted.
+    let silent = XmlWriterOptions::new(SerializeOptions {
         xml_declaration: false,
         preserve_declaration: false,
         include_doctype: false,
         include_prolog: false,
         include_epilog: false,
+        expand_empty: false,
         ..SerializeOptions::default()
-    };
-    let mut writer = XmlWriter::buffer(silent);
-    writer.declaration("1.0", Some("UTF-8"), None).unwrap();
-    writer.doctype("r", None, None).unwrap();
+    });
+    let mut writer = XmlWriter::with_buffer(&silent).unwrap();
+    writer.start_document().unwrap();
+    writer.doctype("r", None, None, None).unwrap();
     writer.prolog_comment("p").unwrap();
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
+    writer.start_element(None, "r").unwrap();
     writer.end_element().unwrap();
     writer.epilog_comment("e").unwrap();
-    assert_eq!(writer.into_string().unwrap(), "<r></r>");
+    assert_eq!(writer.into_string().unwrap(), "<r/>");
 }
 
 #[test]
-fn namespaces_are_declared_explicitly_then_on_demand_in_document_order() {
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
-    writer
-        .start_element(
-            XmlName::ns(Some("a"), "x", "urn:a"),
-            &[(Some("b"), "urn:b"), (None, "urn:d")],
-            &[
-                XmlAttr::ns("c", "y", "urn:c", "1"),
-                XmlAttr::local("plain", "2"),
-            ],
-        )
-        .unwrap();
-    writer.end_element().unwrap();
+fn doctype_forms_and_internal_subset() {
+    let short = XmlWriterOptions::new(SerializeOptions {
+        expand_empty: false,
+        ..SerializeOptions::default()
+    });
+    let mut writer = XmlWriter::with_buffer(&short).unwrap();
+    writer.doctype("root", None, Some("r.dtd"), None).unwrap();
+    writer.empty_element(None, "root").unwrap();
     assert_eq!(
         writer.into_string().unwrap(),
-        r#"<a:x xmlns:b="urn:b" xmlns="urn:d" xmlns:a="urn:a" xmlns:c="urn:c" c:y="1" plain="2"></a:x>"#
+        "<!DOCTYPE root SYSTEM \"r.dtd\">\n<root/>"
     );
 
-    // The xml prefix is implicit and never re-declared for its own URI.
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
+    let mut writer = XmlWriter::with_buffer(&short).unwrap();
     writer
-        .start_element(
-            XmlName::ns(Some("xml"), "lang", XML_NS),
-            &[],
-            &[XmlAttr::ns("xml", "space", XML_NS, "preserve")],
+        .doctype(
+            "root",
+            Some("-//X//DTD R 1.0//EN"),
+            Some("http://x/r.dtd"),
+            Some("<!ELEMENT root EMPTY><!ENTITY y \"z\">"),
         )
         .unwrap();
-    writer.end_element().unwrap();
+    writer.empty_element(None, "root").unwrap();
     assert_eq!(
         writer.into_string().unwrap(),
-        r#"<xml:lang xml:space="preserve"></xml:lang>"#
-    );
-
-    // Declaring a prefix in scope suppresses a duplicate declaration, while a
-    // different URI on a nested element is emitted and unwound on close.
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
-    writer
-        .start_element(XmlName::ns(Some("p"), "r", "urn:p"), &[], &[])
-        .unwrap();
-    writer
-        .start_element(XmlName::ns(Some("p"), "c", "urn:p"), &[], &[])
-        .unwrap();
-    writer.end_element().unwrap();
-    writer
-        .start_element(XmlName::ns(Some("p"), "d", "urn:q"), &[], &[])
-        .unwrap();
-    writer.end_element().unwrap();
-    writer.end_element().unwrap();
-    assert_eq!(
-        writer.into_string().unwrap(),
-        r#"<p:r xmlns:p="urn:p"><p:c></p:c><p:d xmlns:p="urn:q"></p:d></p:r>"#
+        "<!DOCTYPE root PUBLIC \"-//X//DTD R 1.0//EN\" \"http://x/r.dtd\" [<!ELEMENT root EMPTY><!ENTITY y \"z\">]>\n<root/>"
     );
 }
 
 #[test]
-fn raw_fragments_and_leaf_escaping_match_contract() {
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
-    writer.raw("<raw attr='1'>&amp;</raw>").unwrap();
-    writer.entity_reference("nbsp").unwrap();
+fn line_ending_and_indent_unit_options() {
+    let opts = XmlWriterOptions {
+        options: SerializeOptions {
+            indent: Some(2),
+            expand_empty: false,
+            ..SerializeOptions::default()
+        },
+        line_ending: Some("\r\n".to_string()),
+        ..XmlWriterOptions::default()
+    };
+    let mut writer = XmlWriter::with_buffer(&opts).unwrap();
+    writer.start_element(None, "r").unwrap();
+    writer.start_element(None, "a").unwrap();
+    writer.text("v").unwrap();
+    writer.end_element().unwrap();
+    writer.empty_element(None, "b").unwrap();
     writer.end_element().unwrap();
     assert_eq!(
         writer.into_string().unwrap(),
-        "<r><raw attr='1'>&amp;</raw>&nbsp;</r>"
+        "<r>\r\n  <a>v</a>\r\n  <b/>\r\n</r>"
     );
 
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
-    writer.cdata("a]]>b]]>c").unwrap();
+    // Engine indent_unit: one copy per depth level replacing indent spaces.
+    let opts = XmlWriterOptions {
+        options: SerializeOptions {
+            indent: Some(2),
+            expand_empty: false,
+            ..SerializeOptions::default()
+        },
+        indent_unit: Some("\t".to_string()),
+        ..XmlWriterOptions::default()
+    };
+    let mut writer = XmlWriter::with_buffer(&opts).unwrap();
+    writer.start_element(None, "r").unwrap();
+    writer.empty_element(None, "a").unwrap();
+    writer.start_element(None, "b").unwrap();
+    writer.empty_element(None, "c").unwrap();
+    writer.end_element().unwrap();
     writer.end_element().unwrap();
     assert_eq!(
         writer.into_string().unwrap(),
-        "<r><![CDATA[a]]]]><![CDATA[>b]]]]><![CDATA[>c]]></r>"
+        "<r>\n\t<a/>\n\t<b>\n\t\t<c/>\n\t</b>\n</r>"
+    );
+}
+
+#[test]
+fn raw_and_leaf_shapes_match_engine_contract() {
+    let mut options = XmlWriterOptions::default();
+    options.options.expand_empty = false;
+    let mut writer = XmlWriter::with_buffer(&options).unwrap();
+    writer.start_element(None, "a").unwrap();
+    writer.text("").unwrap();
+    writer.end_element().unwrap();
+    assert_eq!(writer.into_string().unwrap(), "<a/>");
+
+    let mut writer = XmlWriter::with_buffer(&options).unwrap();
+    writer.start_element(None, "a").unwrap();
+    writer.text("a&b<c>d'e\"f\rg").unwrap();
+    writer.raw("<raw>").unwrap();
+    writer.end_element().unwrap();
+    assert_eq!(
+        writer.into_string().unwrap(),
+        "<a>a&amp;b&lt;c&gt;d'e\"f&#13;g<raw></a>"
     );
 
-    // `processing_instruction` omits the space when data is empty.
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
-    writer.processing_instruction("pi", "").unwrap();
-    writer.processing_instruction("pi", "d").unwrap();
+    let mut writer = XmlWriter::with_buffer(&options).unwrap();
+    writer.start_element(None, "r").unwrap();
+    writer.cdata("x]]>y").unwrap();
+    writer.comment("c").unwrap();
+    writer.pi("pi", Some("data")).unwrap();
+    writer.pi("bare", None).unwrap();
+    writer.processing_instruction("empty", "").unwrap();
     writer.end_element().unwrap();
-    assert_eq!(writer.into_string().unwrap(), "<r><?pi?><?pi d?></r>");
+    assert_eq!(
+        writer.into_string().unwrap(),
+        "<r><![CDATA[x]]]]><![CDATA[>y]]><!--c--><?pi data?><?bare?><?empty?></r>"
+    );
+
+    // text_bytes escapes bytes directly; raw accepts arbitrary bytes.
+    let mut writer = XmlWriter::with_buffer(&options).unwrap();
+    writer.start_element(None, "a").unwrap();
+    writer.text_bytes(b"x&<y>").unwrap();
+    writer.raw(b"\x00raw").unwrap();
+    writer.end_element().unwrap();
+    assert_eq!(
+        writer.into_bytes().unwrap(),
+        b"<a>x&amp;&lt;y&gt;\x00raw</a>"
+    );
 }
 
 /// The exact conversion `write::apply_line_ending` performs at the end of
@@ -573,10 +727,14 @@ fn crlf_conversion_is_stateful_across_chunks_and_matches_document_rule() {
     let input = "a\r\nb\rc\n\r\r\n\r";
     let expected = apply_line_ending(input, LineEnding::CrLf);
     for chunk in [1usize, 2, 3, 4, 5] {
-        let mut writer = XmlWriter::buffer(SerializeOptions {
-            line_ending: LineEnding::CrLf,
-            ..SerializeOptions::default()
-        });
+        let opts = XmlWriterOptions {
+            options: SerializeOptions {
+                line_ending: LineEnding::CrLf,
+                ..SerializeOptions::default()
+            },
+            ..XmlWriterOptions::default()
+        };
+        let mut writer = XmlWriter::with_buffer(&opts).unwrap();
         for piece in input.as_bytes().chunks(chunk) {
             writer.raw(std::str::from_utf8(piece).unwrap()).unwrap();
         }
@@ -587,15 +745,17 @@ fn crlf_conversion_is_stateful_across_chunks_and_matches_document_rule() {
         );
     }
 
-    // Trailing CR is emitted by finish in CrLf mode.
-    let mut writer = XmlWriter::buffer(SerializeOptions {
-        line_ending: LineEnding::CrLf,
-        ..SerializeOptions::default()
-    });
+    let opts = XmlWriterOptions {
+        options: SerializeOptions {
+            line_ending: LineEnding::CrLf,
+            ..SerializeOptions::default()
+        },
+        ..XmlWriterOptions::default()
+    };
+    let mut writer = XmlWriter::with_buffer(&opts).unwrap();
     writer.raw("x\r").unwrap();
     assert_eq!(writer.into_string().unwrap(), "x\r");
 
-    // Document serializer parity for a comment with mixed line endings.
     let doc = Document::build(
         ElementSpec::new(QName::local("r"))
             .comment("a\r\nb\rc")
@@ -613,68 +773,45 @@ fn crlf_conversion_is_stateful_across_chunks_and_matches_document_rule() {
 
 #[test]
 fn streaming_errors_are_typed_and_leave_scope_clean() {
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
-
+    let mut writer = XmlWriter::with_buffer(&XmlWriterOptions::default()).unwrap();
     assert!(matches!(
-        writer.start_element(XmlName::local("1bad"), &[], &[]),
+        writer.start_element(None, "1bad"),
         Err(XmlWriteError::Xml(Error::InvalidName(name))) if name == "1bad"
     ));
     assert!(matches!(
-        writer.start_element(
-            XmlName {
-                prefix: Some("p"),
-                local: "a",
-                namespace: None,
-            },
-            &[],
-            &[],
-        ),
-        Err(XmlWriteError::Xml(Error::InvalidName(name))) if name == "p:a"
+        writer.start_element(Some("p"), ""),
+        Err(XmlWriteError::Xml(Error::InvalidName(_)))
     ));
     assert!(matches!(
-        writer.start_element(
-            XmlName::ns(Some("p"), "a", "urn:b"),
-            &[(Some("p"), "urn:a")],
-            &[],
-        ),
+        writer.start_element(Some("xmlns"), "a"),
+        Err(XmlWriteError::Xml(Error::InvalidName(_)))
+    ));
+    assert!(matches!(
+        writer.start_element_flags(None, "a", 2),
         Err(XmlWriteError::Xml(Error::InvalidContent(_)))
     ));
     assert!(matches!(
-        writer.start_element(XmlName::local("a"), &[(Some("xml"), "urn:bad")], &[],),
-        Err(XmlWriteError::Xml(Error::InvalidName(_)))
+        writer.ns_decl(Some("xml"), "urn:bad"),
+        Err(XmlWriteError::Xml(Error::InvalidContent(_)))
     ));
     assert!(matches!(
-        writer.start_element(
-            XmlName::local("a"),
-            &[],
-            &[XmlAttr {
-                name: XmlName {
-                    prefix: Some("p"),
-                    local: "x",
-                    namespace: None,
-                },
-                value: "1",
-            }],
-        ),
-        Err(XmlWriteError::Xml(Error::InvalidName(_)))
-    ));
-    assert!(matches!(
-        writer.start_element(XmlName::local("a"), &[], &[XmlAttr::local("1bad", "1")],),
-        Err(XmlWriteError::Xml(Error::InvalidName(_)))
-    ));
-    assert!(matches!(
-        writer.start_element(
-            XmlName::local("a"),
-            &[],
-            &[XmlAttr::local("x", "bad\u{1}value")],
-        ),
+        writer.attribute("1bad", "1"),
         Err(XmlWriteError::Xml(Error::InvalidContent(_)))
     ));
 
-    // XML errors roll back the namespace scope and name stack cleanly.
-    writer
-        .start_element(XmlName::local("ok"), &[], &[])
-        .unwrap();
+    writer.start_element(None, "ok").unwrap();
+    assert!(matches!(
+        writer.attribute("1bad", "1"),
+        Err(XmlWriteError::Xml(Error::InvalidName(_)))
+    ));
+    assert!(matches!(
+        writer.attribute("x", "bad\u{1}value"),
+        Err(XmlWriteError::Xml(Error::InvalidContent(_)))
+    ));
+    assert!(matches!(
+        writer.ns_decl(Some("xml"), "urn:bad"),
+        Err(XmlWriteError::Xml(Error::InvalidName(_)))
+    ));
     assert!(matches!(
         writer.text("bad\u{1}char"),
         Err(XmlWriteError::Xml(Error::InvalidContent(_)))
@@ -686,8 +823,7 @@ fn streaming_errors_are_typed_and_leave_scope_clean() {
     writer.end_element().unwrap();
     assert_eq!(writer.into_string().unwrap(), "<ok></ok>");
 
-    // Leaf validation mirrors write_leaf.
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
+    let mut writer = XmlWriter::with_buffer(&XmlWriterOptions::default()).unwrap();
     assert!(matches!(
         writer.comment("a--b"),
         Err(XmlWriteError::Xml(Error::InvalidContent(_)))
@@ -697,11 +833,11 @@ fn streaming_errors_are_typed_and_leave_scope_clean() {
         Err(XmlWriteError::Xml(Error::InvalidContent(_)))
     ));
     assert!(matches!(
-        writer.processing_instruction("xml", "d"),
+        writer.pi("xml", Some("d")),
         Err(XmlWriteError::Xml(Error::InvalidContent(_)))
     ));
     assert!(matches!(
-        writer.processing_instruction("pi", "a?>b"),
+        writer.pi("pi", Some("a?>b")),
         Err(XmlWriteError::Xml(Error::InvalidContent(_)))
     ));
     assert!(matches!(
@@ -709,60 +845,74 @@ fn streaming_errors_are_typed_and_leave_scope_clean() {
         Err(XmlWriteError::Xml(Error::InvalidName(_)))
     ));
     assert!(matches!(
-        writer.raw("bad\u{1}raw"),
-        Err(XmlWriteError::Xml(Error::InvalidContent(_)))
-    ));
-    assert!(matches!(
         writer.end_element(),
         Err(XmlWriteError::Xml(Error::InvalidContent(_)))
     ));
 
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
-    writer
-        .start_element(XmlName::local("open"), &[], &[])
-        .unwrap();
+    // Misuse aligned with the engine writer.
+    let mut writer = XmlWriter::with_buffer(&XmlWriterOptions::default()).unwrap();
+    assert!(writer.attribute("a", "1").is_err());
+    assert!(writer.ns_decl(Some("p"), "urn:p").is_err());
+    writer.start_element(None, "a").unwrap();
+    writer.text("x").unwrap();
+    assert!(writer.attribute("late", "1").is_err());
+    assert!(writer.ns_decl(Some("p"), "urn:p").is_err());
+    assert!(writer.declaration().is_err());
+    assert!(writer.doctype("a", None, None, None).is_err());
+    writer.end_element().unwrap();
+
+    let mut writer = XmlWriter::with_buffer(&XmlWriterOptions::default()).unwrap();
+    writer.start_document().unwrap();
+    assert!(writer.start_document().is_err());
+
+    // Options validation.
+    assert!(matches!(
+        XmlWriter::with_buffer(&XmlWriterOptions {
+            xml_version: Some(String::new()),
+            ..XmlWriterOptions::default()
+        }),
+        Err(XmlWriteError::Xml(Error::InvalidContent(_)))
+    ));
+    assert!(matches!(
+        XmlWriter::with_buffer(&XmlWriterOptions {
+            line_ending: Some("\r".into()),
+            ..XmlWriterOptions::default()
+        }),
+        Err(XmlWriteError::Xml(Error::InvalidContent(_)))
+    ));
+
+    let mut writer = XmlWriter::with_buffer(&XmlWriterOptions::default()).unwrap();
+    writer.start_element(None, "open").unwrap();
     assert!(matches!(
         writer.finish(),
-        Err(XmlWriteError::Xml(Error::InvalidContent(message))) if message.contains("open")
+        Err(XmlWriteError::Xml(Error::InvalidContent(message))) if message.contains("unclosed")
     ));
 }
 
 #[test]
-fn auto_indentation_rejects_late_mixed_content_while_explicit_layout_matches() {
-    let opts = SerializeOptions {
+fn auto_indentation_late_text_switches_inline_like_engine() {
+    let opts = XmlWriterOptions::new(SerializeOptions {
         indent: Some(2),
         ..SerializeOptions::default()
-    };
-    let mut writer = XmlWriter::buffer(opts);
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
-    writer.start_element(XmlName::local("b"), &[], &[]).unwrap();
+    });
+    let mut writer = XmlWriter::with_buffer(&opts).unwrap();
+    writer.start_element(None, "r").unwrap();
+    writer.start_element(None, "b").unwrap();
     writer.end_element().unwrap();
-    assert!(matches!(
-        writer.text("late"),
-        Err(XmlWriteError::Xml(Error::InvalidContent(_)))
-    ));
+    // Engine behavior: already-emitted padding stays; the element switches
+    // to inline from the late text onward and the close is not indented.
+    writer.text("late").unwrap();
+    writer.end_element().unwrap();
+    assert_eq!(writer.into_string().unwrap(), "<r>\n  <b></b>late</r>");
 
-    // With indent disabled Auto never needs to classify, so text is fine.
-    let mut writer = XmlWriter::buffer(SerializeOptions::default());
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
-    writer.start_element(XmlName::local("b"), &[], &[]).unwrap();
+    // Explicit mixed layout keeps the whole subtree inline.
+    let mut writer = XmlWriter::with_buffer(&opts).unwrap();
+    writer.start_element_mixed(None, "r").unwrap();
+    writer.start_element(None, "b").unwrap();
     writer.end_element().unwrap();
     writer.text("late").unwrap();
     writer.end_element().unwrap();
     assert_eq!(writer.into_string().unwrap(), "<r><b></b>late</r>");
-
-    // Text-first mixed content is classified inline by Auto.
-    let mut writer = XmlWriter::buffer(SerializeOptions {
-        indent: Some(2),
-        ..SerializeOptions::default()
-    });
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
-    writer.text("first").unwrap();
-    writer.start_element(XmlName::local("b"), &[], &[]).unwrap();
-    writer.end_element().unwrap();
-    writer.text("last").unwrap();
-    writer.end_element().unwrap();
-    assert_eq!(writer.into_string().unwrap(), "<r>first<b></b>last</r>");
 }
 
 #[test]
@@ -834,32 +984,48 @@ fn sinks_receive_flushed_bytes_and_io_errors_are_wrapped() {
             flushes: 0,
             writes: 0,
         },
-        SerializeOptions::default(),
-    );
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
+        &XmlWriterOptions::default(),
+    )
+    .unwrap();
+    writer.start_element(None, "r").unwrap();
     writer.text("hello").unwrap();
     writer.end_element().unwrap();
     writer.flush().unwrap();
     let sink = writer.finish().unwrap();
     assert_eq!(sink.bytes, b"<r>hello</r>");
-    assert!(sink.flushes >= 2, "flush on flush() and finish()");
+    assert!(sink.flushes >= 1, "finish flushes the destination");
     assert!(sink.writes >= 1);
 
-    // A small sink that fails when the internal buffer flushes.
-    let big = "x".repeat(16 * 1024);
-    let mut writer = XmlWriter::new(FailingSink { remaining: 64 }, SerializeOptions::default());
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
+    let big = "x".repeat(200_000);
+    let mut writer =
+        XmlWriter::new(FailingSink { remaining: 64 }, &XmlWriterOptions::default()).unwrap();
+    writer.start_element(None, "r").unwrap();
     let error = writer.text(&big).unwrap_err();
     assert!(
         matches!(error, XmlWriteError::Io(_)),
         "expected IO error, got {error:?}"
     );
 
-    // A sink failing at finish() flush time also reports Io.
-    let mut writer = XmlWriter::new(FailingSink { remaining: 0 }, SerializeOptions::default());
-    writer.start_element(XmlName::local("r"), &[], &[]).unwrap();
+    let mut writer =
+        XmlWriter::new(FailingSink { remaining: 0 }, &XmlWriterOptions::default()).unwrap();
+    writer.start_element(None, "r").unwrap();
     writer.end_element().unwrap();
     assert!(matches!(writer.finish(), Err(XmlWriteError::Io(_))));
+}
+
+#[test]
+fn backend_reports_reference_or_engine_contract() {
+    let compact = XmlWriter::with_buffer(&XmlWriterOptions::default()).unwrap();
+    assert!(matches!(compact.backend(), "reference" | "leptris"));
+    let pretty = XmlWriter::with_buffer(&XmlWriterOptions::new(SerializeOptions {
+        indent: Some(2),
+        ..SerializeOptions::default()
+    }))
+    .unwrap();
+    // Pretty layout stays on the Reference fallback either way.
+    assert_eq!(pretty.backend(), "reference");
+    // options() exposes the writer option block.
+    assert_eq!(compact.options(), &XmlWriterOptions::default());
 }
 
 #[test]
@@ -874,14 +1040,13 @@ fn deep_documents_stream_iteratively_without_recursion() {
     assert_eq!(bytes.len(), 7 * 20_001);
     assert_eq!(bytes, doc.to_xml_with(&opts).unwrap().into_bytes());
 
-    // The push writer is likewise iterative (explicit stack) and can emit
-    // 20,000 nested levels without call-stack growth.
-    let mut writer = XmlWriter::buffer(SerializeOptions {
+    let writer_options = XmlWriterOptions::new(SerializeOptions {
         expand_empty: false,
         ..SerializeOptions::default()
     });
+    let mut writer = XmlWriter::with_buffer(&writer_options).unwrap();
     for _ in 0..20_000 {
-        writer.start_element(XmlName::local("a"), &[], &[]).unwrap();
+        writer.start_element(None, "a").unwrap();
     }
     for _ in 0..20_000 {
         writer.end_element().unwrap();
@@ -893,4 +1058,18 @@ fn deep_documents_stream_iteratively_without_recursion() {
         "</a>".repeat(19_999)
     );
     assert_eq!(writer.into_string().unwrap(), expected);
+}
+
+#[test]
+fn empty_text_node_document_keeps_reference_shape() {
+    let doc = Document::build(ElementSpec::new(QName::local("r")).text("")).unwrap();
+    let opts = SerializeOptions {
+        expand_empty: false,
+        ..SerializeOptions::default()
+    };
+    assert_eq!(doc.to_xml_with(&opts).unwrap(), "<r></r>");
+    assert_eq!(doc.to_xml_bytes(&opts).unwrap(), b"<r></r>");
+    let mut sink = Vec::new();
+    doc.write_xml_to(&mut sink, &opts).unwrap();
+    assert_eq!(sink, b"<r></r>");
 }
