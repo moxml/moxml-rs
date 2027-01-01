@@ -612,6 +612,7 @@ fn toml_emit_options_are_deterministic_hooks() {
         &value,
         &EmitOptions {
             string_style: StringStyle::Basic,
+            ..EmitOptions::default()
         },
     )
     .unwrap();
