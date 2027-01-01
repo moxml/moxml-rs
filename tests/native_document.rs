@@ -242,6 +242,30 @@ fn external_entities_are_never_resolved_even_when_doctype_allowed() {
 }
 
 #[test]
+fn recursive_markup_entity_expansion_is_bounded() {
+    let p = ParserPolicy {
+        allow_doctype: true,
+        ..Default::default()
+    };
+    // Fuzz smoke crash (parse_document, main run 53130770341): a
+    // markup-bearing entity whose replacement text references itself.
+    // Nested markup-fragment parses share the expansion budget and are
+    // bounded by MAX_ENTITY_NESTING, so this fails instead of recursing
+    // until the stack overflows.
+    let crash: &[u8] =
+        b"<!DOCTYPE root [<!ENTITY e \">]\n >\n<rroot>&e;<b-\">]>\n<root>&e;</root>\n";
+    assert_eq!(
+        Document::parse_with(crash, &p).unwrap_err(),
+        Error::EntityLimit
+    );
+    let crash2: &[u8] = b"<!DOCTYPE root [<!ENTITY who \"World\"><!ENTITY greet \"Hp>&greet;</p><q>&who; and &who;\">]>\n<roop>>;\"><p>&greet;</p><q>&who; and &who;</q></root8>\x02";
+    assert_eq!(
+        Document::parse_with(crash2, &p).unwrap_err(),
+        Error::EntityLimit
+    );
+}
+
+#[test]
 fn entity_expansion_is_bounded_and_internal_entities_work_within_the_limit() {
     let p = ParserPolicy {
         allow_doctype: true,

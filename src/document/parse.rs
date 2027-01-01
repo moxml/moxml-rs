@@ -3,8 +3,10 @@
 //! number, not a stack-overflow risk.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::dtd::{self, DtdFailure, DtdState};
@@ -49,8 +51,24 @@ pub(super) fn parse_with_decoding_options(
 /// Parses with the full parse configuration (base URI, recovery,
 /// entity mode, custom entities, huge mode).
 pub(super) fn parse_with_config(xml: &[u8], config: &ParseConfig) -> Result<Document> {
+    parse_with_config_at_depth(xml, config, 0, Rc::new(Cell::new(0)))
+}
+
+fn parse_with_config_at_depth(
+    xml: &[u8],
+    config: &ParseConfig,
+    fragment_depth: usize,
+    expansion_budget: Rc<Cell<usize>>,
+) -> Result<Document> {
     let policy = config.to_policy();
-    parse_inner(xml, &policy, ReferenceDecodingOptions::default(), config)
+    parse_inner_with_context(
+        xml,
+        &policy,
+        ReferenceDecodingOptions::default(),
+        config,
+        fragment_depth,
+        expansion_budget,
+    )
 }
 
 /// Decodes an XML entity byte stream to UTF-8: BOM/sniffed UTF-16,
@@ -260,6 +278,17 @@ fn parse_inner(
     decoding: ReferenceDecodingOptions,
     config: &ParseConfig,
 ) -> Result<Document> {
+    parse_inner_with_context(xml, policy, decoding, config, 0, Rc::new(Cell::new(0)))
+}
+
+fn parse_inner_with_context(
+    xml: &[u8],
+    policy: &ParserPolicy,
+    decoding: ReferenceDecodingOptions,
+    config: &ParseConfig,
+    fragment_depth: usize,
+    expansion_budget: Rc<Cell<usize>>,
+) -> Result<Document> {
     let decoded = decode_xml_bytes(xml)?;
     let (src, base) = match decoded.strip_prefix('\u{feff}') {
         Some(rest) => (rest, '\u{feff}'.len_utf8()),
@@ -278,7 +307,8 @@ fn parse_inner(
         external_parameter_entity_declared: false,
         attr_types: HashMap::new(),
         version_11: false,
-        expanded: 0,
+        expanded: expansion_budget,
+        fragment_depth,
         nodes: Vec::new(),
         scope: HashMap::new(),
         declaration: None,
@@ -333,7 +363,13 @@ struct Parser<'a> {
     external_parameter_entity_declared: bool,
     attr_types: HashMap<String, HashMap<String, bool>>,
     version_11: bool,
-    expanded: usize,
+    /// Entity-expansion byte budget shared by nested markup-fragment
+    /// parses (entity replacement text containing markup).
+    expanded: Rc<Cell<usize>>,
+    /// Nesting depth of markup-fragment parses; bounded by
+    /// [`MAX_ENTITY_NESTING`] so recursive entities fail with
+    /// [`Error::EntityLimit`] instead of overflowing the stack.
+    fragment_depth: usize,
     nodes: Vec<Node>,
     /// In-scope namespace bindings: prefix -> stack of URIs (innermost last).
     scope: HashMap<Option<String>, Vec<Arc<str>>>,
@@ -352,6 +388,18 @@ impl<'a> Parser<'a> {
 
     fn rest(&self) -> &'a str {
         &self.src[self.pos..]
+    }
+
+    /// Charges `bytes` against the entity-expansion budget shared by
+    /// nested markup-fragment parses (entity replacement text that
+    /// contains markup is parsed by a nested `parse_inner`).
+    fn charge_expansion(&self, bytes: usize) -> Result<()> {
+        let next = self.expanded.get().saturating_add(bytes);
+        self.expanded.set(next);
+        if next > self.policy.max_entity_expansion {
+            return Err(Error::EntityLimit);
+        }
+        Ok(())
     }
 
     fn starts(&self, s: &str) -> bool {
@@ -825,10 +873,7 @@ impl<'a> Parser<'a> {
                     if value.contains('<') {
                         return self.err("markup inside an entity value is not supported");
                     }
-                    self.expanded = self.expanded.saturating_add(value.len());
-                    if self.expanded > self.policy.max_entity_expansion {
-                        return Err(Error::EntityLimit);
-                    }
+                    self.charge_expansion(value.len())?;
                     self.expand(&value, attr, depth + 1, out)?;
                 }
             }
@@ -938,13 +983,13 @@ impl<'a> Parser<'a> {
                     let Some(value) = self.entities.get(body).cloned() else {
                         return Err(Error::UndefinedEntity(body.to_string()));
                     };
-                    self.expanded = self.expanded.saturating_add(value.len());
-                    if self.expanded > self.policy.max_entity_expansion {
-                        return Err(Error::EntityLimit);
-                    }
+                    self.charge_expansion(value.len())?;
                     let needs_fragment = value.contains('<')
                         || (self.version_11 && value.chars().any(|c| !is_xml_11_literal_char(c)));
                     if needs_fragment {
+                        if self.fragment_depth >= MAX_ENTITY_NESTING {
+                            return Err(Error::EntityLimit);
+                        }
                         if !text.is_empty() {
                             self.add(parent, Node::Text(std::mem::take(&mut text)));
                         }
@@ -1007,7 +1052,12 @@ impl<'a> Parser<'a> {
         config.allow_doctype = false;
         config.base_uri = None;
         config.strict = true;
-        let doc = parse_with_config(wrapper.as_bytes(), &config)?;
+        let doc = parse_with_config_at_depth(
+            wrapper.as_bytes(),
+            &config,
+            self.fragment_depth + 1,
+            Rc::clone(&self.expanded),
+        )?;
         self.import_children(parent, &doc, doc.root)?;
         Ok(())
     }
