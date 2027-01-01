@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use moxml::document::{
-    Document, ElementSpec, QName, SerializeOptions, XmlAttr, XmlName, XmlWriter,
+    Document, ElementSpec, QName, SerializeOptions, XmlWriter, XmlWriterOptions,
 };
 
 struct Counting;
@@ -98,37 +98,31 @@ fn dom_build_and_serialize(records: &[Record], opts: &SerializeOptions) -> Vec<u
         .into_bytes()
 }
 
-fn streaming_push(records: &[Record], opts: &SerializeOptions) -> Vec<u8> {
-    let mut writer = XmlWriter::buffer(opts.clone());
+fn streaming_push(records: &[Record], opts: &SerializeOptions) -> (Vec<u8>, &'static str) {
+    let writer_options = XmlWriterOptions::new(opts.clone());
+    let mut writer = XmlWriter::with_buffer(&writer_options).expect("writer options valid");
+    let backend = writer.backend();
     writer
-        .start_element(XmlName::local("catalog"), &[], &[])
+        .start_element(None, "catalog")
         .expect("start catalog");
     for record in records {
-        let attrs = [
-            XmlAttr::local("id", &record.id),
-            XmlAttr::local("kind", &record.kind),
-            XmlAttr::local("seq", &record.seq),
-        ];
-        writer
-            .start_element(XmlName::local("item"), &[], &attrs)
-            .expect("start item");
-        writer
-            .start_element(XmlName::local("name"), &[], &[])
-            .expect("start name");
+        writer.start_element(None, "item").expect("start item");
+        writer.attribute("id", &record.id).expect("id attr");
+        writer.attribute("kind", &record.kind).expect("kind attr");
+        writer.attribute("seq", &record.seq).expect("seq attr");
+        writer.start_element(None, "name").expect("start name");
         writer.text(&record.name).expect("name text");
         writer.end_element().expect("end name");
         writer
-            .start_element(XmlName::local("description"), &[], &[])
+            .start_element(None, "description")
             .expect("start description");
         writer.text(&record.description).expect("description text");
         writer.end_element().expect("end description");
-        writer
-            .empty_element(XmlName::local("empty"), &[], &[])
-            .expect("empty element");
+        writer.empty_element(None, "empty").expect("empty element");
         writer.end_element().expect("end item");
     }
     writer.end_element().expect("end catalog");
-    writer.into_bytes().expect("writer bytes")
+    (writer.into_bytes().expect("writer bytes"), backend)
 }
 
 struct Run {
@@ -176,7 +170,7 @@ fn main() {
     let opts = SerializeOptions::default();
 
     let dom = dom_build_and_serialize(&data, &opts);
-    let push = streaming_push(&data, &opts);
+    let (push, backend) = streaming_push(&data, &opts);
     assert_eq!(dom, push, "DOM and streaming push output must be identical");
     let doc = build_document(&data);
     let sink = doc.to_xml_bytes(&opts).expect("to_xml_bytes");
@@ -187,7 +181,7 @@ fn main() {
         dom_build_and_serialize(&data, &opts).len()
     });
     let push_run = measure(iterations, output_bytes, || {
-        streaming_push(&data, &opts).len()
+        streaming_push(&data, &opts).0.len()
     });
     let string_run = measure(iterations, output_bytes, || {
         doc.to_xml_with(&opts)
@@ -206,7 +200,7 @@ fn main() {
     } else {
         f64::INFINITY
     };
-    println!("moxml-rs streaming XML writer benchmark (#129)");
+    println!("moxml-rs streaming XML writer benchmark (#129), backend: {backend}");
     println!(
         "input: {} records, {} output bytes, {} iterations",
         record_count, output_bytes, iterations
