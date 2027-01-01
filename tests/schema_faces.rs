@@ -702,13 +702,9 @@ fn shacl_shex_face_reports_its_tracked_blocker_and_ships_the_shape_model() {
 
     // Parser/validator entry points report the tracked blocker.
     let error = shacl::parse_shapes(b"[]").unwrap_err();
-    match &error {
-        shacl::ShaclError::EngineUnavailable(capability) => {
-            assert_eq!(capability.face, "shacl");
-            assert!(capability.blockers.contains(&"leptris/reptirs#3"));
-        }
-        other => panic!("expected EngineUnavailable, got {other:?}"),
-    }
+    let shacl::ShaclError::EngineUnavailable(capability) = &error;
+    assert_eq!(capability.face, "shacl");
+    assert!(capability.blockers.contains(&"leptris/reptirs#3"));
     assert!(error.to_string().contains("reptirs"));
     let error = shacl::validate(&shapes, b"").unwrap_err();
     assert!(matches!(error, shacl::ShaclError::EngineUnavailable(_)));
