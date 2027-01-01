@@ -129,7 +129,10 @@ pub fn serialize_preserving(document: &Document) -> Result<String, EngineError> 
 }
 
 /// Emit a document as TOML with explicit emitter options.
-pub fn document_to_string(document: &Document, options: &EmitOptions) -> Result<String, EngineError> {
+pub fn document_to_string(
+    document: &Document,
+    options: &EmitOptions,
+) -> Result<String, EngineError> {
     document.to_toml_string_with(options)
 }
 

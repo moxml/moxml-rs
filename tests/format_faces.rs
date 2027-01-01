@@ -84,7 +84,14 @@ fn strict_json_captures_raw_number_and_string_tokens_with_spans() {
     // Keys and values, in source order.
     let raw: Vec<(RawTokenKind, &str, &str, bool)> = tokens
         .iter()
-        .map(|token| (token.kind, token.raw.as_str(), token.path.as_str(), token.key))
+        .map(|token| {
+            (
+                token.kind,
+                token.raw.as_str(),
+                token.path.as_str(),
+                token.key,
+            )
+        })
         .collect();
     assert_eq!(
         raw,
@@ -163,16 +170,16 @@ fn json_serializer_primitives_enforce_the_non_finite_policy() {
     assert_eq!(error.kind, JsonErrorKind::NonFinite);
     assert_eq!(error.path.as_deref(), Some("/0"));
 
-    let engine_spelling = json::serialize_checked(
-        &nan,
-        &json::SerializeOptions::new(),
-        NonFinitePolicy::Allow,
-    )
-    .unwrap();
+    let engine_spelling =
+        json::serialize_checked(&nan, &json::SerializeOptions::new(), NonFinitePolicy::Allow)
+            .unwrap();
     assert!(engine_spelling.contains("nan"), "got {engine_spelling:?}");
 
     let finite = json::parse_strict(r#"{"a":[1,2.5]}"#).unwrap().into_value();
-    assert_eq!(json::serialize_strict(&finite).unwrap(), "{\"a\":[1,2.5]}\n");
+    assert_eq!(
+        json::serialize_strict(&finite).unwrap(),
+        "{\"a\":[1,2.5]}\n"
+    );
 
     // The engine's JSON number printer (json-graph shape).
     assert_eq!(json::format_number(1.0).unwrap(), "1.0");
@@ -202,8 +209,14 @@ fn json_lines_parses_documents_with_line_numbers_and_spans() {
     let lines: Vec<usize> = documents.iter().map(|doc| doc.line).collect();
     assert_eq!(lines, vec![1, 3, 4]);
 
-    assert_eq!(json_get(&documents[0].value, "a").and_then(json_i64), Some(1));
-    assert_eq!(json_get(&documents[1].value, "b").and_then(json_i64), Some(2));
+    assert_eq!(
+        json_get(&documents[0].value, "a").and_then(json_i64),
+        Some(1)
+    );
+    assert_eq!(
+        json_get(&documents[1].value, "b").and_then(json_i64),
+        Some(2)
+    );
     assert!(matches!(&documents[2].value, Value::Sequence(_)));
 
     let first = &documents[0].span;
@@ -238,7 +251,10 @@ fn json_lines_policies_and_limits() {
         ..JsonLinesOptions::default()
     };
     let error = json::parse_lines_with(input, &short_lines).unwrap_err();
-    assert!(matches!(error, JsonLinesError::LineTooLong { line: 1, limit: 3 }));
+    assert!(matches!(
+        error,
+        JsonLinesError::LineTooLong { line: 1, limit: 3 }
+    ));
 
     // A parse failure names the absolute stream line.
     let bad = "{\"a\":1}\n{\"b\":}\n";
@@ -290,7 +306,8 @@ fn json_lines_reader_is_lazy_and_keeps_absolute_token_spans() {
 
 #[test]
 fn yaml_document_model_preserves_tags_anchors_aliases_and_markers() {
-    let input = "%YAML 1.2\n---\nbase: &b\n  x: 1\nderived: *b\ntagged: !!str 123\ncustom: !foo bar\n...\n";
+    let input =
+        "%YAML 1.2\n---\nbase: &b\n  x: 1\nderived: *b\ntagged: !!str 123\ncustom: !foo bar\n...\n";
     let documents = yaml::parse_documents(input).unwrap();
     assert_eq!(documents.len(), 1);
     let document = &documents[0];
@@ -440,7 +457,13 @@ local_time = 07:32:00
         server.get("host").and_then(|v| v.as_str()),
         Some("localhost")
     );
-    assert!(server.get("tls").unwrap().as_table().unwrap().get("enabled").is_some());
+    assert!(server
+        .get("tls")
+        .unwrap()
+        .as_table()
+        .unwrap()
+        .get("enabled")
+        .is_some());
 
     let items = table.get("items").unwrap().as_array().unwrap();
     assert_eq!(items.len(), 2);
@@ -506,7 +529,10 @@ fn toml_sourcemap_spans_and_comments_are_byte_exact() {
         .iter()
         .find(|span| span.kind == SpanKind::Comment && span.line == 2)
         .unwrap();
-    assert_eq!(&input[trailing_comment.start..trailing_comment.end], "# trailing");
+    assert_eq!(
+        &input[trailing_comment.start..trailing_comment.end],
+        "# trailing"
+    );
 
     // Statement span lookup by path.
     let (start, end) = toml::span(&document, "server.port").expect("port span");
@@ -518,7 +544,8 @@ fn toml_sourcemap_spans_and_comments_are_byte_exact() {
 fn toml_1_1_syntax_and_strict_1_0_load_option() {
     // TOML 1.1 legalized escapes (\e, \xNN), optional seconds in times
     // and comments/newlines in inline tables.
-    let input = "esc = \"a\\e\\x41\"\ntime = 07:32\ntable = {\n  a = 1, # inline comment\n  b = 2,\n}\n";
+    let input =
+        "esc = \"a\\e\\x41\"\ntime = 07:32\ntable = {\n  a = 1, # inline comment\n  b = 2,\n}\n";
     let value = toml::parse(input).expect("TOML 1.1 default accepts the 1.1 constructs");
     assert_eq!(value.get("esc").and_then(|v| v.as_str()), Some("a\u{1b}A"));
     assert_eq!(value.get("time").and_then(|v| v.as_str()), None); // datetime
@@ -550,20 +577,28 @@ fn toml_diagnostics_and_preserving_edit_round_trip() {
     let input = "# keep me\na = 1 # trailing\n\n[server]\r\nport = 8080\r\n";
     let mut document = toml::document(input).unwrap();
     document.set_value("a", "2").unwrap();
-    document.table_set("server", "host", "\"localhost\"").unwrap();
+    document
+        .table_set("server", "host", "\"localhost\"")
+        .unwrap();
     let emitted = toml::serialize_preserving(&document).unwrap();
     assert!(emitted.contains("# keep me"));
     assert!(emitted.contains("a = 2 # trailing"));
     assert!(emitted.contains("[server]\r\n"));
     assert!(emitted.contains("port = 8080\r\n"));
     // The inserted value is emitted in the engine's canonical literal style.
-    assert!(emitted.contains("host = 'localhost'"), "emitted: {emitted:?}");
+    assert!(
+        emitted.contains("host = 'localhost'"),
+        "emitted: {emitted:?}"
+    );
 
     // The emitted document parses to the edited DOM.
     let reparsed = toml::parse(&emitted).unwrap();
     assert_eq!(reparsed.get("a").and_then(|v| v.as_integer()), Some(2));
     assert_eq!(
-        reparsed.get("server").and_then(|v| v.get("port")).and_then(|v| v.as_integer()),
+        reparsed
+            .get("server")
+            .and_then(|v| v.get("port"))
+            .and_then(|v| v.as_integer()),
         Some(8080)
     );
 }
@@ -588,7 +623,9 @@ fn toml_emit_options_are_deterministic_hooks() {
     assert!(toml::document_to_string(&document, &EmitOptions::default())
         .unwrap()
         .contains("name = 'Ada'"));
-    assert!(toml::document_to_json(&document).unwrap().contains("\"name\""));
+    assert!(toml::document_to_json(&document)
+        .unwrap()
+        .contains("\"name\""));
     assert!(toml::document_to_json_natural(&document)
         .unwrap()
         .contains("\"name\""));

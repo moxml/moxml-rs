@@ -470,10 +470,7 @@ fn strict_walk(
                 let _ = stack.pop();
             }
             _ => {
-                let is_key = matches!(
-                    stack.last(),
-                    Some(Frame::Mapping { pending: None, .. })
-                );
+                let is_key = matches!(stack.last(), Some(Frame::Mapping { pending: None, .. }));
                 if kind == record::STR {
                     let raw_end = off.saturating_add(len);
                     let lexeme_start = off.saturating_sub(1);
@@ -487,7 +484,11 @@ fn strict_walk(
                         let interior = source.get(off..raw_end).unwrap_or_default();
                         let decoded = decode_json_string(interior);
                         let (object_path, escaped) = match stack.last_mut() {
-                            Some(Frame::Mapping { path, keys, pending }) => {
+                            Some(Frame::Mapping {
+                                path,
+                                keys,
+                                pending,
+                            }) => {
                                 let escaped = escape_pointer(&decoded);
                                 let object_path = path.clone();
                                 if options.duplicate_keys == DuplicateKeys::Reject {
@@ -700,9 +701,7 @@ fn engine_status_error(status: i32) -> JsonError {
         if ptr.is_null() {
             format!("yeptris JSON5 parse failed (status {status})")
         } else {
-            std::ffi::CStr::from_ptr(ptr)
-                .to_string_lossy()
-                .into_owned()
+            std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned()
         }
     };
     let kind = match status {
@@ -732,11 +731,7 @@ fn parse_lenient(input: &str) -> StdResult<Value, JsonError> {
     // face.
     let mut status: ffi::YeptrisStatus = ffi::YEPTRIS_OK;
     let document = unsafe {
-        ffi::yeptris_json5_parse(
-            input.as_ptr() as *const c_char,
-            input.len(),
-            &mut status,
-        )
+        ffi::yeptris_json5_parse(input.as_ptr() as *const c_char, input.len(), &mut status)
     };
     if document.is_null() {
         return Err(engine_status_error(status));
@@ -752,7 +747,8 @@ fn parse_lenient(input: &str) -> StdResult<Value, JsonError> {
     }
     let yaml_bytes = unsafe { std::slice::from_raw_parts(yaml_ptr as *const u8, len) };
     let parsed = (|| -> StdResult<Value, JsonError> {
-        let doc = yeptris::Document::parse(yaml_bytes).map_err(|error| JsonError::from_engine(&error))?;
+        let doc =
+            yeptris::Document::parse(yaml_bytes).map_err(|error| JsonError::from_engine(&error))?;
         Value::from_document(&doc).map_err(|error| JsonError::from_engine(&error))
     })();
     unsafe {
@@ -940,7 +936,10 @@ impl fmt::Display for JsonLinesError {
                 write!(f, "JSON Lines document at line {line}: {error}")
             }
             JsonLinesError::BlankLine { line, .. } => {
-                write!(f, "blank line {line} is not allowed in the JSON Lines stream")
+                write!(
+                    f,
+                    "blank line {line} is not allowed in the JSON Lines stream"
+                )
             }
             JsonLinesError::LineTooLong { line, limit } => {
                 write!(f, "JSON Lines line {line} exceeds the {limit}-byte limit")

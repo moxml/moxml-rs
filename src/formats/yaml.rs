@@ -29,8 +29,8 @@ pub use yeptris::event::TagId;
 use yeptris::event::{Event, EventKind, Recorder};
 
 pub use yeptris::{
-    each_document, Document, EachDocument, EmitOptions, Error, ErrorKind, LineWidth,
-    Mapping, Node, NodeKind, Number, Result, StreamDocError, Style, Tagged, Value,
+    each_document, Document, EachDocument, EmitOptions, Error, ErrorKind, LineWidth, Mapping, Node,
+    NodeKind, Number, Result, StreamDocError, Style, Tagged, Value,
 };
 
 /// Parse a YAML document into a [`Value`].
