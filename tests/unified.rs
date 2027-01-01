@@ -1087,5 +1087,8 @@ fn raw_toml_numbers_project_to_numeric_or_string_values() {
         Some(&s("900719925474099312345678901234567890"))
     );
     assert_eq!(projected.get("dec"), Some(&UnifiedValue::Float(1.5)));
-    assert_eq!(projected.get("hex"), Some(&s("0xdead_beef")));
+    assert_eq!(
+        projected.get("hex"),
+        Some(&UnifiedValue::Integer(0xdead_beef))
+    );
 }

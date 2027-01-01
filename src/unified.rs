@@ -1389,14 +1389,36 @@ fn ensure_json_representable(value: &UnifiedValue, path: &str) -> Result<()> {
 
 fn raw_toml_number_to_unified(lexeme: &str) -> UnifiedValue {
     let cleaned = lexeme.replace('_', "");
+    let lower = cleaned.to_ascii_lowercase();
+    let float_lexeme = lower.contains('.')
+        || lower.contains('e')
+        || matches!(lower.as_str(), "inf" | "+inf" | "-inf" | "nan" | "+nan" | "-nan");
+    if float_lexeme {
+        return cleaned
+            .parse::<f64>()
+            .map(UnifiedValue::Float)
+            .unwrap_or_else(|_| UnifiedValue::String(lexeme.to_string()));
+    }
+    let radix = if let Some(rest) = lower.strip_prefix("0x") {
+        Some((rest, 16))
+    } else if let Some(rest) = lower.strip_prefix("0o") {
+        Some((rest, 8))
+    } else {
+        lower.strip_prefix("0b").map(|rest| (rest, 2))
+    };
+    if let Some((digits, radix)) = radix {
+        if let Ok(value) = u64::from_str_radix(digits, radix) {
+            return i64::try_from(value)
+                .map(UnifiedValue::Integer)
+                .unwrap_or(UnifiedValue::Unsigned(value));
+        }
+        return UnifiedValue::String(lexeme.to_string());
+    }
     if let Ok(value) = cleaned.parse::<i64>() {
         return UnifiedValue::Integer(value);
     }
     if let Ok(value) = cleaned.parse::<u64>() {
         return UnifiedValue::Unsigned(value);
-    }
-    if let Ok(value) = cleaned.parse::<f64>() {
-        return UnifiedValue::Float(value);
     }
     UnifiedValue::String(lexeme.to_string())
 }
