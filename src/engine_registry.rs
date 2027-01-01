@@ -483,7 +483,7 @@ fn priorities_to_map(priorities: &[(&str, i32)]) -> BTreeMap<String, i32> {
 /// each component (`"0.6.128"`, `"1.10.32"`, `"0.6.128-rc1"` all parse).
 /// Returns `None` when no numeric component is found.
 pub fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = version.split(|c: char| c == '.' || c == '-' || c == '+');
+    let mut parts = version.split(['.', '-', '+']);
     let leading = |part: Option<&str>| -> Option<u64> {
         let digits: String = part?.chars().take_while(|c| c.is_ascii_digit()).collect();
         if digits.is_empty() {
