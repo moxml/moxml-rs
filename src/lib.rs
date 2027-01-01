@@ -26,6 +26,7 @@ pub mod html_serializer;
 pub mod html_tokenizer;
 pub mod lexical;
 pub mod materializer;
+pub mod package;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pipeline;
 pub mod plan;
