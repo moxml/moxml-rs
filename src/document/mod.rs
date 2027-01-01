@@ -44,7 +44,7 @@ pub use html::{HtmlFragment, HtmlParseMode, HtmlParseOptions, HtmlSerializeOptio
 #[cfg(not(target_arch = "wasm32"))]
 pub use leptris_engine::LeptrisEngine;
 pub use write::{LineEnding, SerializeOptions};
-pub use xml_writer::{ElementLayout, XmlAttr, XmlName, XmlWriteError, XmlWriteResult, XmlWriter};
+pub use xml_writer::{XmlWriteError, XmlWriteResult, XmlWriter, XmlWriterOptions};
 
 /// The XML namespace bound to the reserved `xml` prefix.
 pub const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
