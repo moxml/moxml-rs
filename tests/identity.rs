@@ -73,6 +73,19 @@ fn toml_value_to_json(value: &toml::Value) -> Result<Value, String> {
         toml::Value::Float(f) => serde_json::Number::from_f64(*f)
             .map(Value::Number)
             .ok_or_else(|| format!("non-finite number {f}")),
+        toml::Value::RawNumber(lexeme) => {
+            if let Ok(value) = lexeme.parse::<i64>() {
+                Ok(json!(value))
+            } else if let Ok(value) = lexeme.parse::<u64>() {
+                Ok(json!(value))
+            } else if let Ok(value) = lexeme.parse::<f64>() {
+                serde_json::Number::from_f64(value)
+                    .map(Value::Number)
+                    .ok_or_else(|| format!("non-finite raw TOML number {lexeme}"))
+            } else {
+                Ok(Value::String(lexeme.clone()))
+            }
+        }
         toml::Value::Boolean(b) => Ok(Value::Bool(*b)),
         toml::Value::Datetime(datetime) => Ok(Value::String(datetime.to_string())),
         toml::Value::Array(items) => items
