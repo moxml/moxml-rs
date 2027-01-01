@@ -142,10 +142,8 @@ fn merge_object_schemas(schemas: &[Json]) -> Json {
             match properties.iter_mut().find(|(existing, _)| existing == name) {
                 Some((_, existing_schema)) => {
                     if existing_schema != property_schema {
-                        *existing_schema = merge_schemas(&[
-                            existing_schema.clone(),
-                            property_schema.clone(),
-                        ]);
+                        *existing_schema =
+                            merge_schemas(&[existing_schema.clone(), property_schema.clone()]);
                     }
                 }
                 None => properties.push((name.clone(), property_schema.clone())),

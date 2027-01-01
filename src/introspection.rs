@@ -592,8 +592,7 @@ impl SchemaDescription {
 
     /// Parse a description from JSON.
     pub fn from_json(json: &str) -> Result<SchemaDescription, IntrospectionError> {
-        serde_json::from_str(json)
-            .map_err(|error| IntrospectionError::Json(error.to_string()))
+        serde_json::from_str(json).map_err(|error| IntrospectionError::Json(error.to_string()))
     }
 }
 
@@ -746,10 +745,14 @@ impl<'a> XsdWalker<'a> {
         let mut base = None;
         let mut facets = Facets::default();
         if let Some(restriction) = self.first_xsd_child(simple_type, "restriction") {
-            base = self.attr(restriction, "base").map(|name| Self::strip_prefix(&name));
+            base = self
+                .attr(restriction, "base")
+                .map(|name| Self::strip_prefix(&name));
             self.collect_facets(restriction, &mut facets);
         } else if let Some(extension) = self.first_xsd_child(simple_type, "extension") {
-            base = self.attr(extension, "base").map(|name| Self::strip_prefix(&name));
+            base = self
+                .attr(extension, "base")
+                .map(|name| Self::strip_prefix(&name));
         }
         (base, facets)
     }
@@ -909,7 +912,12 @@ impl<'a> XsdWalker<'a> {
     fn complex_type_parts(
         &self,
         complex_type: NodeId,
-    ) -> (Option<ContentParticle>, Vec<AttributeDescription>, Option<WildcardDescription>, bool) {
+    ) -> (
+        Option<ContentParticle>,
+        Vec<AttributeDescription>,
+        Option<WildcardDescription>,
+        bool,
+    ) {
         let mixed = self.attr(complex_type, "mixed").as_deref() == Some("true");
         let mut content = None;
         let mut attributes = Vec::new();
@@ -934,7 +942,9 @@ impl<'a> XsdWalker<'a> {
                                         "sequence" | "choice" | "all" | "group" => {
                                             if let Some(particle) = self.particle(item) {
                                                 match &mut content {
-                                                    Some(existing) => merge_content(existing, particle),
+                                                    Some(existing) => {
+                                                        merge_content(existing, particle)
+                                                    }
                                                     None => content = Some(particle),
                                                 }
                                             }
@@ -1156,7 +1166,10 @@ pub fn introspect_xsd(xsd: &str) -> Result<SchemaDescription, IntrospectionError
             "schema root must be xs:schema".into(),
         ));
     }
-    let target_namespace = document.attribute_value(root, "targetNamespace").ok().flatten();
+    let target_namespace = document
+        .attribute_value(root, "targetNamespace")
+        .ok()
+        .flatten();
     let mut named_simple = BTreeMap::new();
     let mut named_complex = BTreeMap::new();
     for child in document.child_elements(root).unwrap_or_default() {
@@ -1376,9 +1389,9 @@ fn describe_json_schema_node(schema: &Json) -> JsonSchemaNode {
         items,
         prefix_items: json_nodes(object.get("prefixItems")),
         contains: match object.get("contains") {
-            Some(Json::Object(_)) => {
-                Some(Box::new(describe_json_schema_node(object.get("contains").unwrap())))
-            }
+            Some(Json::Object(_)) => Some(Box::new(describe_json_schema_node(
+                object.get("contains").unwrap(),
+            ))),
             _ => None,
         },
         min_contains: json_u64(object.get("minContains")),
@@ -1393,9 +1406,9 @@ fn describe_json_schema_node(schema: &Json) -> JsonSchemaNode {
         any_of: json_nodes(object.get("anyOf")),
         one_of: json_nodes(object.get("oneOf")),
         not: match object.get("not") {
-            Some(Json::Object(_)) => {
-                Some(Box::new(describe_json_schema_node(object.get("not").unwrap())))
-            }
+            Some(Json::Object(_)) => Some(Box::new(describe_json_schema_node(
+                object.get("not").unwrap(),
+            ))),
             _ => None,
         },
         content_encoding: json_string(object.get("contentEncoding")),
@@ -1404,9 +1417,7 @@ fn describe_json_schema_node(schema: &Json) -> JsonSchemaNode {
 }
 
 /// Introspect a JSON Schema 2020-12 document.
-pub fn introspect_json_schema(
-    schema_json: &str,
-) -> Result<SchemaDescription, IntrospectionError> {
+pub fn introspect_json_schema(schema_json: &str) -> Result<SchemaDescription, IntrospectionError> {
     // Validate with the JSON Schema face (compile-once) first.
     crate::jsonschema::compile(schema_json)
         .map_err(|error| IntrospectionError::Json(error.to_string()))?;

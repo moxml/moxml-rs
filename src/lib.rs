@@ -25,11 +25,11 @@ pub mod dtd;
 pub mod entity_registry;
 pub mod html_encoding;
 pub mod html_serializer;
+pub mod html_tokenizer;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod introspection;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod jsonschema;
-pub mod html_tokenizer;
 pub mod lexical;
 pub mod materializer;
 #[cfg(not(target_arch = "wasm32"))]

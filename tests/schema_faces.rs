@@ -36,18 +36,24 @@ fn json_schema_face_compiles_once_and_validates_json_and_yaml() {
     assert!(jsonschema::supported());
     let schema = jsonschema::compile(NOTE_SCHEMA).unwrap();
 
-    assert!(jsonschema::is_valid(&schema, r#"{"title":"x","items":[1,2]}"#));
-    assert!(jsonschema::validate_json(&schema, r#"{"title":"x","items":[1]}"#)
-        .unwrap()
-        .is_empty());
+    assert!(jsonschema::is_valid(
+        &schema,
+        r#"{"title":"x","items":[1,2]}"#
+    ));
+    assert!(
+        jsonschema::validate_json(&schema, r#"{"title":"x","items":[1]}"#)
+            .unwrap()
+            .is_empty()
+    );
     // YAML is the engine's core-12 front door: same data model.
-    assert!(jsonschema::validate_yaml(&schema, "title: x\nitems:\n- 1\n")
-        .unwrap()
-        .is_empty());
+    assert!(
+        jsonschema::validate_yaml(&schema, "title: x\nitems:\n- 1\n")
+            .unwrap()
+            .is_empty()
+    );
 
     // Violations carry keyword, instance path and schema path.
-    let violations =
-        jsonschema::validate_json(&schema, r#"{"title":"","items":["a"]}"#).unwrap();
+    let violations = jsonschema::validate_json(&schema, r#"{"title":"","items":["a"]}"#).unwrap();
     let keywords: Vec<&str> = violations.iter().map(|v| v.keyword).collect();
     assert!(keywords.contains(&"minLength"), "got {keywords:?}");
     assert!(keywords.contains(&"type"), "got {keywords:?}");
@@ -73,7 +79,9 @@ fn json_schema_face_compiles_once_and_validates_json_and_yaml() {
 
     // validate_value takes the yeptris value model.
     let value = yeptris::json::parse(r#"{"title":"x","items":[1]}"#).unwrap();
-    assert!(jsonschema::validate_value(&schema, &value).unwrap().is_empty());
+    assert!(jsonschema::validate_value(&schema, &value)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -102,8 +110,7 @@ name = "b"
     assert_eq!(
         keys,
         vec![
-            "name", "count", "ratio", "enabled", "when", "local", "date", "time", "server",
-            "items"
+            "name", "count", "ratio", "enabled", "when", "local", "date", "time", "server", "items"
         ]
     );
     assert_eq!(properties["name"]["type"], "string");
@@ -119,7 +126,10 @@ name = "b"
     assert_eq!(properties["time"]["format"], "time");
     // Tables → objects, arrays of tables → arrays of merged objects.
     assert_eq!(properties["server"]["type"], "object");
-    assert_eq!(properties["server"]["properties"]["port"]["type"], "integer");
+    assert_eq!(
+        properties["server"]["properties"]["port"]["type"],
+        "integer"
+    );
     assert_eq!(properties["items"]["type"], "array");
     assert_eq!(properties["items"]["items"]["type"], "object");
     assert_eq!(
@@ -155,17 +165,11 @@ name = "b"
             .any(|v| v.path == "/server/port" && v.keyword == "maximum"),
         "got {violations:?}"
     );
-    let valid = toml_schema::validate_text(
-        &schema,
-        "name = \"ok\"\n[server]\nport = 443\n",
-    )
-    .unwrap();
+    let valid =
+        toml_schema::validate_text(&schema, "name = \"ok\"\n[server]\nport = 443\n").unwrap();
     assert!(valid.is_empty(), "got {valid:?}");
-    let invalid = toml_schema::validate_text(
-        &schema,
-        "[server]\nport = \"not a number\"\n",
-    )
-    .unwrap();
+    let invalid =
+        toml_schema::validate_text(&schema, "[server]\nport = \"not a number\"\n").unwrap();
     assert!(invalid
         .iter()
         .any(|v| v.path == "/server/port" && v.keyword == "type"));
@@ -174,7 +178,10 @@ name = "b"
     let projected = toml_schema::toml_to_json_value(&document).unwrap();
     assert_eq!(projected["server"]["port"], 8080);
     assert!(projected["when"].is_string());
-    assert_eq!(toml_schema::mapped_type(&projected_type_probe()), "string (x-toml-datetime)");
+    assert_eq!(
+        toml_schema::mapped_type(&projected_type_probe()),
+        "string (x-toml-datetime)"
+    );
 }
 
 fn projected_type_probe() -> teptris::Value {
@@ -237,7 +244,11 @@ fn xsd_introspection_describes_content_models_facets_keys_and_locations() {
     assert_eq!(description.target_namespace.as_deref(), Some("urn:example"));
 
     // Global element declarations in source order.
-    let names: Vec<&str> = description.elements.iter().map(|e| e.name.as_str()).collect();
+    let names: Vec<&str> = description
+        .elements
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
     assert_eq!(names, vec!["note", "specialNote", "memo"]);
 
     let note = &description.elements[0];
@@ -273,16 +284,27 @@ fn xsd_introspection_describes_content_models_facets_keys_and_locations() {
     let id = note.attributes.iter().find(|a| a.name == "id").unwrap();
     assert!(id.required);
     assert_eq!(id.type_name.as_deref(), Some("ID"));
-    let priority = note.attributes.iter().find(|a| a.name == "priority").unwrap();
+    let priority = note
+        .attributes
+        .iter()
+        .find(|a| a.name == "priority")
+        .unwrap();
     assert_eq!(priority.default.as_deref(), Some("medium"));
     assert_eq!(priority.type_name.as_deref(), Some("priorityType"));
     assert_eq!(priority.facets.enumerations, vec!["low", "medium", "high"]);
     assert_eq!(priority.facets.max_length, Some(10));
-    let fixed = note.attributes.iter().find(|a| a.name == "fixedAttr").unwrap();
+    let fixed = note
+        .attributes
+        .iter()
+        .find(|a| a.name == "fixedAttr")
+        .unwrap();
     assert_eq!(fixed.fixed.as_deref(), Some("F"));
     let any_attribute = note.any_attribute.as_ref().expect("anyAttribute");
     assert_eq!(any_attribute.process_contents, "strict");
-    assert_eq!(any_attribute.namespace_constraint.as_deref(), Some("##other"));
+    assert_eq!(
+        any_attribute.namespace_constraint.as_deref(),
+        Some("##other")
+    );
 
     // Keys/uniqueness.
     assert_eq!(description.keys.len(), 1);
@@ -293,21 +315,37 @@ fn xsd_introspection_describes_content_models_facets_keys_and_locations() {
     assert_eq!(key.fields, vec!["@code"]);
 
     // Substitution group and defaults on other globals.
-    let special = description.elements.iter().find(|e| e.name == "specialNote").unwrap();
+    let special = description
+        .elements
+        .iter()
+        .find(|e| e.name == "specialNote")
+        .unwrap();
     assert_eq!(special.substitution_group.as_deref(), Some("note"));
-    let memo = description.elements.iter().find(|e| e.name == "memo").unwrap();
+    let memo = description
+        .elements
+        .iter()
+        .find(|e| e.name == "memo")
+        .unwrap();
     assert_eq!(memo.default.as_deref(), Some("hello"));
     assert!(memo.content.is_none());
 
     // Named types.
-    let priority_type = description.types.iter().find(|t| t.name == "priorityType").unwrap();
+    let priority_type = description
+        .types
+        .iter()
+        .find(|t| t.name == "priorityType")
+        .unwrap();
     assert_eq!(priority_type.kind, "simple");
     assert_eq!(priority_type.base.as_deref(), Some("string"));
     assert_eq!(
         priority_type.facets.enumerations,
         vec!["low", "medium", "high"]
     );
-    let note_type = description.types.iter().find(|t| t.name == "noteType").unwrap();
+    let note_type = description
+        .types
+        .iter()
+        .find(|t| t.name == "noteType")
+        .unwrap();
     assert_eq!(note_type.kind, "complex");
     assert!(note_type.content.is_some());
     assert!(note_type
@@ -329,7 +367,10 @@ fn json_schema_introspection_maps_the_core_vocabulary() {
     assert_eq!(description.spec_version.as_deref(), Some("2020-12"));
     let js = description.json_schema.as_ref().expect("json schema view");
     assert_eq!(js.spec_version, "2020-12");
-    assert_eq!(js.id.as_deref(), Some("https://example.org/note.schema.json"));
+    assert_eq!(
+        js.id.as_deref(),
+        Some("https://example.org/note.schema.json")
+    );
     assert_eq!(js.title.as_deref(), Some("Note"));
     let root = &js.root;
     assert_eq!(root.types, vec!["object"]);
@@ -454,10 +495,7 @@ fn every_description_validates_against_the_introspection_json_schema() {
 #[test]
 fn xsd_introspection_rejects_malformed_schemas() {
     assert!(introspection::introspect_xsd("<xs:schema").is_err());
-    assert!(introspection::introspect_xsd(
-        r#"<schema xmlns="urn:not-xsd"/>"#
-    )
-    .is_err());
+    assert!(introspection::introspect_xsd(r#"<schema xmlns="urn:not-xsd"/>"#).is_err());
 }
 
 #[test]
@@ -474,7 +512,11 @@ fn dtd_introspection_describes_content_models_and_attributes() {
     let description = dtd::introspect_dtd(dtd_text).unwrap();
     assert_eq!(description.format, "dtd");
     assert_eq!(description.schema_version, INTROSPECTION_SCHEMA);
-    let names: Vec<&str> = description.elements.iter().map(|e| e.name.as_str()).collect();
+    let names: Vec<&str> = description
+        .elements
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
     assert_eq!(
         names,
         vec!["book", "title", "author", "note", "any", "empty"]
@@ -501,14 +543,22 @@ fn dtd_introspection_describes_content_models_and_attributes() {
     let lang = book.attributes.iter().find(|a| a.name == "lang").unwrap();
     assert!(!lang.required);
     assert_eq!(lang.default.as_deref(), Some("en"));
-    let edition = book.attributes.iter().find(|a| a.name == "edition").unwrap();
+    let edition = book
+        .attributes
+        .iter()
+        .find(|a| a.name == "edition")
+        .unwrap();
     assert_eq!(edition.fixed.as_deref(), Some("1"));
     let kind = book.attributes.iter().find(|a| a.name == "kind").unwrap();
     assert_eq!(kind.default.as_deref(), Some("paper"));
     assert_eq!(kind.facets.enumerations, vec!["paper", "ebook"]);
 
     // Mixed content is a choice of #PCDATA and the named elements.
-    let note = description.elements.iter().find(|e| e.name == "note").unwrap();
+    let note = description
+        .elements
+        .iter()
+        .find(|e| e.name == "note")
+        .unwrap();
     let content = note.content.as_ref().unwrap();
     assert_eq!(content.kind, "choice");
     assert_eq!(content.occurrence.min, 0);
@@ -517,9 +567,17 @@ fn dtd_introspection_describes_content_models_and_attributes() {
     assert_eq!(content.children[1].name.as_deref(), Some("em"));
     assert_eq!(content.children[2].name.as_deref(), Some("strong"));
 
-    let any = description.elements.iter().find(|e| e.name == "any").unwrap();
+    let any = description
+        .elements
+        .iter()
+        .find(|e| e.name == "any")
+        .unwrap();
     assert_eq!(any.content.as_ref().unwrap().kind, "any_content");
-    let empty = description.elements.iter().find(|e| e.name == "empty").unwrap();
+    let empty = description
+        .elements
+        .iter()
+        .find(|e| e.name == "empty")
+        .unwrap();
     assert!(empty.content.is_none());
 
     // Every element has a source location.
@@ -582,7 +640,10 @@ fn dtd_validation_runs_through_the_engine() {
     ));
 
     // Malformed DTD.
-    assert!(matches!(Dtd::parse("<!ELEMENT"), Err(DtdError::Malformed { .. })));
+    assert!(matches!(
+        Dtd::parse("<!ELEMENT"),
+        Err(DtdError::Malformed { .. })
+    ));
 }
 
 #[test]
@@ -600,7 +661,9 @@ fn shacl_shex_face_reports_its_tracked_blocker_and_ships_the_shape_model() {
     // datatype/class/nodeKind, in/pattern/flags, closed/ignoredProperties.
     let mut property = PropertyShape::new(PropertyPath::Sequence(vec![
         PropertyPath::predicate("https://example.org/knows"),
-        PropertyPath::Inverse(Box::new(PropertyPath::predicate("https://example.org/name"))),
+        PropertyPath::Inverse(Box::new(PropertyPath::predicate(
+            "https://example.org/name",
+        ))),
     ]));
     property.min_count = Some(1);
     property.max_count = Some(3);
@@ -613,10 +676,15 @@ fn shacl_shex_face_reports_its_tracked_blocker_and_ships_the_shape_model() {
     property.severity = Severity::Warning;
     property.message = Some("at most three names".into());
 
-    let mut shape = Shape::new("https://example.org/PersonShape", vec!["https://example.org/Person".into()]);
+    let mut shape = Shape::new(
+        "https://example.org/PersonShape",
+        vec!["https://example.org/Person".into()],
+    );
     shape.property_shapes.push(property);
     shape.closed = true;
-    shape.ignored_properties.push("https://example.org/ignored".into());
+    shape
+        .ignored_properties
+        .push("https://example.org/ignored".into());
     shape.description = Some("Person shape".into());
 
     let mut shapes = Shapes::new();

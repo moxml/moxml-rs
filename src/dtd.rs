@@ -22,7 +22,10 @@ use std::ffi::CString;
 use std::fmt;
 
 use crate::document::{line_column, Document, ParserPolicy};
-use crate::introspection::{ContentParticle, ElementDescription, Facets, Occurrence, SchemaDescription, INTROSPECTION_SCHEMA};
+use crate::introspection::{
+    ContentParticle, ElementDescription, Facets, Occurrence, SchemaDescription,
+    INTROSPECTION_SCHEMA,
+};
 use crate::leptris_ffi as ffi;
 use crate::native_raw::RawDoc;
 
@@ -172,8 +175,7 @@ impl Dtd {
 
     fn validate_raw(&self, raw_document: *mut ffi::LeptrisDocument) -> Result<(), DtdError> {
         let mut error: ffi::LeptrisDtdError = unsafe { std::mem::zeroed() };
-        let verdict =
-            unsafe { ffi::leptris_dtd_validate(raw_document, self.raw, &mut error) };
+        let verdict = unsafe { ffi::leptris_dtd_validate(raw_document, self.raw, &mut error) };
         let outcome = match verdict {
             1 => Ok(()),
             0 => Err(take_validation_error(&mut error)),
@@ -434,7 +436,10 @@ impl<'a> DtdIntrospector<'a> {
         if self.starts_with(keyword) {
             let after = self.position + keyword.len();
             let next = self.source[after..].chars().next();
-            if next.map(|c| !(c.is_alphanumeric() || c == '_')).unwrap_or(true) {
+            if next
+                .map(|c| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(true)
+            {
                 self.position = after;
                 return true;
             }
@@ -633,7 +638,8 @@ impl<'a> DtdIntrospector<'a> {
                 // NMTOKEN enumerations may start with a digit/hyphen.
                 self.skip_ws();
                 let start = self.position;
-                let end = self.rest()
+                let end = self
+                    .rest()
                     .find(|c: char| c.is_whitespace() || c == '|' || c == ')')
                     .map(|offset| start + offset)
                     .unwrap_or(self.source.len());
@@ -782,7 +788,12 @@ impl<'a> DtdIntrospector<'a> {
             self.expect(")")?;
             let occurrence = self.read_occurrence();
             return Ok(ContentParticle {
-                kind: if separator == ',' { "sequence" } else { "choice" }.into(),
+                kind: if separator == ',' {
+                    "sequence"
+                } else {
+                    "choice"
+                }
+                .into(),
                 name: None,
                 namespace: None,
                 type_name: None,

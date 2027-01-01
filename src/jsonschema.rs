@@ -101,7 +101,9 @@ pub fn compile(schema_json: &str) -> Result<Schema, SchemaCompileError> {
 /// Validate one instance document (JSON or YAML bytes) against a
 /// compiled schema. An empty vector means valid.
 pub fn validate(schema: &Schema, instance: &[u8]) -> Result<Vec<Violation>, JsonSchemaError> {
-    schema.validate(instance).map_err(|error| JsonSchemaError::from_engine(&error))
+    schema
+        .validate(instance)
+        .map_err(|error| JsonSchemaError::from_engine(&error))
 }
 
 /// Validate a JSON or YAML text instance.
@@ -125,8 +127,7 @@ pub fn validate_value(
     schema: &Schema,
     value: &yeptris::Value,
 ) -> Result<Vec<Violation>, JsonSchemaError> {
-    let yaml = yeptris::to_string(value)
-        .map_err(|error| JsonSchemaError::from_engine(&error))?;
+    let yaml = yeptris::to_string(value).map_err(|error| JsonSchemaError::from_engine(&error))?;
     validate(schema, yaml.as_bytes())
 }
 
