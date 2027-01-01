@@ -77,11 +77,15 @@ fn parameter_entities_and_entities() {
     reject(r#"<!DOCTYPE doc [<!ENTITY % e1 ""><!ENTITY % e2 "%e1;">]><doc/>"#);
     reject(r#"<!DOCTYPE doc [<!ENTITY % e ""><!ELEMENT doc (%e;)>]><doc/>"#);
     reject(r#"<!DOCTYPE doc [<!ENTITY % e "&">]><doc/>"#);
-    reject(r#"<!DOCTYPE doc [<!ENTITY foo PUBLIC -//BadCorp//DTD-foo-1.0//EN "elvis.ent">]><doc/>"#);
+    reject(
+        r#"<!DOCTYPE doc [<!ENTITY foo PUBLIC -//BadCorp//DTD-foo-1.0//EN "elvis.ent">]><doc/>"#,
+    );
     reject(r#"<!DOCTYPE doc [<!ENTITY foo SYSTEM elvis.ent>]><doc/>"#);
     reject(r#"<!DOCTYPE doc [<!ENTITY % foo SYSTEM "foo.xml" NDATA bar>]><doc/>"#);
     ok(r#"<!DOCTYPE doc [<!ENTITY % e SYSTEM "e.dtd"><!ELEMENT doc (#PCDATA)>]><doc></doc>"#);
-    ok(r#"<!DOCTYPE doc [<!ENTITY % e SYSTEM "foo.xml"><!NOTATION n SYSTEM "n"><!ELEMENT doc (#PCDATA)>%e;]><doc></doc>"#);
+    ok(
+        r#"<!DOCTYPE doc [<!ENTITY % e SYSTEM "foo.xml"><!NOTATION n SYSTEM "n"><!ELEMENT doc (#PCDATA)>%e;]><doc></doc>"#,
+    );
     // External general entity declaration + opaque reference stays safe.
     ok(r#"<!DOCTYPE doc [<!ENTITY x SYSTEM "x.ent">]><doc>&x;</doc>"#);
 }

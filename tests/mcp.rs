@@ -163,8 +163,8 @@ fn handshake_tools_list_and_protocol_errors() {
     assert_eq!(
         names,
         vec![
-            "capabilities",
             "c14n",
+            "capabilities",
             "diff",
             "format",
             "parse",

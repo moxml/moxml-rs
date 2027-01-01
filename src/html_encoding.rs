@@ -154,9 +154,7 @@ impl EncodingScanner {
     }
 
     fn scan(&mut self) -> Option<&'static str> {
-        if find_subslice(&self.data, b"<meta").is_none() {
-            return None;
-        }
+        find_subslice(&self.data, b"<meta")?;
         let mut pos = 0usize;
         while let Some(rel) = find_byte(&self.data[pos..], b'<') {
             let idx = pos + rel;
@@ -225,11 +223,8 @@ impl EncodingScanner {
         if b == b'>' {
             return p + 1;
         }
-        loop {
-            match self.read_attribute(p) {
-                Some(attr) => p = attr.next,
-                None => break,
-            }
+        while let Some(attr) = self.read_attribute(p) {
+            p = attr.next;
         }
         p
     }
@@ -502,7 +497,7 @@ mod tests {
             "euc-jp"
         );
         let mut late = b"<!-- ".to_vec();
-        late.extend(std::iter::repeat(b'x').take(1100));
+        late.extend(std::iter::repeat_n(b'x', 1100));
         late.extend_from_slice(b" --><meta charset=\"iso8859-2\">");
         assert_eq!(sniff(&late, None), "windows-1252");
     }
