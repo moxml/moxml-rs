@@ -50,6 +50,7 @@ a new file or exceeds the audited per-file line counts below.
 | `src/xslt.rs` | 8 | Stylesheet lifetime and transform calls |
 | `src/xpath.rs` | 25 | Context building, evaluator calls and result mapping |
 | `src/xsd.rs` | 27 | Schema handle lifetime, validation and error reports |
+| `src/engine_registry.rs` | 1 | Engine version query through the libleptris C ABI |
 | `src/formats/json.rs` | 7 | JSON5 lenient route, JSON number/string printer and document serialization FFI (yeptris C ABI) |
 
 Everything else in `src/` is safe Rust. `NativeSchema` and related
