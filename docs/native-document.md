@@ -20,6 +20,7 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `Document::canonicalize_exclusive`, `canonicalize_exclusive_with(&ExclusiveOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml, canonicalize_exclusive, canonicalize_exclusive_xml}` |
 | canonical digest | `Document::canonical_digest`, `canonical_digest_with(&CanonicalizeOptions)`; `moxml::c14n::{canonical_digest, canonical_digest_xml}` |
 | handle layer (convenience) | `NodeId`: `root`, `name`, `attributes`, `children`, `text`, `parent`, `append_element/text/cdata`, `set_attribute`, `declare_namespace` |
+| borrowed reads (moxml-rs#128) | `text_ref`, `content_ref`, `descendant_text_ref`, `attribute_ref`, `attribute_value_ref`, `attributes_ref`, `attribute_pairs_ref`, `local_name_ref`, `prefix_ref`, `namespace_uri_ref`, `node_name_ref`, `attribute_value_source_ref`, `node_source_ref`, `inner_source_ref` |
 | backend seam | `trait Engine { parse, serialize }`; `ReferenceEngine` (XML, dependency-free) and `LeptrisEngine` (leptris-rs XML + HTML, native targets) |
 
 Row contract: rows are in pre-order; `ordinal` is the row index (root 0);
@@ -91,6 +92,75 @@ A leading UTF-8 BOM (`EF BB BF`) counts as input: the first element after
 a BOM starts at byte 3. Built elements and elements parsed through
 `LeptrisEngine` (whose DOM carries no source offsets) report `None`.
 Attribute edits on the handle layer clear the affected value ranges.
+
+## Borrowed accessors (moxml-rs#128)
+
+Parsed and built documents live in an arena of owned strings. The owned
+accessors (`text`, `content`, `descendant_text`, `attribute`,
+`attribute_value`, `attribute_pairs`, `node_name`, `local_name`, `prefix`,
+`namespace_uri`) stay unchanged; the `*_ref` family below reads the same
+arena without allocating new strings, which removes a copy per node for
+host bindings that walk a parsed `Document`.
+
+| accessor | return | borrows when |
+|---|---|---|
+| `text_ref(id)` | `Result<Cow<'_, str>>` | the element has zero or one direct Text/CDATA child (the common case); `Cow::Owned` only when several direct Text/CDATA runs are joined |
+| `descendant_text_ref(id)` | `Result<Cow<'_, str>>` | the node is a leaf Text/CDATA node, has no descendant text, or has one descendant Text/CDATA run |
+| `content_ref(id)` | `Result<Cow<'_, str>>` | leaf content (Text, CDATA, Comment, PI data, empty EntityReference) is always borrowed; elements forward to `descendant_text_ref` |
+| `attribute_ref(id, name)` | `Result<Option<AttributeRef<'_>>>` | always: `prefix`, `local`, `namespace`, `value` are borrowed; `qualified()` is borrowed for unprefixed names and owned only for prefixed ones |
+| `attribute_value_ref(id, name)` | `Result<Option<&str>>` | always; lookup uses the same qualified-or-bare-local first-match rule as `attribute` and allocates nothing |
+| `attributes_ref(id)` | `Result<AttributesRef<'_>>` | always: an `ExactSizeIterator + DoubleEndedIterator` over `AttributeRef` in document order (`xmlns` declarations excluded) |
+| `attribute_pairs_ref(id)` | `Result<Vec<(Cow<'_, str>, &str)>>` | values and unprefixed qualified names; a Vec is allocated for the pair list |
+| `local_name_ref`, `prefix_ref`, `namespace_uri_ref`, `node_name_ref` | `Result<&str>` / `Result<Option<&str>>` | always |
+
+Decoding and lifetime contract:
+
+- Parsed node text is decoded once at parse time. The borrowed slice
+  therefore carries the same text as the owned accessor: entities and
+  character references expanded, line endings normalised (`\r\n`/`\r`
+  to `\n`), attribute whitespace normalised, CDATA delimiters removed, and
+  the declared input encoding decoded. No decoding or source slicing happens
+  on access.
+- Keep-mode entity references are separate nodes: `text_ref` skips them
+  exactly like `text`, so text split by a reference becomes `Cow::Owned`
+  when two Text nodes must be joined, and a single Text run beside a
+  reference stays borrowed.
+- `text_ref` covers direct Text/CDATA children only, matching `text`;
+  `descendant_text_ref`/`content_ref` cover descendant character data.
+- Borrowed values live as long as the immutable `&Document` borrow. All
+  mutations take `&mut Document`, so the borrow checker prevents a live
+  borrowed slice from outrunning a mutation; after a mutation, a fresh
+  `*_ref` call sees the new value.
+- `AttributeRef::qualified()` borrows the local name when unprefixed and
+  formats `prefix:local` into an owned `String` only when prefixed (the
+  arena stores prefix and local separately).
+
+### Source-slice accessors
+
+A document records element and attribute value spans as byte ranges into
+the parse input (`node_span`, `node_source_span`, `attribute_spans`,
+`attribute_value_span`). The document does not retain a copy of the input,
+so these accessors take the caller's original parse buffer and borrow from
+it:
+
+- `attribute_value_source_ref(source, id, name) -> Option<&str>` — the raw
+  literal bytes between the quotes for an unchanged parsed attribute
+  (`x &amp; y` stays escaped), or `None` if the attribute is absent, its
+  span was cleared by an attribute edit, the slice is out of bounds, or it
+  is not valid UTF-8.
+- `node_source_ref(source, id) -> Option<&str>` — the raw element markup
+  (`node_span` range); `None` for built elements, non-elements or invalid
+  slices.
+- `inner_source_ref(source, id) -> Option<&str>` — the raw bytes between the
+  start tag and the end tag (`Some("")` for a parsed self-closing element),
+  preserving entities/CDATA delimiters/tags verbatim; use `text_ref` for
+  the decoded character data. Span provenance is not moved by child edits
+  (attribute spans are cleared by attribute edits), so rely on the result
+  only while the element is unchanged.
+
+`LeptrisEngine` parses carry no source offsets, so source-slice accessors
+return `None` for them; decoded borrowed text and attribute accessors work
+on every engine's `Document` because they read the moxml arena.
 
 ## Deep documents (moxml-rs#52)
 
