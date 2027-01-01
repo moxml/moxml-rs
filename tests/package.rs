@@ -3,8 +3,8 @@
 //! bomb-limit safe defaults, and the tracked package-engine blocker.
 
 use moxml::package::{
-    ContentTypes, Package, PackageError, PackageKind, PackageLimits, PartId, PartName, RawPart,
-    OoxmlFlavor,
+    ContentTypes, OoxmlFlavor, Package, PackageError, PackageKind, PackageLimits, PartId, PartName,
+    RawPart,
 };
 
 fn raw(name: &str, bytes: &str) -> RawPart {
@@ -55,7 +55,11 @@ fn ooxml_package_resolves_parts_roles_and_relationships() {
     assert_eq!(package.len(), 8);
 
     // Stable ids are assigned in normalized-name order.
-    let names: Vec<&str> = package.parts().iter().map(|part| part.name.as_str()).collect();
+    let names: Vec<&str> = package
+        .parts()
+        .iter()
+        .map(|part| part.name.as_str())
+        .collect();
     let mut sorted = names.clone();
     sorted.sort();
     assert_eq!(names, sorted);
@@ -71,8 +75,14 @@ fn ooxml_package_resolves_parts_roles_and_relationships() {
         package.media_type("/word/document.xml"),
         Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml")
     );
-    assert_eq!(package.media_type("word/media/image1.png"), Some("image/png"));
-    assert_eq!(package.media_type("word/comments.xml"), Some("application/xml"));
+    assert_eq!(
+        package.media_type("word/media/image1.png"),
+        Some("image/png")
+    );
+    assert_eq!(
+        package.media_type("word/comments.xml"),
+        Some("application/xml")
+    );
     assert!(package.part_by_name("/word/styles.xml").is_some());
     assert!(matches!(
         package.require_part("missing.xml").unwrap_err(),
@@ -86,7 +96,10 @@ fn ooxml_package_resolves_parts_roles_and_relationships() {
 
     // Content types.
     let content_types: &ContentTypes = package.content_types();
-    assert_eq!(content_types.defaults.get("png").map(String::as_str), Some("image/png"));
+    assert_eq!(
+        content_types.defaults.get("png").map(String::as_str),
+        Some("image/png")
+    );
     assert_eq!(
         content_types.media_type_for("/word/styles.xml"),
         Some("application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml")
@@ -98,8 +111,14 @@ fn ooxml_package_resolves_parts_roles_and_relationships() {
         .relationships_from("")
         .find(|relationship| relationship.rel_type.ends_with("/officeDocument"))
         .unwrap();
-    assert_eq!(main.resolved.as_ref().unwrap().as_str(), "word/document.xml");
-    assert_eq!(package.related_part(main).unwrap().name.as_str(), "word/document.xml");
+    assert_eq!(
+        main.resolved.as_ref().unwrap().as_str(),
+        "word/document.xml"
+    );
+    assert_eq!(
+        package.related_part(main).unwrap().name.as_str(),
+        "word/document.xml"
+    );
 
     let rel_names: Vec<&str> = package
         .relationships_from("word/document.xml")
@@ -128,7 +147,11 @@ fn ooxml_package_resolves_parts_roles_and_relationships() {
         "word/styles.xml"
     );
     assert_eq!(
-        package.part(ooxml.numbering.unwrap()).unwrap().name.as_str(),
+        package
+            .part(ooxml.numbering.unwrap())
+            .unwrap()
+            .name
+            .as_str(),
         "word/numbering.xml"
     );
     assert_eq!(
@@ -163,8 +186,14 @@ fn odf_package_exposes_mimetype_manifest_and_parts() {
     let parts = vec![
         raw("mimetype", "application/vnd.oasis.opendocument.text"),
         raw("META-INF/manifest.xml", manifest),
-        raw("content.xml", "<office:document-content xmlns:office=\"urn:o\"/>"),
-        raw("styles.xml", "<office:document-styles xmlns:office=\"urn:o\"/>"),
+        raw(
+            "content.xml",
+            "<office:document-content xmlns:office=\"urn:o\"/>",
+        ),
+        raw(
+            "styles.xml",
+            "<office:document-styles xmlns:office=\"urn:o\"/>",
+        ),
         raw("meta.xml", "<office:document-meta xmlns:office=\"urn:o\"/>"),
     ];
     let package = Package::from_parts(parts, &PackageLimits::new()).unwrap();
@@ -184,7 +213,10 @@ fn odf_package_exposes_mimetype_manifest_and_parts() {
         package.part(odf.styles.unwrap()).unwrap().name.as_str(),
         "styles.xml"
     );
-    assert_eq!(package.part(odf.meta.unwrap()).unwrap().name.as_str(), "meta.xml");
+    assert_eq!(
+        package.part(odf.meta.unwrap()).unwrap().name.as_str(),
+        "meta.xml"
+    );
 }
 
 const EPUB_CONTAINER: &str = r#"<?xml version="1.0"?>
@@ -215,7 +247,10 @@ fn epub_parts() -> Vec<RawPart> {
         raw("mimetype", "application/epub+zip"),
         raw("META-INF/container.xml", EPUB_CONTAINER),
         raw("OEBPS/content.opf", EPUB_OPF),
-        raw("OEBPS/chap1.xhtml", "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>"),
+        raw(
+            "OEBPS/chap1.xhtml",
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"/>",
+        ),
     ]
 }
 
@@ -268,7 +303,10 @@ fn zip_slip_and_malformed_part_names_are_refused() {
             "{bad:?} -> {error:?}"
         );
     }
-    assert_eq!(PartName::parse("word/document.xml").unwrap().as_str(), "word/document.xml");
+    assert_eq!(
+        PartName::parse("word/document.xml").unwrap().as_str(),
+        "word/document.xml"
+    );
 
     // A part with a zip-slip name fails the whole package build.
     let parts = vec![raw("ok.txt", "x"), raw("../escape.txt", "boom")];
@@ -276,9 +314,10 @@ fn zip_slip_and_malformed_part_names_are_refused() {
     assert!(matches!(error, PackageError::InvalidPartName { .. }));
 
     // Relationship targets escaping the package root are refused too.
-    let parts = vec![
-        raw("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="urn:rel" Target="../../../escape.xml"/></Relationships>"#),
-    ];
+    let parts = vec![raw(
+        "_rels/.rels",
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="urn:rel" Target="../../../escape.xml"/></Relationships>"#,
+    )];
     let error = Package::from_parts(parts, &PackageLimits::new()).unwrap_err();
     assert!(matches!(error, PackageError::InvalidPartName { .. }));
 
@@ -296,21 +335,30 @@ fn package_limits_are_enforced() {
     let error = Package::from_parts(parts.clone(), &limits).unwrap_err();
     assert!(matches!(
         error,
-        PackageError::LimitExceeded { limit: "max_entries", .. }
+        PackageError::LimitExceeded {
+            limit: "max_entries",
+            ..
+        }
     ));
 
     let limits = PackageLimits::new().with_max_part_bytes(4);
     let error = Package::from_parts(parts.clone(), &limits).unwrap_err();
     assert!(matches!(
         error,
-        PackageError::LimitExceeded { limit: "max_part_bytes", .. }
+        PackageError::LimitExceeded {
+            limit: "max_part_bytes",
+            ..
+        }
     ));
 
     let limits = PackageLimits::new().with_max_total_bytes(15);
     let error = Package::from_parts(parts.clone(), &limits).unwrap_err();
     assert!(matches!(
         error,
-        PackageError::LimitExceeded { limit: "max_total_bytes", .. }
+        PackageError::LimitExceeded {
+            limit: "max_total_bytes",
+            ..
+        }
     ));
 
     // Compression ratio: 1000 uncompressed bytes from 2 stored bytes.
@@ -325,15 +373,16 @@ fn package_limits_are_enforced() {
     let error = Package::from_parts(vec![bomb], &limits).unwrap_err();
     assert!(matches!(
         error,
-        PackageError::LimitExceeded { limit: "max_compression_ratio", .. }
+        PackageError::LimitExceeded {
+            limit: "max_compression_ratio",
+            ..
+        }
     ));
 }
 
 #[test]
 fn malformed_xml_parts_carry_part_name_and_position() {
-    let parts = vec![
-        raw("[Content_Types].xml", "<Types><Default></Types>"),
-    ];
+    let parts = vec![raw("[Content_Types].xml", "<Types><Default></Types>")];
     let error = Package::from_parts(parts, &PackageLimits::new()).unwrap_err();
     match error {
         PackageError::MalformedXml { part, message, .. } => {
@@ -343,17 +392,23 @@ fn malformed_xml_parts_carry_part_name_and_position() {
         other => panic!("expected MalformedXml, got {other:?}"),
     }
 
-    let parts = vec![raw(
-        "META-INF/container.xml",
-        "<container><rootfiles></rootfiles></container>",
-    ), raw("mimetype", "application/epub+zip")];
+    let parts = vec![
+        raw(
+            "META-INF/container.xml",
+            "<container><rootfiles></rootfiles></container>",
+        ),
+        raw("mimetype", "application/epub+zip"),
+    ];
     // `mimetype` is not first: the first-entry rule fires first.
     let error = Package::from_parts(parts, &PackageLimits::new()).unwrap_err();
     assert!(matches!(error, PackageError::EpubMimetypeRule { .. }));
 
     let parts = vec![
         raw("mimetype", "application/epub+zip"),
-        raw("META-INF/container.xml", "<container><rootfiles></rootfiles></container>"),
+        raw(
+            "META-INF/container.xml",
+            "<container><rootfiles></rootfiles></container>",
+        ),
     ];
     let error = Package::from_parts(parts, &PackageLimits::new()).unwrap_err();
     assert!(matches!(error, PackageError::MalformedPackage { .. }));
