@@ -175,16 +175,21 @@ therefore report `signature_and_references_valid() == true` with
 than weakening it. Callers verifying a deliberate subtree signature opt
 in via `signature_and_references_valid()`.
 
-## XML Encryption and XAdES in moxml-rs (decision)
+## XML Encryption and XAdES in moxml-rs (status)
 
-moxml-rs does not implement XML Encryption 1.1 (including ML-KEM XML
-Encryption) or XAdES baseline/RenewedDigestsV2 in this release. Those
-layers remain Ruby-first (moxml-ruby `Moxml::Encryption` and
-`Moxml::Signature::Xades`), while Python inherits the moxml-rs signature
-layer and TypeScript reports `signature: false` in the generated
-capability matrix. This is an explicit supported/unsupported decision,
-not a silent gap; binding XML Encryption/XAdES into Rust/Python is
-tracked in moxml/moxml-rs#96.
+moxml-rs currently implements XML Signature (classical + PQ) only; XML
+Encryption 1.1 and XAdES remain Ruby-first (moxml-ruby
+`Moxml::Encryption` and `Moxml::Signature::Xades`), while Python inherits
+the moxml-rs signature layer and TypeScript reports `signature: false` in
+the generated capability matrix. The earlier explicit unsupported
+decision (moxml/moxml-rs#96) is superseded by the moxml/moxml-rs#130
+parity directive: XML Encryption 1.1 (AES-GCM/CBC, RSA-OAEP/PKCS1v15,
+ECDH-ES, ML-KEM, model/parser/serializer) is tracked in
+moxml/moxml-rs#137 — blocked on owner approval for the AES/ECDH/ML-KEM
+dependency additions (`rsa` 0.10 already covers OAEP/PKCS1v15) — and
+XAdES baseline profiles + RenewedDigestsV2 are tracked in
+moxml/moxml-rs#138. Until those land, CLI/MCP report `features.xades`
+false.
 
 ## Tests
 
