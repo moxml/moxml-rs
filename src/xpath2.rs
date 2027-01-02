@@ -19,7 +19,7 @@
 //! # Value model and engine boundary
 //!
 //! The engine evaluates the full XPath 3.1 grammar (including XPath 2.0
-//! constructs). libleptris 1.10.44 exposes a typed result view
+//! constructs). libleptris 1.10.44+ exposes a typed result view
 //! (`leptris_xpath_result_item_*`) and function-item introspection
 //! (`leptris_xpath_function_*`), which this lane binds directly:
 //!
@@ -46,17 +46,31 @@
 //!   positions/values), with the carrier decoder as fallback for
 //!   function items nested inside sequences/maps/arrays.
 //! * `XPathVersion::V20` / `V30` / `V31` enforce the same construct
-//!   levels as moxml-ruby's reference parser: inline functions, simple
+//!   levels as moxml-ruby's reference parser (inline functions, simple
 //!   map `!`, `||`, dynamic calls, named function references and mixed
-//!   FLWOR clauses require 3.0; map/array constructors, lookup `?` and
-//!   arrow `=>` require 3.1. The engine itself distinguishes only
-//!   strict XPath 1.0 from 3.1.
+//!   FLWOR clauses require 3.0; map/array constructors, lookup `?`,
+//!   arrow `=>` and 4.0 string templates require 3.1) and are passed to
+//!   the engine's versioned entry point (`LEPTRIS_XPATH_20` /
+//!   `LEPTRIS_XPATH_30` / `LEPTRIS_XPATH_31`, libleptris 1.10.45 /
+//!   leptris 1.10.48, `leptris#2767`). The lane's lexical scanner runs
+//!   first, adding the construct-level diagnostics and covering the
+//!   engine gate's gaps (mixed FLWOR clauses and `map:`/`array:` runtime
+//!   calls); valid sequence-type `?` occurrences (e.g. `xs:integer?`)
+//!   are evaluated under the full grammar because the engine's lexical
+//!   gate rejects any `?` at 2.0.
 //!
 //! External variables use [`XPathVariable`] (`Boolean`, `Number`,
-//! `String`); sequence-valued variables still need an upstream engine
-//! variable API (`leptris#2766`). [`XPath2Options::with_current_datetime`]
-//! injects the `current-dateTime()` / `current-date()` /
-//! `current-time()` / `implicit-timezone()` clock and timezone (engine
+//! `String`) or sequence-valued bindings through
+//! [`XPath2SequenceItem`] / [`XPath2Options::with_sequence_variable`]:
+//! the items are appended to the engine's `LeptrisXPathSeq` builder
+//! (`leptris_xpath_seq_*` / `leptris_xpath_variable_set_sequence`,
+//! libleptris 1.10.45 / leptris 1.10.48, `leptris#2766`) and cover
+//! strings, typed strings/atoms, booleans, integers, doubles, nodes
+//! from the source document, raw engine carriers and mapped Rust
+//! maps/arrays/function items/nested sequences.
+//! [`XPath2Options::with_current_datetime`] injects the
+//! `current-dateTime()` / `current-date()` / `current-time()` /
+//! `implicit-timezone()` clock and timezone (engine
 //! `leptris_xpath_eval_with_options`, leptris 1.10.47).
 
 use std::collections::HashMap;
@@ -207,7 +221,7 @@ pub enum XPath2FunctionKind {
 /// names/types and return type; named references carry their lexical
 /// name and arity; partial applications also report the 1-based
 /// parameter positions and bound lexical values.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct XPath2Function {
     kind: XPath2FunctionKind,
     name: Option<String>,
@@ -217,6 +231,28 @@ pub struct XPath2Function {
     return_type: Option<String>,
     bound_positions: Vec<usize>,
     bound_values: Vec<String>,
+    /// The engine carrier this function item decoded from
+    /// (`\x03FR` named reference, `\x03FN` inline/partial wrapper,
+    /// `\x03FP` partial application, `\x03FB` builtin closure). Kept
+    /// so the item can be passed back as an external sequence variable
+    /// (`XPath2SequenceItem::Function` / `Raw`). Named references are
+    /// self-contained; inline closures encode their body in the carrier
+    /// and are only safe to re-bind within the process/engine lifetime
+    /// the engine documents.
+    raw_carrier: Option<String>,
+}
+
+impl PartialEq for XPath2Function {
+    fn eq(&self, other: &XPath2Function) -> bool {
+        self.kind == other.kind
+            && self.name == other.name
+            && self.arity == other.arity
+            && self.params == other.params
+            && self.parameter_types == other.parameter_types
+            && self.return_type == other.return_type
+            && self.bound_positions == other.bound_positions
+            && self.bound_values == other.bound_values
+    }
 }
 
 impl XPath2Function {
@@ -282,6 +318,14 @@ impl XPath2Function {
     /// True for a builtin closure.
     pub fn is_builtin(&self) -> bool {
         self.kind == XPath2FunctionKind::Builtin
+    }
+
+    /// The raw engine carrier bytes this function item decoded from,
+    /// suitable for [`XPath2SequenceItem::Raw`] or the engine's
+    /// `leptris_xpath_seq_add_raw`. Function items passed through
+    /// [`XPath2SequenceItem::Function`] use this carrier.
+    pub fn raw_carrier(&self) -> Option<&str> {
+        self.raw_carrier.as_deref()
     }
 }
 
@@ -583,11 +627,211 @@ impl XPath2Result {
     }
 }
 
+/// One item of an external sequence-valued XPath 2.0/3.1 variable.
+///
+/// A sequence variable is built through the engine's
+/// `LeptrisXPathSeq` builder (`leptris_xpath_seq_*` /
+/// `leptris_xpath_variable_set_sequence`, libleptris 1.10.45 /
+/// leptris#2766). The variants cover the builder's `add_*` entries:
+/// untyped strings (`String`), typed strings/typed atoms
+/// (`TypedString` / `TypedAtom`), booleans (`Boolean`), 64-bit
+/// integers (`Integer`), doubles (`Number`), source-document nodes
+/// (`Node`), raw engine carrier bytes (`Raw`), decoded function items
+/// (`Function`) and Rust-mapped structured values (`Map` / `Array` /
+/// `Sequence`).
+///
+/// A top-level `Node` is bound as a real node reference through
+/// `leptris_xpath_seq_add_node`, so it keeps its document identity when
+/// the expression selects it back. A `Node` nested inside a `Map`,
+/// `Array` or sequence-valued entry is encoded the way the engine's
+/// own map/array constructors encode it (element markup for elements,
+/// the node's string value otherwise). A nested `Sequence` inside a
+/// `Map` entry or `Array` member uses the engine's `\x05` sequence
+/// framing (the empty sequence and multi-item sequence round-trip);
+/// a top-level nested `Sequence` is flattened into the outer sequence.
+///
+/// `Raw` accepts engine carrier bytes (`\x03MAP...`, `\x03LST...`,
+/// function-item carriers `\x03FR...` / `\x03FN...` / `\x03FP...` /
+/// `\x03FB...`, typed-atom markers and `\x05` sequence framing). Node
+/// pointer carriers (`\x03P<16 hex>`) are rejected because they would
+/// bypass Rust's memory safety; pass a [`NodeId`] through `Node`
+/// instead.
+#[derive(Debug, Clone, PartialEq)]
+pub enum XPath2SequenceItem {
+    /// An untyped `xs:string` item (`leptris_xpath_seq_add_string`).
+    String(String),
+    /// A typed atomic item with an XSD type name and lexical form
+    /// (`leptris_xpath_seq_add_typed_string`), e.g. `xs:date`,
+    /// `xs:decimal`, `xs:integer`, `xs:boolean`, `xs:QName`,
+    /// `xs:untypedAtomic`, `xs:double`, `xs:float`, `xs:hexBinary`,
+    /// `xs:base64Binary` or the Gregorian family.
+    TypedString {
+        /// The XSD type name (e.g. `"xs:date"` or `"date"`).
+        type_name: String,
+        /// The lexical form of the value.
+        lexical: String,
+    },
+    /// A typed atomic item from the public [`XPath2Atom`] view (date,
+    /// dateTime, time, duration, Gregorian, QName or binary family).
+    TypedAtom(XPath2Atom),
+    /// An `xs:boolean` item (`leptris_xpath_seq_add_boolean`).
+    Boolean(bool),
+    /// An `xs:integer` item (`leptris_xpath_seq_add_int`).
+    Integer(i64),
+    /// An `xs:double` item (`leptris_xpath_seq_add_number`).
+    Number(f64),
+    /// A reference to a node in the source document
+    /// (`leptris_xpath_seq_add_node`, resolved against the evaluation
+    /// document; the node must belong to the document passed to the
+    /// evaluation).
+    Node(NodeId),
+    /// Raw engine carrier bytes, passed through
+    /// `leptris_xpath_seq_add_raw` (maps, arrays, function items,
+    /// typed atoms and nested sequence carriers). Node pointer carriers
+    /// are rejected; use [`XPath2SequenceItem::Node`].
+    Raw(String),
+    /// A mapped [`XPath2Function`] value: its retained engine carrier
+    /// (`XPath2Function::raw_carrier`) is bound through `add_raw`.
+    /// Named references (`upper-case#1`) are self-contained; inline
+    /// closures carry an engine body pointer and are only safe to
+    /// re-bind while that engine evaluation state is alive.
+    Function(XPath2Function),
+    /// An XPath 3.1 map, encoded to the engine's `\x03MAP` carrier
+    /// (`\x02key\x01value` entries, nested aggregates escaped with
+    /// `\x0E`). Keys are string-class lexicals; keys and plain values
+    /// containing the engine's structural delimiters (`\x01`, `\x02`,
+    /// `\x0E`) or a leading `\x03` marker are rejected.
+    Map(Vec<(String, XPath2SequenceItem)>),
+    /// An XPath 3.1 array, encoded to the engine's `\x03LST` carrier
+    /// with 1-based positional keys.
+    Array(Vec<XPath2SequenceItem>),
+    /// A nested sequence value: inside a `Map` entry or `Array` member
+    /// it is encoded with the engine's `\x05` framing (empty sequence
+    /// `\x05`, multi-item frames `\x0B<index>\x0C<item>`); at the top
+    /// level its members are flattened into the variable's sequence.
+    Sequence(Vec<XPath2SequenceItem>),
+}
+
+impl XPath2SequenceItem {
+    /// Creates an untyped string item.
+    pub fn string(value: impl Into<String>) -> XPath2SequenceItem {
+        XPath2SequenceItem::String(value.into())
+    }
+
+    /// Creates a typed atomic item from an XSD type name and lexical
+    /// form.
+    pub fn typed(type_name: impl Into<String>, lexical: impl Into<String>) -> XPath2SequenceItem {
+        XPath2SequenceItem::TypedString {
+            type_name: type_name.into(),
+            lexical: lexical.into(),
+        }
+    }
+
+    /// Creates a typed atomic item from an [`XPath2AtomKind`] and
+    /// lexical form.
+    pub fn typed_atom(kind: XPath2AtomKind, lexical: impl Into<String>) -> XPath2SequenceItem {
+        XPath2SequenceItem::TypedAtom(XPath2Atom::new(kind, lexical))
+    }
+
+    /// Creates an `xs:boolean` item.
+    pub fn boolean(value: bool) -> XPath2SequenceItem {
+        XPath2SequenceItem::Boolean(value)
+    }
+
+    /// Creates an `xs:integer` item.
+    pub fn integer(value: i64) -> XPath2SequenceItem {
+        XPath2SequenceItem::Integer(value)
+    }
+
+    /// Creates an `xs:double` item.
+    pub fn number(value: f64) -> XPath2SequenceItem {
+        XPath2SequenceItem::Number(value)
+    }
+
+    /// Creates a node item referencing the source document.
+    pub fn node(node: NodeId) -> XPath2SequenceItem {
+        XPath2SequenceItem::Node(node)
+    }
+
+    /// Creates a raw engine carrier item.
+    pub fn raw(carrier: impl Into<String>) -> XPath2SequenceItem {
+        XPath2SequenceItem::Raw(carrier.into())
+    }
+
+    /// Creates an XPath 3.1 map item.
+    pub fn map(entries: Vec<(String, XPath2SequenceItem)>) -> XPath2SequenceItem {
+        XPath2SequenceItem::Map(entries)
+    }
+
+    /// Creates an XPath 3.1 array item.
+    pub fn array(items: Vec<XPath2SequenceItem>) -> XPath2SequenceItem {
+        XPath2SequenceItem::Array(items)
+    }
+
+    /// Creates a nested sequence value.
+    pub fn sequence(items: Vec<XPath2SequenceItem>) -> XPath2SequenceItem {
+        XPath2SequenceItem::Sequence(items)
+    }
+}
+
+impl From<&str> for XPath2SequenceItem {
+    fn from(value: &str) -> XPath2SequenceItem {
+        XPath2SequenceItem::String(value.to_string())
+    }
+}
+
+impl From<String> for XPath2SequenceItem {
+    fn from(value: String) -> XPath2SequenceItem {
+        XPath2SequenceItem::String(value)
+    }
+}
+
+impl From<bool> for XPath2SequenceItem {
+    fn from(value: bool) -> XPath2SequenceItem {
+        XPath2SequenceItem::Boolean(value)
+    }
+}
+
+impl From<i32> for XPath2SequenceItem {
+    fn from(value: i32) -> XPath2SequenceItem {
+        XPath2SequenceItem::Integer(i64::from(value))
+    }
+}
+
+impl From<i64> for XPath2SequenceItem {
+    fn from(value: i64) -> XPath2SequenceItem {
+        XPath2SequenceItem::Integer(value)
+    }
+}
+
+impl From<f64> for XPath2SequenceItem {
+    fn from(value: f64) -> XPath2SequenceItem {
+        XPath2SequenceItem::Number(value)
+    }
+}
+
+impl From<XPath2Atom> for XPath2SequenceItem {
+    fn from(value: XPath2Atom) -> XPath2SequenceItem {
+        XPath2SequenceItem::TypedAtom(value)
+    }
+}
+
+impl From<XPath2Function> for XPath2SequenceItem {
+    fn from(value: XPath2Function) -> XPath2SequenceItem {
+        XPath2SequenceItem::Function(value)
+    }
+}
+
+/// A sequence-valued external variable binding: zero or more items
+/// (`XPath2Sequence::new()` is the empty sequence).
+pub type XPath2Sequence = Vec<XPath2SequenceItem>;
+
 /// Options for an XPath 2.0/3.1 evaluation.
 #[derive(Debug, Clone, Default)]
 pub struct XPath2Options {
     context: Option<NodeId>,
     variables: HashMap<String, XPathVariable>,
+    sequence_variables: HashMap<String, XPath2Sequence>,
     functions: Option<ExtensionFunctions>,
     version: XPathVersion,
     current_datetime: Option<XPath2CurrentDateTime>,
@@ -606,15 +850,64 @@ impl XPath2Options {
         self
     }
 
-    /// Binds an external variable.
+    /// Binds an external variable. Replaces any earlier scalar or
+    /// sequence-valued binding of the same name.
     pub fn with_variable(mut self, name: impl Into<String>, value: XPathVariable) -> XPath2Options {
-        self.variables.insert(name.into(), value);
+        let name = name.into();
+        self.sequence_variables.remove(&name);
+        self.variables.insert(name, value);
         self
     }
 
-    /// Sets all external variables.
+    /// Sets all scalar external variables. Any sequence-valued binding
+    /// with the same name is removed (the scalar binding wins).
     pub fn with_variables(mut self, variables: &HashMap<String, XPathVariable>) -> XPath2Options {
         self.variables = variables.clone();
+        for name in variables.keys() {
+            self.sequence_variables.remove(name);
+        }
+        self
+    }
+
+    /// Binds a sequence-valued external variable through the engine's
+    /// item-sequence builder (`LeptrisXPathSeq`,
+    /// `leptris_xpath_variable_set_sequence`). Replaces any earlier
+    /// scalar or sequence-valued binding of the same name.
+    ///
+    /// The items become one XPath sequence; the empty iterator binds
+    /// the empty sequence `()`.
+    ///
+    /// ```
+    /// use moxml::document::Document;
+    /// use moxml::xpath2::{evaluate_with_options, XPath2Item, XPath2Options, XPath2SequenceItem};
+    ///
+    /// let doc = Document::parse(b"<r/>").unwrap();
+    /// let options = XPath2Options::new()
+    ///     .with_sequence_variable("s", [XPath2SequenceItem::Integer(1), XPath2SequenceItem::Integer(2)]);
+    /// let result = evaluate_with_options(&doc, "sum($s)", &Default::default(), &options).unwrap();
+    /// assert_eq!(result.item(), Some(&XPath2Item::Number(3.0)));
+    /// ```
+    pub fn with_sequence_variable<I>(mut self, name: impl Into<String>, items: I) -> XPath2Options
+    where
+        I: IntoIterator<Item = XPath2SequenceItem>,
+    {
+        let name = name.into();
+        self.variables.remove(&name);
+        self.sequence_variables
+            .insert(name, items.into_iter().collect());
+        self
+    }
+
+    /// Sets all sequence-valued external variables. Any scalar binding
+    /// with the same name is removed (the sequence binding wins).
+    pub fn with_sequence_variables(
+        mut self,
+        variables: &HashMap<String, XPath2Sequence>,
+    ) -> XPath2Options {
+        self.sequence_variables = variables.clone();
+        for name in variables.keys() {
+            self.variables.remove(name);
+        }
         self
     }
 
@@ -649,6 +942,11 @@ impl XPath2Options {
     /// The injected clock, when set.
     pub fn current_datetime(&self) -> Option<XPath2CurrentDateTime> {
         self.current_datetime
+    }
+
+    /// The sequence-valued external variable bindings.
+    pub fn sequence_variables(&self) -> &HashMap<String, XPath2Sequence> {
+        &self.sequence_variables
     }
 }
 
@@ -706,23 +1004,46 @@ pub fn evaluate_with_options(
     namespaces: &HashMap<String, String>,
     options: &XPath2Options,
 ) -> Result<XPath2Result> {
-    validate_version(expression, options.version)?;
+    let gate = validate_version(expression, options.version)?;
+    // The engine's lexical grammar gate would reject a valid occurrence
+    // indicator `?` inside a sequence type at 2.0/3.0; the lane's own
+    // scan accepted it above (and has already rejected every newer
+    // construct, including 4.0 string templates), so evaluate those
+    // expressions under the full grammar.
+    let version = if options.version < XPathVersion::V31 && gate.type_question {
+        ffi::LEPTRIS_XPATH_31
+    } else {
+        engine_version(options.version)
+    };
     let items = evaluate_raw_typed(
         doc,
         options.context,
         expression,
         namespaces,
         &options.variables,
+        &options.sequence_variables,
         options.functions.as_ref(),
-        // The engine exposes strict XPath 1.0 and full 3.1 only; the
-        // 2.0/3.0 construct levels are enforced by `validate_version`.
-        ffi::LEPTRIS_XPATH_31,
+        version,
         options.current_datetime.map(|datetime| XPathEngineClock {
             unix_seconds: datetime.unix_seconds(),
             timezone_offset_minutes: datetime.timezone_offset_minutes(),
         }),
     )?;
     typed_items_to_result(items)
+}
+
+/// Maps the public language level onto the engine's versioned grammar
+/// selector (`LeptrisXPathVersion`, libleptris 1.10.45 / leptris#2767).
+/// The engine's selector is a lexical grammar gate: `V20` rejects
+/// 3.0+ surface, `V30` rejects 3.1+/4.0 surface, and `V31` is the full
+/// grammar; the lane's own lexical gate runs first and adds the
+/// construct-level diagnostics and the mixed-FLWOR check.
+fn engine_version(version: XPathVersion) -> ffi::LeptrisXPathVersion {
+    match version {
+        XPathVersion::V20 => ffi::LEPTRIS_XPATH_20,
+        XPathVersion::V30 => ffi::LEPTRIS_XPATH_30,
+        XPathVersion::V31 => ffi::LEPTRIS_XPATH_31,
+    }
 }
 
 /// The legacy free function form (`evaluate(doc, expr, ns)` with no
@@ -739,6 +1060,22 @@ pub fn evaluate_with_variables(
         expression,
         namespaces,
         &XPath2Options::new().with_variables(variables),
+    )
+}
+
+/// Evaluates with sequence-valued external variables bound through the
+/// engine's `LeptrisXPathSeq` builder.
+pub fn evaluate_with_sequence_variables(
+    doc: &Document,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+    variables: &HashMap<String, XPath2Sequence>,
+) -> Result<XPath2Result> {
+    evaluate_with_options(
+        doc,
+        expression,
+        namespaces,
+        &XPath2Options::new().with_sequence_variables(variables),
     )
 }
 
@@ -957,6 +1294,7 @@ fn function_from_engine(info: XPathEngineFunctionInfo, carrier: &str) -> Option<
         return_type,
         bound_positions,
         bound_values,
+        raw_carrier: Some(carrier.to_string()),
     })
 }
 
@@ -1243,13 +1581,15 @@ fn decode_function_carrier(text: &str) -> Option<XPath2Function> {
     if bytes.len() < 3 || bytes[0] != 0x03 || bytes[1] != b'F' {
         return None;
     }
-    match bytes[2] {
-        b'R' => parse_named_function(text.get(3..)?),
-        b'N' => parse_inline_function(text.get(3..)?),
-        b'P' => parse_partial_function(text.get(3..)?),
-        b'B' => parse_builtin_function(text.get(3..)?),
-        _ => None,
-    }
+    let mut function = match bytes[2] {
+        b'R' => parse_named_function(text.get(3..)?)?,
+        b'N' => parse_inline_function(text.get(3..)?)?,
+        b'P' => parse_partial_function(text.get(3..)?)?,
+        b'B' => parse_builtin_function(text.get(3..)?)?,
+        _ => return None,
+    };
+    function.raw_carrier = Some(text.to_string());
+    Some(function)
 }
 
 fn parse_named_function(rest: &str) -> Option<XPath2Function> {
@@ -1267,6 +1607,7 @@ fn parse_named_function(rest: &str) -> Option<XPath2Function> {
         return_type: None,
         bound_positions: Vec::new(),
         bound_values: Vec::new(),
+        raw_carrier: None,
     })
 }
 
@@ -1289,6 +1630,7 @@ fn parse_inline_function(rest: &str) -> Option<XPath2Function> {
             return_type,
             bound_positions: Vec::new(),
             bound_values: Vec::new(),
+            raw_carrier: None,
         });
     }
     let mut params = Vec::new();
@@ -1318,6 +1660,7 @@ fn parse_inline_function(rest: &str) -> Option<XPath2Function> {
         return_type,
         bound_positions: Vec::new(),
         bound_values: Vec::new(),
+        raw_carrier: None,
     })
 }
 
@@ -1333,6 +1676,7 @@ fn parse_builtin_function(rest: &str) -> Option<XPath2Function> {
         return_type: None,
         bound_positions: Vec::new(),
         bound_values: Vec::new(),
+        raw_carrier: None,
     })
 }
 
@@ -1384,6 +1728,7 @@ fn parse_partial_function(rest: &str) -> Option<XPath2Function> {
         return_type,
         bound_positions,
         bound_values,
+        raw_carrier: None,
     })
 }
 
@@ -1391,24 +1736,39 @@ fn parse_partial_function(rest: &str) -> Option<XPath2Function> {
 // Version enforcement
 // ============================================================================
 
+/// Result of the lane's lexical version scan. `type_question` records
+/// a `?` occurrence indicator inside a sequence type (e.g.
+/// `xs:integer?`): the engine's own lexical grammar gate scans for `?`
+/// without sequence-type context and would reject that valid 2.0/3.0
+/// occurrence at `LEPTRIS_XPATH_20`/`LEPTRIS_XPATH_30`, so the lane
+/// runs such expressions under the full grammar after its own scan
+/// has accepted them.
+#[derive(Debug, Default, Clone, Copy)]
+struct VersionGate {
+    type_question: bool,
+}
+
 /// Rejects constructs newer than the requested XPath version. The
 /// construct levels mirror moxml-ruby's reference parser:
 ///
 /// * 3.0: inline functions, simple map `!`, string concatenation `||`,
 ///   dynamic function calls, named function references (`name#arity`)
 ///   and mixed FLWOR clauses;
-/// * 3.1: arrow `=>`, lookup `?`, map/array constructors and square
-///   array constructors.
+/// * 3.1: arrow `=>`, lookup `?`, map/array constructors, square
+///   array constructors and 4.0 string templates (`` `...` ``).
 ///
-/// The engine itself only distinguishes XPath 1.0 from 3.1
-/// (`leptris_xpath_eval_versioned`), so the lane gates the expression
-/// lexically before evaluation (skipping string literals and nested
-/// XPath comments).
-fn validate_version(expression: &str, version: XPathVersion) -> Result<()> {
+/// The engine versioned entry point (`LEPTRIS_XPATH_20` /
+/// `LEPTRIS_XPATH_30` / `LEPTRIS_XPATH_31`, libleptris 1.10.45 /
+/// leptris#2767) enforces the same lexical levels; this scanner runs
+/// first to produce the construct-level diagnostics and to cover the
+/// engine's lexical-gate gaps (mixed FLWOR clauses, `map:`/`array:`
+/// runtime calls and the sequence-type `?` occurrence).
+fn validate_version(expression: &str, version: XPathVersion) -> Result<VersionGate> {
     if version >= XPathVersion::V31 {
-        return Ok(());
+        return Ok(VersionGate::default());
     }
     let tokens = tokenize_xpath(expression);
+    let mut gate = VersionGate::default();
     let mut expect_primary = true;
     let mut in_type = false;
     let mut type_paren_depth = 0usize;
@@ -1419,6 +1779,15 @@ fn validate_version(expression: &str, version: XPathVersion) -> Result<()> {
     for (index, token) in tokens.iter().enumerate() {
         let prev = index.checked_sub(1).map(|i| &tokens[i]);
         let next = tokens.get(index + 1);
+
+        // 4.0 string templates: the engine rejects a backtick outside
+        // literals/comments below the full grammar.
+        if token.kind == TokenKind::OtherOp && token.text == "`" {
+            return Err(Error::XPath(
+                "String templates require XPath 3.1 (4.0 string templates are rejected below the full grammar)"
+                    .into(),
+            ));
+        }
 
         match token.kind {
             TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
@@ -1449,7 +1818,10 @@ fn validate_version(expression: &str, version: XPathVersion) -> Result<()> {
                 TokenKind::Name
                     if type_paren_depth == 0 && is_type_boundary_keyword(token.text) => {}
                 TokenKind::Name | TokenKind::QName => continue,
-                TokenKind::Question => continue,
+                TokenKind::Question => {
+                    gate.type_question = true;
+                    continue;
+                }
                 TokenKind::Plus | TokenKind::Star if !type_single => continue,
                 _ => {}
             }
@@ -1633,7 +2005,7 @@ fn validate_version(expression: &str, version: XPathVersion) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(gate)
 }
 
 fn after_path_separator(prev: Option<&Token<'_>>) -> bool {
@@ -2223,5 +2595,40 @@ mod tests {
             validate_version(expression, XPathVersion::V20)
                 .unwrap_or_else(|e| panic!("{expression}: {e}"));
         }
+    }
+
+    #[test]
+    fn version_gate_tracks_sequence_type_occurrence_and_string_templates() {
+        // The engine's lexical gate rejects any `?` at V20; the lane
+        // records the valid type occurrence so it can evaluate under
+        // the full grammar after its own scan.
+        let gate = validate_version("1 instance of xs:integer?", XPathVersion::V20).unwrap();
+        assert!(gate.type_question);
+        let gate = validate_version("1 instance of xs:integer", XPathVersion::V20).unwrap();
+        assert!(!gate.type_question);
+        let gate = validate_version("'a?b'", XPathVersion::V20).unwrap();
+        assert!(!gate.type_question);
+
+        // 4.0 string templates are rejected below the full grammar.
+        for version in [XPathVersion::V20, XPathVersion::V30] {
+            let error = validate_version("`hello`", version).expect_err("string template");
+            assert!(
+                matches!(error, Error::XPath(ref message) if message.contains("XPath 3.1")),
+                "{error:?}"
+            );
+            // A backtick inside a literal or comment is not a template.
+            validate_version("'`not a template`'", version).unwrap();
+            validate_version("(: ` :) 1", version).unwrap();
+        }
+        validate_version("`hello`", XPathVersion::V31).unwrap();
+    }
+
+    #[test]
+    fn version_selectors_map_to_the_engine_language_constants() {
+        assert_eq!(engine_version(XPathVersion::V20), ffi::LEPTRIS_XPATH_20);
+        assert_eq!(engine_version(XPathVersion::V30), ffi::LEPTRIS_XPATH_30);
+        assert_eq!(engine_version(XPathVersion::V31), ffi::LEPTRIS_XPATH_31);
+        assert_ne!(ffi::LEPTRIS_XPATH_20, ffi::LEPTRIS_XPATH_30);
+        assert_eq!(ffi::LEPTRIS_XPATH_10, 1);
     }
 }

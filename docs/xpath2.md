@@ -2,7 +2,7 @@
 
 Parity slice for `moxml/moxml-rs#130` and `moxml/moxml-rs#136`: the
 Rust mirror of moxml-ruby's `Moxml::XPath2` lane over the libleptris
-XPath 3.1 engine (libleptris 1.10.44 / leptris 1.10.47). XPath 1.0
+XPath 3.1 engine (libleptris 1.10.45 / leptris 1.10.48). XPath 1.0
 remains the default lane of [`moxml::xpath`](crate::xpath).
 
 ## API
@@ -37,10 +37,34 @@ assert_eq!(items, vec![
   variables (`XPathVariable::{Boolean, Number, String}`), context node,
   extension functions (`ExtensionFunctions`), language version and the
   injected clock/timezone.
+- `evaluate_with_sequence_variables`: external sequence-valued
+  variables (`HashMap<String, XPath2Sequence>`).
 - `XPath2Options` builder: `with_context`, `with_variable`,
-  `with_variables`, `with_functions`, `with_version`,
-  `with_current_datetime` (plus `version()` / `current_datetime()`
-  getters).
+  `with_variables`, `with_sequence_variable`, `with_sequence_variables`,
+  `with_functions`, `with_version`, `with_current_datetime` (plus
+  `version()` / `current_datetime()` / `sequence_variables()` getters).
+  Scalar and sequence bindings replace any earlier binding of the same
+  name (later builder calls win; `with_variables` /
+  `with_sequence_variables` remove same-name bindings from the other
+  map).
+- `XPath2SequenceItem` / `XPath2Sequence` (sequence-valued external
+  variables, `leptris#2766`): one item per `LeptrisXPathSeq` builder
+  entry — `String`, `TypedString { type_name, lexical }`,
+  `TypedAtom(XPath2Atom)`, `Boolean`, `Integer(i64)`, `Number(f64)`,
+  `Node(NodeId)`, `Raw(String)` engine carrier bytes, `Function(
+  XPath2Function)` (bound through its retained carrier), and mapped
+  `Map` / `Array` / `Sequence` values. The empty sequence is
+  `XPath2Sequence::new()`. A top-level `Node` binds a real node
+  reference (`leptris_xpath_seq_add_node`) into the source document; a
+  node nested in a `Map`/`Array` value rides the engine's markup
+  (element) / string-value (other nodes) encoding. Nested `Sequence`
+  values inside map entries or array members use the engine's `\x05`
+  framing; top-level `Sequence` items flatten. `Raw` rejects NULs and
+  node pointer carriers (`\x03P<16 hex>`); function items pass via
+  `Raw` or the mapped `Function` variant (`XPath2Function::raw_carrier()`).
+  Builder/limit failures (NULs, carrier-marker strings, map-key
+  delimiters, invalid names, foreign nodes, >128 nesting levels) return
+  typed `Error::XPath` values with all C memory released.
 - `XPath2CurrentDateTime` (injected evaluation clock):
   `utc(unix_seconds)`, `from_unix_seconds(unix_seconds,
   timezone_offset_minutes)`, `from_system_time(SystemTime, offset)`,
@@ -65,9 +89,10 @@ assert_eq!(items, vec![
 - `XPath2Function`: `kind()` (`XPath2FunctionKind::{Named, Inline,
   Partial, Builtin}`), `name()`, `arity()`, `params()`,
   `parameter_types()`, `return_type()`, `bound_positions()`,
-  `bound_values()`, `is_named()` / `is_inline()` / `is_partial()` /
-  `is_builtin()` and `Display` (`name#arity` for named references,
-  `function(params)` for inline functions).
+  `bound_values()`, `raw_carrier()` (the engine function carrier, usable
+  for sequence-variable bindings), `is_named()` / `is_inline()` /
+  `is_partial()` / `is_builtin()` and `Display` (`name#arity` for named
+  references, `function(params)` for inline functions).
 - `XPath2Atom`: `kind()` (`XPath2AtomKind`), `type_name()`, `lexical()`
   / `as_str()`; `XPath2AtomKind::from_type_name("xs:date")` resolves
   engine type names.
@@ -76,7 +101,8 @@ assert_eq!(items, vec![
   `is_empty()`, `item()`.
 - `XPathVersion::{V20, V30, V31}` (`parse`, `as_str`; default `V31`).
   `V20`/`V30` enforce the version-specific construct levels described
-  below.
+  below and map to the engine's `LEPTRIS_XPATH_20` / `LEPTRIS_XPATH_30` /
+  `LEPTRIS_XPATH_31` selectors.
 - Capability report: `moxml::capabilities()` reports `xpath2: true`.
 
 Example: function items, typed atoms and an injected clock.
@@ -109,6 +135,45 @@ let now = evaluate_with_options(&doc, "current-dateTime()", &Default::default(),
 assert_eq!(now.item().and_then(XPath2Item::as_str), Some("2024-05-06T09:08:09+02:00"));
 ```
 
+Example: sequence-valued external variables.
+
+```rust
+use moxml::document::Document;
+use moxml::xpath2::{
+    evaluate_with_options, XPath2Item, XPath2Options, XPath2Sequence, XPath2SequenceItem,
+};
+
+let doc = Document::parse(b"<r><a id=\"1\">one</a><a id=\"2\">two</a></r>")?;
+let items = moxml::xpath2::evaluate_sequence(&doc, "//a", &Default::default())?;
+let options = XPath2Options::new()
+    .with_sequence_variable("nums", [XPath2SequenceItem::Integer(1), XPath2SequenceItem::Integer(2)])
+    .with_sequence_variable("atoms", [
+        XPath2SequenceItem::typed_atom(moxml::xpath2::XPath2AtomKind::Date, "2020-01-02"),
+        XPath2SequenceItem::typed("xs:decimal", "2.5"),
+    ])
+    .with_sequence_variable("m", [XPath2SequenceItem::Map(vec![
+        ("k".into(), XPath2SequenceItem::Sequence(vec![XPath2SequenceItem::Integer(3)])),
+    ])])
+    .with_sequence_variable("nodes", [
+        XPath2SequenceItem::Node(items[0].node_id().unwrap()),
+        XPath2SequenceItem::Node(items[1].node_id().unwrap()),
+    ])
+    .with_sequence_variable("empty", XPath2Sequence::new());
+
+assert_eq!(
+    evaluate_with_options(&doc, "sum($nums)", &Default::default(), &options)?,
+    moxml::xpath2::XPath2Result::Item(XPath2Item::Number(3.0))
+);
+assert_eq!(
+    evaluate_with_options(&doc, "string-join($m?k, ',')", &Default::default(), &options)?,
+    moxml::xpath2::XPath2Result::Item(XPath2Item::String("3".into()))
+);
+assert_eq!(
+    evaluate_with_options(&doc, "count($nodes)", &Default::default(), &options)?,
+    moxml::xpath2::XPath2Result::Item(XPath2Item::Number(2.0))
+);
+```
+
 ## Supported subset (engine-evaluated)
 
 The engine evaluates the XPath 3.1 grammar, covering the XPath 2.0/3.1
@@ -127,8 +192,10 @@ document's base URI, and the injected clock (`current-dateTime()`,
 `current-date()`, `current-time()`, `implicit-timezone()`).
 
 Tests: `tests/xpath2.rs` (including a mirror of moxml-ruby's
-`spec/consistency/xpath2_spec.rb` feature rows) and the decoder/version
-unit tests in `src/xpath2.rs`.
+`spec/consistency/xpath2_spec.rb` feature rows, sequence-valued external
+variable round-trips/replacement/error coverage, and engine
+version-selector/4.0-template checks) and the decoder/version unit tests
+in `src/xpath2.rs`.
 
 ## Version enforcement
 
@@ -148,6 +215,7 @@ parser before evaluation (`XPath2Options::with_version`):
 | Square array constructor `[ ... ]` | 3.1 | `Square array constructors require XPath 3.1` |
 | Lookup `?` (postfix or unary) | 3.1 | `Lookup expressions require XPath 3.1` |
 | Arrow `=>` | 3.1 | `The arrow operator requires XPath 3.1` |
+| String template `` `...` `` (4.0) | 3.1 (full grammar) | `String templates require XPath 3.1 (4.0 string templates are rejected below the full grammar)` |
 
 The gate tokenizes the expression, skipping string literals (including
 doubled-quote escapes) and nested XPath comments, and distinguishes
@@ -160,12 +228,23 @@ multiple mixed `for`/`let` clauses need 3.0. `V31` runs the full engine
 grammar without gating.
 
 The engine's versioned entry point (`leptris_xpath_eval_with_options`,
-libleptris 1.10.44) distinguishes only strict XPath 1.0
-(`LEPTRIS_XPATH_10`) from the full 3.1 grammar (`LEPTRIS_XPATH_31`); the
-lane passes `LEPTRIS_XPATH_31` and keeps the 2.0/3.0 construct gate
-above. Engine-level 2.0/3.0 grammar selectors are not in libleptris
-1.10.44 (`leptris#2767` tracks the next crate).
-
+libleptris 1.10.45 / leptris 1.10.48) accepts the same language
+selectors (`LEPTRIS_XPATH_10`, `LEPTRIS_XPATH_20`, `LEPTRIS_XPATH_30`,
+`LEPTRIS_XPATH_31`; `leptris#2767`). The lane passes the selector for
+the requested `XPathVersion` (`V20` → `LEPTRIS_XPATH_20`, `V30` →
+`LEPTRIS_XPATH_30`, `V31` → `LEPTRIS_XPATH_31`) after its own lexical
+scan; `V31` keeps the full grammar and XPath 1.0 continues to use
+`leptris_xpath_eval` / `LEPTRIS_XPATH_10` unchanged. The engine gate is
+lexical too and does not track sequence-type occurrences: it rejects
+any `?` at `LEPTRIS_XPATH_20` (including a valid `xs:integer?`
+occurrence). The lane records occurrence indicators inside sequence
+types and evaluates such expressions under `LEPTRIS_XPATH_31` after
+its scanner has accepted them and rejected every construct above the
+requested level. Mixed FLWOR clauses are enforced by the lane scanner;
+runtime `map:*`/`array:*` calls are not separately rejected by either
+lexical gate (the remaining lexical boundary).
+`V20`/`V30` reject 4.0 string templates (`\`...\``) both in the lane
+scanner and in the engine gate; `V31` keeps the engine's full grammar.
 `XPath2Options::with_current_datetime` and namespaces/variables are
 passed through `leptris_xpath_eval_with_options`; `current_time` is
 Unix seconds UTC and `tz_offset_minutes` is the offset east of UTC
@@ -175,7 +254,7 @@ for UTC, `±HH:MM` otherwise).
 
 ## Value model and typed result decoding
 
-libleptris 1.10.44 exposes a typed result view
+libleptris 1.10.44+ exposes a typed result view
 (`leptris_xpath_result_item_kind` / `_item_atomic_type` /
 `_item_string` / `_item_raw`, `leptris_xpath_result_atomic_type` /
 `_is_int` / `_int_value` / `_decimal_lex`) and function-item
@@ -239,17 +318,12 @@ answer it (and answer `""` without one).
 
 ## Remaining engine boundary gaps
 
-These deltas remain in libleptris 1.10.44 / leptris 1.10.47 (tracked on
+Sequence-valued external variables (`leptris#2766`) and the
+2.0/3.0/3.1 engine grammar selectors (`leptris#2767`) are bound from
+libleptris 1.10.45 / leptris 1.10.48. These deltas remain (tracked on
 `moxml/moxml-rs#136` / `docs/xpath2.md`):
 
-1. **Sequence-valued external variables**. The engine variable set
-   exposes `leptris_xpath_variable_set_boolean/number/string` only; a
-   sequence setter needs the next leptris crate (`leptris#2766`).
-2. **2.0/3.0 engine grammar selectors**. The engine keeps only
-   `LEPTRIS_XPATH_10` and `LEPTRIS_XPATH_31`; `leptris#2767` tracks
-   versioned grammar selectors in the next crate. The lane's lexical
-   gate covers the documented construct levels meanwhile.
-3. **Map leaf typed atoms**. Scalar map values stamp numeric/boolean
+1. **Map leaf typed atoms**. Scalar map values stamp numeric/boolean
    markers, but string-class typed atoms (`xs:date`, `xs:QName`, ...)
    and `parse-json` numeric scalars are stored as bare lexical strings,
    so `map { 'd': xs:date('2020-01-02') }` decodes to `String` (the
@@ -258,14 +332,14 @@ These deltas remain in libleptris 1.10.44 / leptris 1.10.47 (tracked on
    and decode to lexical strings (the `Map` entry type is `String`, so
    the key's XSD type is not exposed separately). The engine also still
    does not escape keys containing `\x02`/`\x01`.
-4. **Numeric subtype fidelity**. `xs:integer`/`xs:decimal`/
+2. **Numeric subtype fidelity**. `xs:integer`/`xs:decimal`/
    `xs:double`/`xs:float` all map to `XPath2Item::Number(f64)` (the
    pre-existing public variant); exact integer/decimal lexical and
    `is_int` metadata are not surfaced as distinct variants.
-5. **`implicit-timezone()` result type**. The injected clock controls
+3. **`implicit-timezone()` result type**. The injected clock controls
    its value (`PT0S`, `PT2H`, ...), but the engine returns it without
    an `atomic_type` marker, so it decodes as `XPath2Item::String`.
-6. **Regex-backed functions on Windows**: the linked engine build on
+4. **Regex-backed functions on Windows**: the linked engine build on
    Windows omits its regex engine (`#686` family), so `matches`, `replace`
    and `tokenize` return a typed `Error::XPath("Regex functions unavailable
    in this platform build ...")` instead of a result; other XPath 2.0/3.1
@@ -278,7 +352,8 @@ These deltas remain in libleptris 1.10.44 / leptris 1.10.47 (tracked on
   Map, ArrayValue, Function). This Rust lane uses the engine's XPath 3.1
   evaluator and matches its function-item metadata, top-level and
   sequence-member types, sequence-valued map/array entries, typed atoms,
-  map keys, injected clock and version gates; numeric values collapse to
+  map keys, injected clock, sequence-valued external variables and
+  version gates; numeric values collapse to
   `Number(f64)` and the remaining value-model items above are the engine
   boundary delta.
 - `tests/xpath2.rs::ruby_reference_feature_rows_parity` mirrors the
