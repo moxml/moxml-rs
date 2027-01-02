@@ -459,9 +459,7 @@ impl Preprocessor {
     ) -> Result<usize, CatalogError> {
         let bytes = source.as_bytes();
         let mut cursor = skip_ws(source, pos + 3);
-        let keyword;
-        let cursor_after;
-        if bytes.get(cursor) == Some(&b'%') {
+        let (keyword, cursor_after) = if bytes.get(cursor) == Some(&b'%') {
             let mut supplied = None;
             let mut after = cursor;
             if let Some((name, end)) = pe_ref_at(source, cursor) {
@@ -472,16 +470,17 @@ impl Preprocessor {
                 }
                 after = end;
             }
-            keyword = supplied;
-            cursor_after = after;
+            (supplied, after)
         } else {
             let keyword_start = cursor;
             while cursor < bytes.len() && bytes[cursor].is_ascii_alphabetic() {
                 cursor += 1;
             }
-            keyword = Some(source[keyword_start..cursor].to_ascii_uppercase());
-            cursor_after = cursor;
-        }
+            (
+                Some(source[keyword_start..cursor].to_ascii_uppercase()),
+                cursor,
+            )
+        };
         cursor = skip_ws(source, cursor_after);
         if bytes.get(cursor) != Some(&b'[') {
             return Ok(self.skip_declaration(source, pos + 3));
@@ -505,9 +504,7 @@ impl Preprocessor {
     ) -> Result<usize, CatalogError> {
         let bytes = source.as_bytes();
         let mut cursor = skip_ws(source, pos + 3);
-        let keyword;
-        let cursor_after;
-        if bytes.get(cursor) == Some(&b'%') {
+        let (keyword, cursor_after) = if bytes.get(cursor) == Some(&b'%') {
             let mut supplied = None;
             let mut after = cursor;
             if let Some((name, end)) = pe_ref_at(source, cursor) {
@@ -522,16 +519,17 @@ impl Preprocessor {
                 }
                 after = end;
             }
-            keyword = supplied;
-            cursor_after = after;
+            (supplied, after)
         } else {
             let keyword_start = cursor;
             while cursor < bytes.len() && bytes[cursor].is_ascii_alphabetic() {
                 cursor += 1;
             }
-            keyword = Some(source[keyword_start..cursor].to_ascii_uppercase());
-            cursor_after = cursor;
-        }
+            (
+                Some(source[keyword_start..cursor].to_ascii_uppercase()),
+                cursor,
+            )
+        };
         cursor = skip_ws(source, cursor_after);
         if bytes.get(cursor) != Some(&b'[') {
             return Ok(self.skip_declaration(source, pos + 3));
