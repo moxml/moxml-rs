@@ -43,6 +43,15 @@ impl RawDoc {
             ..SerializeOptions::default()
         };
         let xml = doc.to_xml_with(&opts)?;
-        RawDoc::from_xml(&xml)
+        let raw = RawDoc::from_xml(&xml)?;
+        // Carry the arena document's base URI onto the engine document so
+        // XML Base / fn:base-uri() / fn:document-uri() (and relative
+        // result-document paths) resolve against it.
+        if let Some(uri) = doc.base_uri() {
+            if let Ok(c_uri) = CString::new(uri) {
+                unsafe { ffi::leptris_document_set_uri(raw.ptr, c_uri.as_ptr()) };
+            }
+        }
+        Ok(raw)
     }
 }

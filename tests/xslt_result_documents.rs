@@ -51,9 +51,11 @@ fn xml_declaration_follows_omit_xml_declaration() {
     style
         .apply_to_string_with_documents(&doc, &mut documents)
         .unwrap();
+    // The native engine serializer emits the declaration immediately
+    // followed by the document (no separator newline).
     assert_eq!(
         documents.get("decl.xml").map(String::as_str),
-        Some("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<x/>"),
+        Some("<?xml version=\"1.0\" encoding=\"UTF-8\"?><x/>"),
         "{documents:?}"
     );
     assert_eq!(
@@ -288,4 +290,63 @@ fn result_documents_in_inlined_include_modules_are_captured() {
         "{documents:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn result_documents_in_engine_resolved_modules_are_captured() {
+    // `Stylesheet::compile` passes no base URI/catalog, so moxml's
+    // composition does not inline the module: the engine resolves the
+    // absolute include itself and the native output-sink capture still
+    // collects result-documents in that module.
+    let dir = std::env::temp_dir().join(format!("moxml-xslt-rd-engine-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let included = dir.join("engine-inc.xsl");
+    std::fs::write(
+        &included,
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/"><out/><xsl:result-document href="engine-module.xml" omit-xml-declaration="yes"><from-engine-module/></xsl:result-document></xsl:template>
+        </xsl:stylesheet>"#,
+    )
+    .unwrap();
+    let href = included.to_string_lossy();
+    let main = format!(
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:include href="{href}"/>
+        </xsl:stylesheet>"#
+    );
+    let style = Stylesheet::compile(&main).unwrap();
+    let doc = Document::parse(b"<r/>").unwrap();
+    let mut documents = HashMap::new();
+    let output = style
+        .apply_to_string_with_documents(&doc, &mut documents)
+        .unwrap();
+    assert!(output.contains("<out"), "{output}");
+    assert_eq!(
+        documents.get("engine-module.xml").map(String::as_str),
+        Some("<from-engine-module/>"),
+        "{documents:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn native_output_properties_cdata_sections_are_applied() {
+    // The native output-sink capture applies the engine serializer's
+    // cdata-section-elements property directly.
+    let style = Stylesheet::compile(&sheet(
+        r#"<xsl:template match="/">
+          <out><xsl:result-document href="cd.xml" omit-xml-declaration="yes" cdata-section-elements="code"><code>a&lt;b</code></xsl:result-document></out>
+        </xsl:template>"#,
+    ))
+    .unwrap();
+    let doc = Document::parse(b"<r/>").unwrap();
+    let mut documents = HashMap::new();
+    style
+        .apply_to_string_with_documents(&doc, &mut documents)
+        .unwrap();
+    assert_eq!(
+        documents.get("cd.xml").map(String::as_str),
+        Some("<code><![CDATA[a<b]]></code>"),
+        "{documents:?}"
+    );
 }

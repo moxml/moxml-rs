@@ -270,6 +270,11 @@ fn build_eval_context(
         )));
     }
     let raw = RawDocument { ptr: raw_ptr, xml };
+    if let Some(uri) = doc.base_uri() {
+        if let Ok(c_uri) = CString::new(uri) {
+            unsafe { ffi::leptris_document_set_uri(raw.ptr, c_uri.as_ptr()) };
+        }
+    }
     let registration = match functions {
         Some(set) if !set.is_empty() => Some(
             FunctionRegistration::register(raw.ptr, set)
@@ -445,32 +450,85 @@ fn evaluate_inner(
     evaluate_prepared(&ctx, doc, context, expression, namespaces, variables)
 }
 
-/// Engine result before the XPath 1.0 view narrows it. The base lane
-/// reports function items as an error ("unknown XPath result type"),
-/// while the `xpath2` lane decodes the engine's function-item carrier.
-#[derive(Debug)]
-pub(crate) enum XPathEngineValue {
-    Value(XPathValue),
-    /// Raw engine function-item carrier (`\x03FRname#arity`,
-    /// `\x03FN...`, `\x03FP...` or `\x03FB...`).
-    Function(String),
+/// Clock injected into an XPath evaluation
+/// (`leptris_xpath_eval_with_options`, libleptris 1.10.44 / #2764).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct XPathEngineClock {
+    /// Seconds since 1970-01-01T00:00:00Z.
+    pub unix_seconds: i64,
+    /// Offset from UTC in minutes (e.g. 120 = +02:00).
+    pub timezone_offset_minutes: i32,
 }
 
-/// Evaluates an expression and returns the engine result with function
-/// items preserved. Used by the `xpath2` lane.
-pub(crate) fn evaluate_raw(
+/// A typed atomic item from the engine's typed result view
+/// (`leptris_xpath_result_item_*`, libleptris 1.10.44 / #2763).
+#[derive(Debug, Clone)]
+pub(crate) struct XPathEngineAtomic {
+    pub type_name: Option<String>,
+    pub lexical: Option<String>,
+    pub number_value: Option<f64>,
+    pub boolean_value: Option<bool>,
+    pub is_int: bool,
+    pub int_value: i64,
+    pub raw: Option<String>,
+}
+
+/// One declared parameter of an inline function item.
+#[derive(Debug, Clone)]
+pub(crate) struct XPathEngineParam {
+    pub name: Option<String>,
+    pub type_name: Option<String>,
+}
+
+/// Function-item introspection (`leptris_xpath_function_*`,
+/// libleptris 1.10.44 / #2763).
+#[derive(Debug, Clone)]
+pub(crate) struct XPathEngineFunctionInfo {
+    pub kind: ffi::LeptrisXPathFunctionKind,
+    pub name: Option<String>,
+    pub arity: usize,
+    pub params: Vec<XPathEngineParam>,
+    pub return_type: Option<String>,
+    pub bound_positions: Vec<usize>,
+    pub bound_values: Vec<String>,
+}
+
+/// One item decoded from the engine's typed result view.
+#[derive(Debug, Clone)]
+pub(crate) enum XPathEngineTypedItem {
+    Node(XPathNode),
+    Atomic(XPathEngineAtomic),
+    Map(String),
+    Array(String),
+    Function {
+        carrier: String,
+        info: Option<XPathEngineFunctionInfo>,
+    },
+}
+
+/// Evaluates an expression through the typed engine result view
+/// (`leptris_xpath_eval_with_options`, libleptris 1.10.44) for the
+/// `xpath2` lane. `version` is the engine language selector
+/// (`LEPTRIS_XPATH_31` for the full grammar; `xpath2` enforces the
+/// 2.0/3.0 construct levels itself).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_raw_typed(
     doc: &Document,
     context: Option<NodeId>,
     expression: &str,
     namespaces: &HashMap<String, String>,
     variables: &HashMap<String, XPathVariable>,
     functions: Option<&ExtensionFunctions>,
-) -> Result<XPathEngineValue> {
+    version: ffi::LeptrisXPathVersion,
+    clock: Option<XPathEngineClock>,
+) -> Result<Vec<XPathEngineTypedItem>> {
     if expression.trim().is_empty() {
         return Err(Error::XPath("empty expression".into()));
     }
     let ctx = build_eval_context(doc, functions)?;
-    evaluate_prepared_raw(&ctx, doc, context, expression, namespaces, variables)
+    evaluate_prepared_typed(
+        &ctx, doc, context, expression, namespaces, variables, version, clock,
+    )
 }
 
 fn evaluate_prepared(
@@ -481,10 +539,7 @@ fn evaluate_prepared(
     namespaces: &HashMap<String, String>,
     variables: &HashMap<String, XPathVariable>,
 ) -> Result<XPathValue> {
-    match evaluate_prepared_raw(ctx, doc, context, expression, namespaces, variables)? {
-        XPathEngineValue::Value(value) => Ok(value),
-        XPathEngineValue::Function(_) => Err(Error::XPath("unknown XPath result type".into())),
-    }
+    evaluate_prepared_raw(ctx, doc, context, expression, namespaces, variables)
 }
 
 fn evaluate_prepared_raw(
@@ -494,7 +549,7 @@ fn evaluate_prepared_raw(
     expression: &str,
     namespaces: &HashMap<String, String>,
     variables: &HashMap<String, XPathVariable>,
-) -> Result<XPathEngineValue> {
+) -> Result<XPathValue> {
     if expression.trim().is_empty() {
         return Err(Error::XPath("empty expression".into()));
     }
@@ -625,53 +680,346 @@ fn evaluate_prepared_raw(
     value
 }
 
+fn build_ns_set(namespaces: &HashMap<String, String>) -> Result<*mut ffi::LeptrisXPathNsSet> {
+    if namespaces.is_empty() {
+        return Ok(ptr::null_mut());
+    }
+    let set = unsafe { ffi::leptris_xpath_ns_set_new() };
+    if set.is_null() {
+        return Err(Error::XPath("failed to allocate namespace set".into()));
+    }
+    for (prefix, uri) in namespaces {
+        let p = match CString::new(prefix.as_str()) {
+            Ok(p) => p,
+            Err(_) => {
+                unsafe { ffi::leptris_xpath_ns_set_free(set) };
+                return Err(Error::XPath("NUL in namespace prefix".into()));
+            }
+        };
+        let u = match CString::new(uri.as_str()) {
+            Ok(u) => u,
+            Err(_) => {
+                unsafe { ffi::leptris_xpath_ns_set_free(set) };
+                return Err(Error::XPath("NUL in namespace URI".into()));
+            }
+        };
+        let status = unsafe { ffi::leptris_xpath_ns_set_add(set, p.as_ptr(), u.as_ptr()) };
+        if status != ffi::LEPTRIS_OK {
+            unsafe { ffi::leptris_xpath_ns_set_free(set) };
+            return Err(Error::XPath(format!(
+                "invalid namespace binding {prefix}={uri}"
+            )));
+        }
+    }
+    Ok(set)
+}
+
+fn build_var_set(
+    variables: &HashMap<String, XPathVariable>,
+) -> Result<*mut ffi::LeptrisXPathVariableSet> {
+    if variables.is_empty() {
+        return Ok(ptr::null_mut());
+    }
+    let set = unsafe { ffi::leptris_xpath_variable_set_new() };
+    if set.is_null() {
+        return Err(Error::XPath("failed to allocate variable set".into()));
+    }
+    for (name, value) in variables {
+        let n = match CString::new(name.as_str()) {
+            Ok(n) => n,
+            Err(_) => {
+                unsafe { ffi::leptris_xpath_variable_set_free(set) };
+                return Err(Error::XPath("NUL in variable name".into()));
+            }
+        };
+        let status = match value {
+            XPathVariable::Boolean(b) => unsafe {
+                ffi::leptris_xpath_variable_set_boolean(set, n.as_ptr(), *b as i32)
+            },
+            XPathVariable::Number(v) => unsafe {
+                ffi::leptris_xpath_variable_set_number(set, n.as_ptr(), *v)
+            },
+            XPathVariable::String(s) => match CString::new(s.as_str()) {
+                Ok(cs) => unsafe {
+                    ffi::leptris_xpath_variable_set_string(set, n.as_ptr(), cs.as_ptr())
+                },
+                Err(_) => {
+                    unsafe { ffi::leptris_xpath_variable_set_free(set) };
+                    return Err(Error::XPath("NUL in variable value".into()));
+                }
+            },
+        };
+        if status != ffi::LEPTRIS_OK {
+            unsafe { ffi::leptris_xpath_variable_set_free(set) };
+            return Err(Error::XPath(format!("invalid variable {name}")));
+        }
+    }
+    Ok(set)
+}
+
+unsafe fn owned_c_string(ptr: *mut std::os::raw::c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let value = ffi::cstr_to_string(ptr);
+    ffi::leptris_free_string(ptr);
+    value
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_prepared_typed(
+    ctx: &EvaluationContext,
+    doc: &Document,
+    context: Option<NodeId>,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+    variables: &HashMap<String, XPathVariable>,
+    version: ffi::LeptrisXPathVersion,
+    clock: Option<XPathEngineClock>,
+) -> Result<Vec<XPathEngineTypedItem>> {
+    if expression.trim().is_empty() {
+        return Err(Error::XPath("empty expression".into()));
+    }
+    if let Some(registration) = &ctx.registration {
+        registration.clear_errors();
+    }
+    let expr = CString::new(expression).map_err(|_| Error::XPath("NUL in expression".into()))?;
+    let mut context_elem: *mut ffi::LeptrisElement = ptr::null_mut();
+    if let Some(node) = context {
+        if let Some(raw_addr) = ctx.arena_to_raw.get(&node) {
+            let raw_node = *raw_addr as ffi::LeptrisNodeRef;
+            context_elem = unsafe { ffi::leptris_node_as_element(raw_node) };
+        }
+    }
+    let ns_set = build_ns_set(namespaces)?;
+    let var_set = match build_var_set(variables) {
+        Ok(set) => set,
+        Err(err) => {
+            if !ns_set.is_null() {
+                unsafe { ffi::leptris_xpath_ns_set_free(ns_set) };
+            }
+            return Err(err);
+        }
+    };
+    let options = clock.map(|clock| ffi::LeptrisXPathEvalOptions {
+        struct_size: std::mem::size_of::<ffi::LeptrisXPathEvalOptions>(),
+        has_clock: 1,
+        current_time: clock.unix_seconds as std::os::raw::c_longlong,
+        has_timezone: 1,
+        tz_offset_minutes: clock.timezone_offset_minutes as std::os::raw::c_int,
+        flags: 0,
+    });
+    let mut status: ffi::LeptrisStatus = ffi::LEPTRIS_OK;
+    let result = unsafe {
+        ffi::leptris_xpath_eval_with_options(
+            ctx.raw.ptr,
+            context_elem,
+            expr.as_ptr(),
+            var_set,
+            ns_set,
+            version,
+            options
+                .as_ref()
+                .map_or(ptr::null(), |options| options as *const _),
+            &mut status,
+        )
+    };
+    if !var_set.is_null() {
+        unsafe { ffi::leptris_xpath_variable_set_free(var_set) };
+    }
+    if !ns_set.is_null() {
+        unsafe { ffi::leptris_xpath_ns_set_free(ns_set) };
+    }
+    if result.is_null() {
+        if let Some(message) = ctx
+            .registration
+            .as_ref()
+            .and_then(|registration| registration.take_error())
+        {
+            return Err(Error::XPath(message));
+        }
+        let message = unsafe { ffi::doc_error_opt(ctx.raw.ptr) }
+            .unwrap_or_else(|| unsafe { ffi::last_error() });
+        return Err(Error::XPath(message));
+    }
+    let items = unsafe { read_typed_result(ctx, result, doc) };
+    unsafe { ffi::leptris_xpath_result_free(result) };
+    Ok(items)
+}
+
+unsafe fn read_typed_result(
+    ctx: &EvaluationContext,
+    result: *mut ffi::LeptrisXPathResult,
+    doc: &Document,
+) -> Vec<XPathEngineTypedItem> {
+    let result_type = ffi::leptris_xpath_result_type(result);
+    let count = ffi::leptris_xpath_result_item_count(result);
+    let mut items = Vec::with_capacity(count);
+    for index in 0..count {
+        let kind = ffi::leptris_xpath_result_item_kind(result, index);
+        let item = match kind {
+            ffi::LEPTRIS_XPATH_ITEM_NODE => {
+                XPathEngineTypedItem::Node(read_single_node(ctx, result, index, doc))
+            }
+            ffi::LEPTRIS_XPATH_ITEM_ATOMIC => {
+                let non_nodeset = index == 0
+                    && matches!(
+                        result_type,
+                        ffi::LEPTRIS_XPATH_BOOLEAN
+                            | ffi::LEPTRIS_XPATH_NUMBER
+                            | ffi::LEPTRIS_XPATH_STRING
+                    );
+                let type_name =
+                    ffi::cstr_to_string(ffi::leptris_xpath_result_item_atomic_type(result, index));
+                let lexical = owned_c_string(ffi::leptris_xpath_result_item_string(result, index));
+                let raw = ffi::cstr_to_string(ffi::leptris_xpath_result_item_raw(result, index));
+                let number_value = if non_nodeset && result_type == ffi::LEPTRIS_XPATH_NUMBER {
+                    Some(ffi::leptris_xpath_result_number(result))
+                } else {
+                    None
+                };
+                let boolean_value = if non_nodeset && result_type == ffi::LEPTRIS_XPATH_BOOLEAN {
+                    Some(ffi::leptris_xpath_result_boolean(result) != 0)
+                } else {
+                    None
+                };
+                XPathEngineTypedItem::Atomic(XPathEngineAtomic {
+                    type_name,
+                    lexical,
+                    number_value,
+                    boolean_value,
+                    is_int: non_nodeset && ffi::leptris_xpath_result_is_int(result) != 0,
+                    int_value: if non_nodeset {
+                        ffi::leptris_xpath_result_int_value(result)
+                    } else {
+                        0
+                    },
+                    raw,
+                })
+            }
+            ffi::LEPTRIS_XPATH_ITEM_MAP => XPathEngineTypedItem::Map(
+                ffi::cstr_to_string(ffi::leptris_xpath_result_item_raw(result, index))
+                    .unwrap_or_default(),
+            ),
+            ffi::LEPTRIS_XPATH_ITEM_ARRAY => XPathEngineTypedItem::Array(
+                ffi::cstr_to_string(ffi::leptris_xpath_result_item_raw(result, index))
+                    .unwrap_or_default(),
+            ),
+            ffi::LEPTRIS_XPATH_ITEM_FUNCTION => {
+                let carrier =
+                    ffi::cstr_to_string(ffi::leptris_xpath_result_item_raw(result, index))
+                        .unwrap_or_default();
+                let info = if result_type == ffi::LEPTRIS_XPATH_FUNCTION {
+                    Some(read_function_info(result))
+                } else {
+                    None
+                };
+                XPathEngineTypedItem::Function { carrier, info }
+            }
+            _ => XPathEngineTypedItem::Node(read_single_node(ctx, result, index, doc)),
+        };
+        items.push(item);
+    }
+    items
+}
+
+unsafe fn read_function_info(result: *mut ffi::LeptrisXPathResult) -> XPathEngineFunctionInfo {
+    let param_count = ffi::leptris_xpath_function_param_count(result);
+    let mut params = Vec::with_capacity(param_count);
+    for index in 0..param_count {
+        params.push(XPathEngineParam {
+            name: owned_c_string(ffi::leptris_xpath_function_param_name(result, index)),
+            type_name: owned_c_string(ffi::leptris_xpath_function_param_type(result, index)),
+        });
+    }
+    let bound_count = ffi::leptris_xpath_function_bound_count(result);
+    let mut bound_positions = Vec::with_capacity(bound_count);
+    let mut bound_values = Vec::with_capacity(bound_count);
+    for index in 0..bound_count {
+        let position = ffi::leptris_xpath_function_bound_position(result, index);
+        bound_positions.push(if position > 0 { position as usize } else { 0 });
+        bound_values.push(
+            owned_c_string(ffi::leptris_xpath_function_bound_value(result, index))
+                .unwrap_or_default(),
+        );
+    }
+    let arity = ffi::leptris_xpath_function_arity(result);
+    XPathEngineFunctionInfo {
+        kind: ffi::leptris_xpath_function_kind(result),
+        name: owned_c_string(ffi::leptris_xpath_function_name(result)),
+        arity: if arity > 0 { arity as usize } else { 0 },
+        params,
+        return_type: owned_c_string(ffi::leptris_xpath_function_return_type(result)),
+        bound_positions,
+        bound_values,
+    }
+}
+
 unsafe fn read_result(
     ctx: &EvaluationContext,
     result: *mut ffi::LeptrisXPathResult,
     doc: &Document,
-) -> Result<XPathEngineValue> {
+) -> Result<XPathValue> {
     let kind = ffi::leptris_xpath_result_type(result);
     Ok(match kind {
-        ffi::LEPTRIS_XPATH_NODESET => {
-            XPathEngineValue::Value(XPathValue::NodeSet(read_nodeset_result(ctx, result, doc)))
+        ffi::LEPTRIS_XPATH_NODESET => XPathValue::NodeSet(read_nodeset_result(ctx, result, doc)),
+        ffi::LEPTRIS_XPATH_BOOLEAN => {
+            XPathValue::Boolean(ffi::leptris_xpath_result_boolean(result) != 0)
         }
-        ffi::LEPTRIS_XPATH_BOOLEAN => XPathEngineValue::Value(XPathValue::Boolean(
-            ffi::leptris_xpath_result_boolean(result) != 0,
-        )),
-        ffi::LEPTRIS_XPATH_NUMBER => {
-            XPathEngineValue::Value(XPathValue::Number(ffi::leptris_xpath_result_number(result)))
-        }
+        ffi::LEPTRIS_XPATH_NUMBER => XPathValue::Number(ffi::leptris_xpath_result_number(result)),
         ffi::LEPTRIS_XPATH_STRING => {
             let ptr = ffi::leptris_xpath_result_string(result);
             let s = ffi::cstr_to_string(ptr).unwrap_or_default();
             if !ptr.is_null() {
                 ffi::leptris_free_string(ptr);
             }
-            XPathEngineValue::Value(XPathValue::String(s))
+            XPathValue::String(s)
         }
         ffi::LEPTRIS_XPATH_FUNCTION => {
-            // The engine carries a function item as a one-member
-            // synthetic nodeset. `node_value` keeps the full `\x03FN` /
-            // `\x03FR` carrier but strips the `\x03F` prefix of a
-            // partial-application (`\x03FP`) or builtin (`\x03FB`)
-            // carrier; restore it so the carrier decoder sees the
-            // complete marker.
-            let count = ffi::leptris_xpath_result_count(result);
-            let raw = if count > 0 {
-                ffi::cstr_to_string(ffi::leptris_xpath_result_node_value(result, 0))
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let carrier = if raw.as_bytes().first() == Some(&0x03) {
-                raw
-            } else {
-                format!("\u{3}F{raw}")
-            };
-            XPathEngineValue::Function(carrier)
+            return Err(Error::XPath("unknown XPath result type".into()));
         }
         _ => return Err(Error::XPath("unknown XPath result type".into())),
     })
+}
+
+unsafe fn read_single_node(
+    ctx: &EvaluationContext,
+    result: *mut ffi::LeptrisXPathResult,
+    index: usize,
+    doc: &Document,
+) -> XPathNode {
+    let node_ptr = ffi::leptris_xpath_result_get_node(result, index);
+    let raw_kind = ffi::leptris_xpath_result_node_kind(result, index);
+    let kind = match raw_kind {
+        ffi::LEPTRIS_XPATH_NODE_ELEMENT => XPathNodeKind::Element,
+        ffi::LEPTRIS_XPATH_NODE_ATTRIBUTE => XPathNodeKind::Attribute,
+        ffi::LEPTRIS_XPATH_NODE_TEXT => XPathNodeKind::Text,
+        _ => XPathNodeKind::Other,
+    };
+    let name = ffi::cstr_to_string(ffi::leptris_xpath_result_node_name(result, index));
+    let value = ffi::cstr_to_string(ffi::leptris_xpath_result_node_value(result, index));
+    let owner = {
+        let owner_elem = ffi::leptris_xpath_result_node_owner(result, index);
+        if owner_elem.is_null() {
+            None
+        } else {
+            let owner_node = ffi::leptris_element_as_node(owner_elem);
+            ctx.raw_to_arena.get(&(owner_node as usize)).copied()
+        }
+    };
+    let node = if node_ptr.is_null() {
+        None
+    } else {
+        ctx.raw_to_arena.get(&(node_ptr as usize)).copied()
+    };
+    let value = value.or_else(|| node.and_then(|id| doc.descendant_text(id).ok()));
+    XPathNode {
+        kind,
+        node,
+        owner,
+        name,
+        value,
+    }
 }
 
 unsafe fn read_nodeset_result(
@@ -682,38 +1030,7 @@ unsafe fn read_nodeset_result(
     let count = ffi::leptris_xpath_result_count(result);
     let mut nodes = Vec::with_capacity(count);
     for index in 0..count {
-        let node_ptr = ffi::leptris_xpath_result_get_node(result, index);
-        let raw_kind = ffi::leptris_xpath_result_node_kind(result, index);
-        let kind = match raw_kind {
-            ffi::LEPTRIS_XPATH_NODE_ELEMENT => XPathNodeKind::Element,
-            ffi::LEPTRIS_XPATH_NODE_ATTRIBUTE => XPathNodeKind::Attribute,
-            ffi::LEPTRIS_XPATH_NODE_TEXT => XPathNodeKind::Text,
-            _ => XPathNodeKind::Other,
-        };
-        let name = ffi::cstr_to_string(ffi::leptris_xpath_result_node_name(result, index));
-        let value = ffi::cstr_to_string(ffi::leptris_xpath_result_node_value(result, index));
-        let owner = {
-            let owner_elem = ffi::leptris_xpath_result_node_owner(result, index);
-            if owner_elem.is_null() {
-                None
-            } else {
-                let owner_node = ffi::leptris_element_as_node(owner_elem);
-                ctx.raw_to_arena.get(&(owner_node as usize)).copied()
-            }
-        };
-        let node = if node_ptr.is_null() {
-            None
-        } else {
-            ctx.raw_to_arena.get(&(node_ptr as usize)).copied()
-        };
-        let value = value.or_else(|| node.and_then(|id| doc.descendant_text(id).ok()));
-        nodes.push(XPathNode {
-            kind,
-            node,
-            owner,
-            name,
-            value,
-        });
+        nodes.push(read_single_node(ctx, result, index, doc));
     }
     nodes
 }

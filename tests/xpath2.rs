@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use moxml::document::Document;
 use moxml::xpath::XPathVariable;
 use moxml::xpath2::{
-    evaluate, evaluate_from, evaluate_sequence, evaluate_with_variables, XPath2Atom,
-    XPath2AtomKind, XPath2FunctionKind, XPath2Item, XPath2Result, XPathVersion,
+    evaluate, evaluate_from, evaluate_sequence, evaluate_with_options, evaluate_with_variables,
+    XPath2Atom, XPath2AtomKind, XPath2CurrentDateTime, XPath2FunctionKind, XPath2Item,
+    XPath2Options, XPath2Result, XPathVersion,
 };
 
 fn ns() -> HashMap<String, String> {
@@ -66,9 +67,9 @@ fn sequences_flwor_and_conditionals() {
     assert_eq!(
         range,
         vec![
-            XPath2Item::String("1".into()),
-            XPath2Item::String("2".into()),
-            XPath2Item::String("3".into())
+            XPath2Item::Number(1.0),
+            XPath2Item::Number(2.0),
+            XPath2Item::Number(3.0)
         ]
     );
 }
@@ -170,14 +171,14 @@ fn maps_and_arrays_decode_into_structured_items() {
             XPath2Item::Map(vec![("b".into(), XPath2Item::String("c".into()))])
         )]))
     );
-    // Lookups resolve to their single value.
+    // Lookups resolve to their single typed value.
     assert_eq!(
         evaluate(&doc, "map { 'a': 1 }?a", &ns()).unwrap(),
-        XPath2Result::Item(XPath2Item::String("1".into()))
+        XPath2Result::Item(XPath2Item::Number(1.0))
     );
     assert_eq!(
         evaluate(&doc, "array { 1, 2 }?1", &ns()).unwrap(),
-        XPath2Result::Item(XPath2Item::String("1".into()))
+        XPath2Result::Item(XPath2Item::Number(1.0))
     );
 }
 
@@ -299,7 +300,23 @@ fn function_items_decode_with_metadata() {
     assert_eq!(function.name(), Some("upper-case"));
     assert_eq!(function.arity(), 0);
     assert_eq!(function.bound_positions(), [1]);
+    assert_eq!(function.bound_values(), ["ab"]);
     assert_eq!(function.to_string(), "upper-case#0");
+
+    // Focus inline function (`fn { ... }`): one implicit parameter,
+    // exposed with no named params and arity 1.
+    let focus = evaluate(&doc, "fn { . }", &ns()).unwrap();
+    let function = focus.item().and_then(XPath2Item::as_function).unwrap();
+    assert_eq!(function.kind(), XPath2FunctionKind::Inline);
+    assert!(function.params().is_empty());
+    assert_eq!(function.arity(), 1);
+
+    // A builtin closure (`fn:parse-csv()?get`) classifies through the
+    // engine's function introspection.
+    let builtin = evaluate(&doc, "parse-csv('a,b')?get", &ns()).unwrap();
+    let function = builtin.item().and_then(XPath2Item::as_function).unwrap();
+    assert_eq!(function.kind(), XPath2FunctionKind::Builtin);
+    assert_eq!(function.arity(), 2);
 
     // Function items remain callable, including via maps and variables.
     assert_eq!(
@@ -431,14 +448,203 @@ fn map_and_array_sequences_and_typed_atoms() {
     assert_eq!(members[8], XPath2Item::String("ua".into()));
     assert_eq!(members[9], XPath2Item::Boolean(true));
 
-    // Top-level sequence members still lose their engine marker at the
-    // public result boundary (documented engine gap).
+    // Top-level sequence members keep their engine item type.
     assert_eq!(
         evaluate(&doc, "map { 'a': (1, 2) }?a", &ns()).unwrap(),
-        XPath2Result::Sequence(vec![
-            XPath2Item::String("1".into()),
-            XPath2Item::String("2".into())
-        ])
+        XPath2Result::Sequence(vec![XPath2Item::Number(1.0), XPath2Item::Number(2.0)])
+    );
+}
+
+#[test]
+fn typed_top_level_items_preserve_types_and_atoms() {
+    let doc = Document::parse(b"<r/>").unwrap();
+    let item = |expr: &str| evaluate(&doc, expr, &ns()).unwrap();
+    let atom = |kind, lexical| XPath2Item::TypedAtom(XPath2Atom::new(kind, lexical));
+
+    // Single typed atoms keep their XSD type at the public boundary.
+    assert_eq!(
+        item("xs:date('2020-01-02')"),
+        XPath2Result::Item(atom(XPath2AtomKind::Date, "2020-01-02"))
+    );
+    assert_eq!(
+        item("xs:dateTime('2020-01-02T03:04:05Z')"),
+        XPath2Result::Item(atom(XPath2AtomKind::DateTime, "2020-01-02T03:04:05Z"))
+    );
+    assert_eq!(
+        item("xs:time('03:04:05')"),
+        XPath2Result::Item(atom(XPath2AtomKind::Time, "03:04:05"))
+    );
+    assert_eq!(
+        item("xs:duration('P1Y2M')"),
+        XPath2Result::Item(atom(XPath2AtomKind::Duration, "P1Y2M"))
+    );
+    assert_eq!(
+        item("xs:yearMonthDuration('P1Y2M')"),
+        XPath2Result::Item(atom(XPath2AtomKind::Duration, "P1Y2M"))
+    );
+    assert_eq!(
+        item("xs:dayTimeDuration('P1DT2H')"),
+        XPath2Result::Item(atom(XPath2AtomKind::Duration, "P1DT2H"))
+    );
+    assert_eq!(
+        item("xs:QName('x:y')"),
+        XPath2Result::Item(atom(XPath2AtomKind::QName, "x:y"))
+    );
+    assert_eq!(
+        item("xs:hexBinary('0A')"),
+        XPath2Result::Item(atom(XPath2AtomKind::HexBinary, "0A"))
+    );
+    assert_eq!(
+        item("xs:base64Binary('QQ==')"),
+        XPath2Result::Item(atom(XPath2AtomKind::Base64Binary, "QQ=="))
+    );
+    assert_eq!(
+        XPath2AtomKind::from_type_name("xs:yearMonthDuration"),
+        Some(XPath2AtomKind::Duration)
+    );
+    assert_eq!(XPath2AtomKind::from_type_name("xs:integer"), None);
+
+    // Scalar mapping keeps the existing public variants.
+    assert_eq!(
+        item("xs:integer('42')"),
+        XPath2Result::Item(XPath2Item::Number(42.0))
+    );
+    assert_eq!(
+        item("xs:boolean('true')"),
+        XPath2Result::Item(XPath2Item::Boolean(true))
+    );
+    assert_eq!(
+        item("xs:string('s')"),
+        XPath2Result::Item(XPath2Item::String("s".into()))
+    );
+    assert_eq!(
+        item("xs:untypedAtomic('ua')"),
+        XPath2Result::Item(XPath2Item::String("ua".into()))
+    );
+
+    // Top-level sequence members retain their per-item type instead of
+    // collapsing to strings.
+    assert_eq!(
+        evaluate_sequence(
+            &doc,
+            "(1, 'x', true(), xs:date('2020-01-02'), xs:dateTime('2020-01-02T03:04:05Z'), \
+             xs:time('03:04:05'), xs:QName('x:y'), 1.5)",
+            &ns(),
+        )
+        .unwrap(),
+        vec![
+            XPath2Item::Number(1.0),
+            XPath2Item::String("x".into()),
+            XPath2Item::Boolean(true),
+            atom(XPath2AtomKind::Date, "2020-01-02"),
+            atom(XPath2AtomKind::DateTime, "2020-01-02T03:04:05Z"),
+            atom(XPath2AtomKind::Time, "03:04:05"),
+            atom(XPath2AtomKind::QName, "x:y"),
+            XPath2Item::Number(1.5),
+        ]
+    );
+
+    // Maps and arrays nested in a top-level sequence decode by kind.
+    assert_eq!(
+        evaluate_sequence(&doc, "(map { 'a': 1 }, [2, 3], 'x')", &ns()).unwrap(),
+        vec![
+            XPath2Item::Map(vec![("a".into(), XPath2Item::Number(1.0))]),
+            XPath2Item::Array(vec![XPath2Item::Number(2.0), XPath2Item::Number(3.0)]),
+            XPath2Item::String("x".into()),
+        ]
+    );
+
+    // Boolean/numeric scalar map leaves keep their carriers; string
+    // class leaves remain strings (see the map-leaf gap in docs).
+    assert_eq!(
+        item("map { 'b': true(), 'n': 2 }"),
+        XPath2Result::Item(XPath2Item::Map(vec![
+            ("b".into(), XPath2Item::Boolean(true)),
+            ("n".into(), XPath2Item::Number(2.0)),
+        ]))
+    );
+
+    // Typed map keys decode to their atomized lexical string.
+    assert_eq!(
+        item("map { 1: 'one', true(): 'yes', 'k': 'vee' }"),
+        XPath2Result::Item(XPath2Item::Map(vec![
+            ("1".into(), XPath2Item::String("one".into())),
+            ("true".into(), XPath2Item::String("yes".into())),
+            ("k".into(), XPath2Item::String("vee".into())),
+        ]))
+    );
+}
+
+#[test]
+fn injected_clock_and_implicit_timezone() {
+    let doc = Document::parse(b"<r/>").unwrap();
+    // 2024-05-06T07:08:09Z
+    let epoch = 1_714_979_289;
+    let options = XPath2Options::new().with_current_datetime(XPath2CurrentDateTime::utc(epoch));
+    assert_eq!(
+        options.current_datetime(),
+        Some(XPath2CurrentDateTime::utc(epoch))
+    );
+    let item = |expr: &str| evaluate_with_options(&doc, expr, &ns(), &options).unwrap();
+    let atom =
+        |kind, lexical| XPath2Result::Item(XPath2Item::TypedAtom(XPath2Atom::new(kind, lexical)));
+
+    assert_eq!(
+        item("current-dateTime()"),
+        atom(XPath2AtomKind::DateTime, "2024-05-06T07:08:09Z")
+    );
+    // The engine renders schemas dates/times with the timezone suffix
+    // (UTC `Z`, or the injected offset).
+    assert_eq!(
+        item("current-date()"),
+        atom(XPath2AtomKind::Date, "2024-05-06Z")
+    );
+    assert_eq!(
+        item("current-time()"),
+        atom(XPath2AtomKind::Time, "07:08:09Z")
+    );
+    assert_eq!(
+        item("string(current-dateTime())"),
+        XPath2Result::Item(XPath2Item::String("2024-05-06T07:08:09Z".into()))
+    );
+    assert_eq!(
+        item("current-dateTime() eq current-dateTime()"),
+        XPath2Result::Item(XPath2Item::Boolean(true))
+    );
+
+    // Non-UTC timezone offset: 07:08:09Z renders as 09:08:09+02:00.
+    let zoned = XPath2Options::new()
+        .with_current_datetime(XPath2CurrentDateTime::from_unix_seconds(epoch, 120));
+    assert_eq!(
+        evaluate_with_options(&doc, "current-dateTime()", &ns(), &zoned).unwrap(),
+        atom(XPath2AtomKind::DateTime, "2024-05-06T09:08:09+02:00")
+    );
+    assert_eq!(
+        evaluate_with_options(&doc, "string(implicit-timezone())", &ns(), &zoned).unwrap(),
+        XPath2Result::Item(XPath2Item::String("PT2H".into()))
+    );
+    let clock = XPath2CurrentDateTime::from_unix_seconds(epoch, -300);
+    assert_eq!(clock.unix_seconds(), epoch);
+    assert_eq!(clock.timezone_offset_minutes(), -300);
+}
+
+#[test]
+fn document_base_uri_functions_read_the_engine_document_uri() {
+    let mut doc = Document::parse(b"<r xml:base=\"sub/\"><a/></r>").unwrap();
+    doc.set_base_uri(Some("https://example.org/dir/doc.xml"));
+    let string =
+        |expr: &str| evaluate(&doc, expr, &ns()).unwrap_or_else(|error| panic!("{expr}: {error}"));
+    assert_eq!(
+        string("string(base-uri(//a))"),
+        XPath2Result::Item(XPath2Item::String("https://example.org/dir/sub/".into()))
+    );
+    assert_eq!(
+        string("string(document-uri(/))"),
+        XPath2Result::Item(XPath2Item::String("https://example.org/dir/doc.xml".into()))
+    );
+    assert_eq!(
+        string("string(static-base-uri())"),
+        XPath2Result::Item(XPath2Item::String("https://example.org/dir/doc.xml".into()))
     );
 }
 
@@ -557,10 +763,10 @@ fn capability_reports_the_xpath2_lane() {
 #[test]
 fn ruby_reference_feature_rows_parity() {
     // Mirrors XPATH2_FEATURE_ROWS in moxml-ruby's
-    // spec/consistency/xpath2_spec.rb. Expectations that differ from the
-    // Ruby exports are the documented engine boundary: top-level
-    // sequence members and single-value lookups surface as strings
-    // because the public engine accessor strips the atomic marker.
+    // spec/consistency/xpath2_spec.rb. The typed engine result view
+    // (libleptris 1.10.44) keeps sequence-member and lookup types, so
+    // the Rust lane matches the Ruby exports (numeric values collapse
+    // to `Number(f64)`).
     let doc = Document::parse(
         b"<r><a id=\"1\" n=\"10\">x1</a><a id=\"2\" n=\"20\">x2</a><b><a id=\"3\" n=\"30\">x3</a></b></r>",
     )
@@ -593,7 +799,11 @@ fn ruby_reference_feature_rows_parity() {
             "range",
             XPathVersion::V20,
             "1 to 3",
-            strings(&["1", "2", "3"]),
+            sequence(vec![
+                XPath2Item::Number(1.0),
+                XPath2Item::Number(2.0),
+                XPath2Item::Number(3.0),
+            ]),
         ),
         (
             "for expression",
@@ -683,7 +893,7 @@ fn ruby_reference_feature_rows_parity() {
             "map lookup",
             XPathVersion::V31,
             "map:get(map { 'a': 1 }, 'a')",
-            item(XPath2Item::String("1".into())),
+            item(XPath2Item::Number(1.0)),
         ),
         (
             "map size",
@@ -698,7 +908,7 @@ fn ruby_reference_feature_rows_parity() {
             // as an XPath filter over the single array item (empty),
             // while `array:get`/`?2`/`(2)` select the member.
             "array:get([10, 20], 2)",
-            item(XPath2Item::String("20".into())),
+            item(XPath2Item::Number(20.0)),
         ),
         (
             "array size",
@@ -728,7 +938,7 @@ fn ruby_reference_feature_rows_parity() {
             "simple map",
             XPathVersion::V31,
             "(1, 2) ! (. * 2)",
-            strings(&["2", "4"]),
+            sequence(vec![XPath2Item::Number(2.0), XPath2Item::Number(4.0)]),
         ),
     ];
     #[cfg(not(windows))]
