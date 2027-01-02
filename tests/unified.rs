@@ -1071,10 +1071,7 @@ fn raw_toml_numbers_project_to_numeric_or_string_values() {
             "big".to_string(),
             Value::RawNumber("900719925474099312345678901234567890".to_string()),
         ),
-        (
-            "dec".to_string(),
-            Value::RawNumber("0.15e1".to_string()),
-        ),
+        ("dec".to_string(), Value::RawNumber("0.15e1".to_string())),
         (
             "hex".to_string(),
             Value::RawNumber("0xdead_beef".to_string()),
