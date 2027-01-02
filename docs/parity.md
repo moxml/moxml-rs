@@ -229,13 +229,6 @@ Ordered by parity impact (all tracked as focused issues):
    and XInclude; host `ResourceLoader`, `Preprocessor` and `Composition`
    are exposed (see `docs/catalog-xinclude.md`). Remaining difference:
    transform-time `document()` does not consult the catalog.
-6. **Validation facade/SARIF (`#130` audit note)** — CLI + MCP SARIF exist;
-   public `Validation::Result`/SARIF renderer parity and `--sarif` CLI flag
-   would complete the Ruby `Moxml::Validation` surface.
-5. **Catalog integration/loader (`#140`)** — wire `moxml::catalog` into XSD
-   includes/imports, XSLT include/import and external DTD/entity resolution
-   (Ruby accepts `catalog:` on those faces); host resource loader for remote
-   reads; XInclude activation/policy integration.
 6. **Validation facade/SARIF** — delivered: public `moxml::validation`
    facade (`Report`/`Finding`, JSON/SARIF/text renderers) and CLI `--sarif`
    match `Moxml::Validation` (`tests/validation_sarif.rs`).
