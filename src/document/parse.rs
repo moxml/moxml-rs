@@ -17,6 +17,7 @@ use super::{
     EntityMode, Node, NodeId, ParseConfig, ParseDiagnostic, ParserPolicy, QName,
     ReferenceDecodingOptions, SourceSpan, TextReferenceRecovery, XMLNS_NS, XML_NS,
 };
+use crate::catalog::{Preprocessor, Resolver};
 
 const MAX_ENTITY_NESTING: usize = 16;
 
@@ -61,14 +62,116 @@ fn parse_with_config_at_depth(
     expansion_budget: Rc<Cell<usize>>,
 ) -> Result<Document> {
     let policy = config.to_policy();
-    parse_inner_with_context(
-        xml,
+    // Catalog-driven external DTD/entity resolution runs before the
+    // parser only on the top-level document, only when DOCTYPE is
+    // allowed, and never under the untrusted-document profile. The safe
+    // default (`allow_doctype = false`) therefore rejects a DOCTYPE
+    // before anything could be fetched.
+    let preprocessed: Option<Vec<u8>> =
+        if fragment_depth == 0 && config.allow_doctype && config.resolve_external_requested() {
+            let resolver = config
+                .catalog
+                .clone()
+                .unwrap_or_else(|| Resolver::with_catalogs(Vec::<String>::new()));
+            // A resolver built under a parse policy (the untrusted-document
+            // posture) keeps catalogs and external resolution inert.
+            if resolver.disabled() {
+                None
+            } else {
+                let decoded = decode_xml_bytes(xml)?;
+                let processed = Preprocessor::new(resolver)
+                    .process(decoded.as_ref(), config.base_uri.as_deref())?;
+                if processed != decoded.as_ref() {
+                    let source = rewrite_declared_encoding_utf8(&processed);
+                    Some(source.into_bytes())
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+    let input = preprocessed.as_deref().unwrap_or(xml);
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut doc = parse_inner_with_context(
+        input,
         &policy,
         ReferenceDecodingOptions::default(),
         config,
         fragment_depth,
         expansion_budget,
-    )
+    )?;
+    if fragment_depth == 0 && config.xinclude && !config.untrusted_profile {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::xinclude::{self, XIncludeOptions};
+            let mut options = XIncludeOptions::new();
+            if let Some(resolver) = &config.catalog {
+                options = options.with_resolver(resolver.clone());
+            }
+            if let Some(base_uri) = &config.base_uri {
+                options = options.with_base_uri(base_uri.clone());
+            }
+            xinclude::process_with_options(&mut doc, &options)
+                .map_err(|error| Error::XInclude(error.to_string()))?;
+        }
+    }
+    Ok(doc)
+}
+
+/// Rewrites the XML declaration's `encoding` to UTF-8 when the
+/// preprocessor has produced new text from a decoded source: the
+/// preprocessed bytes are UTF-8 even when the input declared another
+/// encoding.
+fn rewrite_declared_encoding_utf8(source: &str) -> String {
+    let bom_len = if source.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let rest = &source[bom_len..];
+    if !rest.starts_with("<?xml") {
+        return source.to_string();
+    }
+    let Some(end_index) = rest.find("?>") else {
+        return source.to_string();
+    };
+    let declaration = &rest[..end_index];
+    let Some(encoding_index) = declaration.find("encoding") else {
+        return source.to_string();
+    };
+    let mut cursor = encoding_index + "encoding".len();
+    let bytes = declaration.as_bytes();
+    while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t' | b'\r' | b'\n') {
+        cursor += 1;
+    }
+    if bytes.get(cursor) != Some(&b'=') {
+        return source.to_string();
+    }
+    cursor += 1;
+    while cursor < bytes.len() && matches!(bytes[cursor], b' ' | b'\t' | b'\r' | b'\n') {
+        cursor += 1;
+    }
+    let Some(&quote) = bytes.get(cursor) else {
+        return source.to_string();
+    };
+    if quote != b'"' && quote != b'\'' {
+        return source.to_string();
+    }
+    let value_start = cursor + 1;
+    let Some(close_rel) = declaration[value_start..].find(quote as char) else {
+        return source.to_string();
+    };
+    let value_end = value_start + close_rel;
+    if &declaration[value_start..value_end] == "UTF-8" {
+        return source.to_string();
+    }
+    let mut rewritten = String::with_capacity(source.len());
+    rewritten.push_str(&source[..bom_len]);
+    rewritten.push_str(&rest[..value_start]);
+    rewritten.push_str("UTF-8");
+    rewritten.push_str(&rest[value_end..]);
+    rewritten
 }
 
 /// Decodes an XML entity byte stream to UTF-8: BOM/sniffed UTF-16,

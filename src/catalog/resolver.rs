@@ -17,7 +17,7 @@ use super::{env_catalog_list, CatalogError, CatalogErrorReason};
 pub const MAX_DELEGATION_DEPTH: i32 = 16;
 const NETWORK_SCHEMES: [&str; 2] = ["http", "https"];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CatalogLocation {
     Location(String),
     Preloaded(Arc<CatalogDocument>),
@@ -80,6 +80,12 @@ fn file_fingerprint(location: &str) -> Option<FileFingerprint> {
     })
 }
 
+/// A host-supplied remote resource loader: receives an `http`/`https`
+/// location and returns its bytes, or a [`CatalogError`]. Used by
+/// [`Resolver::with_resource_loader`].
+pub type ResourceLoader =
+    Arc<dyn Fn(&str) -> Result<Vec<u8>, CatalogError> + Send + Sync + 'static>;
+
 /// OASIS XML Catalogs 1.1 resolver.
 #[derive(Clone)]
 pub struct Resolver {
@@ -89,7 +95,26 @@ pub struct Resolver {
     allow_local_files: bool,
     disabled: bool,
     cache: bool,
+    resource_loader: Option<ResourceLoader>,
 }
+
+impl PartialEq for Resolver {
+    fn eq(&self, other: &Self) -> bool {
+        self.locations == other.locations
+            && self.prefer == other.prefer
+            && self.no_network == other.no_network
+            && self.allow_local_files == other.allow_local_files
+            && self.disabled == other.disabled
+            && self.cache == other.cache
+            && match (&self.resource_loader, &other.resource_loader) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+}
+
+impl Eq for Resolver {}
 
 impl Default for Resolver {
     fn default() -> Resolver {
@@ -106,6 +131,7 @@ impl std::fmt::Debug for Resolver {
             .field("allow_local_files", &self.allow_local_files)
             .field("disabled", &self.disabled)
             .field("cache", &self.cache)
+            .field("resource_loader", &self.resource_loader.is_some())
             .finish()
     }
 }
@@ -146,6 +172,7 @@ impl Resolver {
             allow_local_files: true,
             disabled: false,
             cache: true,
+            resource_loader: None,
         }
     }
 
@@ -180,6 +207,30 @@ impl Resolver {
     pub fn with_cache(mut self, cache: bool) -> Resolver {
         self.cache = cache;
         self
+    }
+
+    /// Supplies the host resource loader used for remote (`http`/`https`)
+    /// reads when `no_network` is false.
+    ///
+    /// moxml-rs ships no HTTP client. With the default `no_network = true`
+    /// remote reads are refused with `NetworkDisabled` and the loader is
+    /// never called; with `with_no_network(false)` remote reads are handed
+    /// to this loader, and without a loader they return `UnsupportedScheme`
+    /// telling the host to supply the resource. The loader receives the
+    /// full remote URI and returns its bytes (or a typed
+    /// [`CatalogError`]); a panic is contained and reported as
+    /// `ResourceError`.
+    pub fn with_resource_loader<F>(mut self, loader: F) -> Resolver
+    where
+        F: Fn(&str) -> Result<Vec<u8>, CatalogError> + Send + Sync + 'static,
+    {
+        self.resource_loader = Some(Arc::new(loader));
+        self
+    }
+
+    /// Whether a host resource loader is configured.
+    pub fn has_resource_loader(&self) -> bool {
+        self.resource_loader.is_some()
     }
 
     /// Applies a parse policy: any policy disables catalogs and forces
@@ -439,14 +490,29 @@ impl Resolver {
             )
             .with_uri(location));
         }
-        Err(CatalogError::new(
-            CatalogErrorReason::UnsupportedScheme,
-            format!(
-                "remote fetching is not bundled in moxml-rs; supply the resource \
-                 for {location} from the host"
-            ),
-        )
-        .with_uri(location))
+        let Some(loader) = self.resource_loader.as_ref() else {
+            return Err(CatalogError::new(
+                CatalogErrorReason::UnsupportedScheme,
+                format!(
+                    "remote fetching is not bundled in moxml-rs; supply the resource \
+                     for {location} from the host"
+                ),
+            )
+            .with_uri(location));
+        };
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loader(location))) {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(err)) => Err(if err.uri().is_none() {
+                err.with_uri(location)
+            } else {
+                err
+            }),
+            Err(_) => Err(CatalogError::new(
+                CatalogErrorReason::ResourceError,
+                format!("resource loader panicked for {location}"),
+            )
+            .with_uri(location)),
+        }
     }
 
     fn read_file_bytes(&self, location: &str) -> Result<Vec<u8>, CatalogError> {
