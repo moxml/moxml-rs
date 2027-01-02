@@ -75,15 +75,15 @@ Examples:
   cat doc.xml | moxml xpath '//title/text()' -
 ";
 
-pub const VALIDATE_USAGE: &str = "Usage: moxml validate <file|-> (--xsd <schema> | --relaxng <schema> | --schematron <schema>) [--phase <phase>] [--json]";
+pub const VALIDATE_USAGE: &str = "Usage: moxml validate <file|-> (--xsd <schema> | --relaxng <schema> | --schematron <schema>) [--phase <phase>] [--json | --sarif]";
 
 pub const VALIDATE_HELP: &str = "\
 Validate a document against an XSD, RELAX NG or Schematron schema.
 
 Usage:
-  moxml validate <file|-> --xsd <schema> [--json]
-  moxml validate <file|-> --relaxng <schema> [--json]
-  moxml validate <file|-> --schematron <schema> [--phase <phase>] [--json]
+  moxml validate <file|-> --xsd <schema> [--json | --sarif]
+  moxml validate <file|-> --relaxng <schema> [--json | --sarif]
+  moxml validate <file|-> --schematron <schema> [--phase <phase>] [--json | --sarif]
 
 Arguments:
   <file|->            XML file, or `-` to read standard input
@@ -95,6 +95,7 @@ Options:
   --phase <phase>      Schematron phase id (`#DEFAULT` or `#ALL` accepted;
                        requires --schematron)
   --json               Print the result as JSON
+  --sarif              Print the result as a SARIF 2.1.0 log
   -h, --help           Show this help
 
 When several schema options are given the document is validated against
@@ -107,17 +108,23 @@ For Schematron, failed `sch:assert` assertions fail validation; fired
 
 Output:
   Human-readable: one line per finding (<validator>: <message> ...),
-  or `valid` when there are no failing findings.
+  or `valid` when there are no findings.
 
   With --json:
     {\"file\": \"...\", \"valid\": true,
-     \"findings\": [{\"validator\": \"xsd\"|\"relaxng\"|\"schematron\",
+     \"findings\": [{\"validator\": \"parse\"|\"xsd\"|\"relaxng\"|\"schematron\",
+                   \"severity\": \"error\"|\"warning\"|\"note\",
                    \"message\": \"...\",
                    \"path\": null|\"...\", \"line\": null|1, \"column\": null|2,
                    ...}]}
   Schematron findings additionally carry \"kind\" (\"failed-assert\" or
   \"successful-report\"), and when declared in the schema \"pattern\",
-  \"rule\", \"assertion\" and \"test\".
+  \"rule\", \"assertion\", \"id\", \"role\", \"flag\" and \"test\".
+  An XML parse failure is reported as a \"parse\" finding with kind
+  \"parse-error\" (and the document is invalid).
+
+  With --sarif: a SARIF 2.1.0 log with one rule per finding family/id
+  and a result per finding, matching `Moxml::Validation.sarif`.
 ";
 
 pub const C14N_USAGE: &str = "Usage: moxml c14n <file|-> [--with-comments] [--exclusive]";

@@ -407,13 +407,17 @@ fn validate_schematron_assertions_reports_and_phases() {
     assert_eq!(value["valid"], false);
     let findings = value["findings"].as_array().unwrap();
     assert_eq!(findings.len(), 3);
-    let first = &findings[0];
+    let first = findings
+        .iter()
+        .find(|finding| finding["message"] == "duplicate id a")
+        .expect("duplicate id finding");
     assert_eq!(first["validator"], "schematron");
     assert_eq!(first["kind"], "failed-assert");
-    assert_eq!(first["message"], "duplicate id a");
+    assert_eq!(first["severity"], "error");
     assert_eq!(first["pattern"], "ids");
     assert_eq!(first["rule"], "item-rule");
     assert_eq!(first["assertion"], "id-unique");
+    assert_eq!(first["id"], "id-unique");
     assert_eq!(first["test"], "count(//*[@id = $id]) = 1");
     assert_eq!(first["path"], "/root[1]/item[1]");
     assert!(first["line"].is_number());
@@ -561,7 +565,53 @@ fn validate_usage_and_combined_validators() {
     let broken = write_file("validate_broken.xml", "<root>");
     let bad_document = run(&["validate", path_str(&broken), "--xsd", path_str(&xsd)]);
     assert_eq!(bad_document.status.code(), Some(1));
-    assert!(stderr(&bad_document).contains("cannot parse"));
+    let text = stdout(&bad_document);
+    assert!(text.contains("parse:"), "{text}");
+
+    let bad_document_json = run(&[
+        "validate",
+        path_str(&broken),
+        "--xsd",
+        path_str(&xsd),
+        "--json",
+    ]);
+    assert_eq!(bad_document_json.status.code(), Some(1));
+    let value = json_stdout(&bad_document_json);
+    assert_eq!(value["valid"], false);
+    assert_eq!(value["findings"][0]["validator"], "parse");
+    assert_eq!(value["findings"][0]["kind"], "parse-error");
+}
+
+#[test]
+fn validate_sarif_output() {
+    let xsd = write_file("sarif.xsd", XSD);
+    let bad = write_file("sarif_bad.xml", r#"<root><item/></root>"#);
+    let output = run(&[
+        "validate",
+        path_str(&bad),
+        "--xsd",
+        path_str(&xsd),
+        "--sarif",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let value = json_stdout(&output);
+    assert_eq!(value["version"], "2.1.0");
+    assert_eq!(
+        value["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
+    let run = &value["runs"][0];
+    assert_eq!(run["tool"]["driver"]["name"], "moxml-validate");
+    let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
+    assert!(rules.iter().any(|rule| rule["id"] == "xsd"));
+    let results = run["results"].as_array().unwrap();
+    assert!(!results.is_empty());
+    assert_eq!(results[0]["ruleId"], "xsd");
+    assert_eq!(results[0]["level"], "error");
+    assert_eq!(
+        results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        path_str(&bad)
+    );
 }
 
 #[test]
