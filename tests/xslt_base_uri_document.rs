@@ -206,6 +206,13 @@ fn relative_document_resolves_against_base_uri_and_decodes_file_uri() {
     let main_path = dir.path("styles/main.xsl");
     let main_path_str = main_path.to_string_lossy().into_owned();
     let main_uri = URIUtils::path_to_file_uri(&main_path_str);
+    // libleptris 1.10.44 (#2762) strips `file://` textually in
+    // xslt_resolve_uri: on Windows `file:///C:/...` becomes `/C:/...`,
+    // which the engine's file loader cannot open. Relative hrefs against
+    // a filesystem-path base URI, absolute paths and `document('')` work
+    // on every platform; file:// base and href resolution is pinned as
+    // supported on non-Windows (engine Windows limitation, docs/xslt.md).
+    let file_uri_base_resolves = !cfg!(windows);
     for (label, base_uri) in [
         ("path", main_path_str.as_str()),
         ("file URI", main_uri.as_str()),
@@ -214,22 +221,26 @@ fn relative_document_resolves_against_base_uri_and_decodes_file_uri() {
         let sheet = Stylesheet::compile_with_options(&main_src, &options).unwrap();
         let doc = Document::parse(b"<root/>").unwrap();
         let output = sheet.apply_to_string(&doc).unwrap();
+        let relative = if label == "file URI" && !file_uri_base_resolves {
+            0
+        } else {
+            2
+        };
+        let file_uri = if cfg!(windows) { 0 } else { 2 };
         assert!(output.contains("<abs>2</abs>"), "{label}: {output}");
-        // libleptris 1.10.44 (#2762) resolves relative document() hrefs
-        // against the stylesheet base URI and decodes file:// URIs.
         // Catalog URI resolution is still not routed through the catalog
         // resolver, so the urn: lookup stays empty.
         assert!(
-            output.contains("<relative>2</relative>"),
+            output.contains(&format!("<relative>{relative}</relative>")),
             "{label}: {output}"
         );
         assert!(
-            output.contains("<parent-relative>2</parent-relative>"),
+            output.contains(&format!("<parent-relative>{relative}</parent-relative>")),
             "{label}: {output}"
         );
         assert!(output.contains("<catalog>0</catalog>"), "{label}: {output}");
         assert!(
-            output.contains("<file-uri>2</file-uri>"),
+            output.contains(&format!("<file-uri>{file_uri}</file-uri>")),
             "{label}: {output}"
         );
         assert!(output.contains("<self>1</self>"), "{label}: {output}");
