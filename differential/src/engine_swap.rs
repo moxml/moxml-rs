@@ -162,6 +162,8 @@ pub fn error_class(error: &MoxmlError) -> &'static str {
         MoxmlError::RelaxNg(_) => "relaxng",
         MoxmlError::Schematron(_) => "schematron",
         MoxmlError::Engine(_) => "engine",
+        MoxmlError::Catalog(_) => "catalog",
+        MoxmlError::XInclude(_) => "xinclude",
     }
 }
 
