@@ -7,6 +7,7 @@ pub mod context_policy;
 mod key;
 pub(crate) mod model;
 pub mod pq;
+pub mod xades;
 
 pub use key::{EcdsaCurve, EcdsaMaterial, Key};
 pub use model::*;

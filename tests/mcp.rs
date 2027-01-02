@@ -771,7 +771,7 @@ fn capabilities_report_supported_and_unsupported_surfaces() {
     assert_eq!(caps["validators"]["relaxng"], true);
     assert_eq!(caps["validators"]["schematron"], true);
     assert_eq!(caps["validators"]["dtd"], false);
-    assert_eq!(caps["features"]["xades"], false);
+    assert_eq!(caps["features"]["xades"], true);
     assert_eq!(caps["features"]["merge"], false);
     assert_eq!(caps["features"]["schema_oracle"], json!(["xsd"]));
     assert_eq!(

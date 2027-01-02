@@ -80,7 +80,7 @@ pub fn list() -> Vec<Value> {
             "Capabilities",
             "Report the server version, tool schema version, supported protocol revisions, \
              available validators/transforms and explicit unsupported features (DTD validation, \
-             XAdES, merge).",
+             merge).",
             json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
@@ -198,7 +198,8 @@ pub fn list() -> Vec<Value> {
             "sign_xml",
             "Sign XML (XMLDSig)",
             "Sign an XML document with XML Signature (XMLDSig) using an explicit PEM key and \
-             attach the ds:Signature to the root. XAdES is not available in moxml-rs.",
+             attach the ds:Signature to the root. XAdES baseline signing is available through the \
+             Rust library (moxml::signature::xades), not this tool.",
             json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
@@ -252,8 +253,9 @@ pub fn list() -> Vec<Value> {
             "verify_signature",
             "Verify XML Signature",
             "Verify XMLDSig signatures in an XML document using an optional PEM key (or \
-             embedded KeyInfo). Reports coverage and per-reference digest status. XAdES is not \
-             available in moxml-rs.",
+             embedded KeyInfo). Reports coverage and per-reference digest status. XAdES baseline \
+             verification is available through the Rust library (moxml::signature::xades), \
+             not this tool.",
             json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
@@ -532,7 +534,7 @@ fn tool_capabilities(args: &Map<String, Value>) -> Result<Value, ToolError> {
     validators.insert("dtd".to_string(), json!(false));
     let mut features = Map::new();
     features.insert("signature".to_string(), json!(true));
-    features.insert("xades".to_string(), json!(false));
+    features.insert("xades".to_string(), json!(true));
     features.insert("merge".to_string(), json!(false));
     features.insert("spans".to_string(), json!(true));
     features.insert("schema_oracle".to_string(), json!(["xsd"]));

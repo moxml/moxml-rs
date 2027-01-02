@@ -294,8 +294,8 @@ Options:
 
 Safety: XML parsing rejects DOCTYPE by default; external entities and
 network resolution are always refused. Tools never write to the
-filesystem or network. DTD validation, XAdES and merge are not
-supported by this server and are reported explicitly.
+filesystem or network. DTD validation and merge are not supported by
+this server and are reported explicitly.
 
 Client configuration examples and agent recipes are in docs/mcp.md.
 ";

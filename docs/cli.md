@@ -427,5 +427,6 @@ validation (JSON findings plus a SARIF 2.1.0 log), XPath, XSLT, C14N,
 structural diff, XMLDSig sign/verify, an XSD schema oracle and a
 capability report. See [docs/mcp.md](mcp.md) for tool schemas, client
 configuration, safety defaults, the validate → explain → patch →
-revalidate recipe and explicit limitations (DTD validation, XAdES and
-merge are unsupported by moxml-rs and reported as such).
+revalidate recipe and explicit limitations (DTD validation and merge
+are unsupported by moxml-rs and reported as such; XAdES baseline
+profiles are available in the Rust library, `moxml::signature::xades`).
