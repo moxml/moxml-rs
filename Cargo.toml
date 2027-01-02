@@ -3,6 +3,8 @@ name = "moxml"
 version = "0.1.31"
 edition = "2021"
 rust-version = "1.87"
+# MSRV-aware dependency resolution (Rust 1.85+ resolves MSRV-compatible crate versions).
+resolver = "3"
 description = "The moxml processing model — Rust implementation and full interface for leptris-rs, yeptris-rs and teptris-rs"
 license = "MIT"
 repository = "https://github.com/moxml/moxml-rs"
@@ -33,10 +35,16 @@ sha2 = { version = "0.10", features = ["oid"] }
 base64 = "0.22"
 dsa = "0.6"
 hmac = "0.12"
-p256 = { version = "0.13", features = ["ecdsa", "digest", "pem"] }
-p384 = { version = "0.13", features = ["ecdsa", "digest", "pem"] }
-p521 = { version = "0.13", features = ["ecdsa", "digest", "pem"] }
+p256 = { version = "0.13", features = ["ecdsa", "digest", "pem", "ecdh"] }
+p384 = { version = "0.13", features = ["ecdsa", "digest", "pem", "ecdh"] }
+p521 = { version = "0.13", features = ["ecdsa", "digest", "pem", "ecdh"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
+# XML Encryption 1.1 content ciphers, key wrap, ECDH-ES and ML-KEM (#137)
+aes = "0.9.2"
+aes-gcm = "0.11"
+cbc = "0.2"
+getrandom = "0.4"
+ml-kem = { version = "0.3.3", features = ["pkcs8"] }
 rsa-sha1 = { package = "sha1", version = "0.11", features = ["oid"] }
 sha1 = { version = "0.10", features = ["oid"] }
 sha3 = "0.11"

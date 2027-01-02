@@ -28,11 +28,12 @@ Parity PRs opened for this audit:
 | `moxml/moxml-rs#132` | schema-aware XSLT 3.0, XSLT 3.0 streaming mode, `apply`/`apply_with_params` aliases, XSLT capability report |
 | `moxml/moxml-rs#135` | moxml::xpath2 lane (XPath 2.0/3.1) and xpath2: true capability |
 | `moxml/moxml-rs#141` | this parity audit document |
-| `moxml/moxml-rs#142` | XML Encryption 1.1 model/parser/serializer + RSA-OAEP/RSAES-PKCS1-v1_5 key transport (existing `rsa` 0.10 dependency only; AES/ECDH/KW/ML-KEM arms blocked, #137) |
+| `moxml/moxml-rs#142` | XML Encryption 1.1 model/parser/serializer + RSA-OAEP/RSAES-PKCS1-v1_5 key transport (existing `rsa` 0.10 dependency only) |
+| `moxml/moxml-rs#137` | XML Encryption 1.1 completion: AES-GCM/CBC content ciphers, AES KeyWrap, ECDH-ES/ConcatKDF, direct ML-KEM, CipherReference, element in-place encrypt/decrypt, `EncryptOptions`/`DecryptOptions` facade (new deps: `aes`, `aes-gcm`, `cbc`, `ml-kem`, `getrandom`, `ecdh` feature on `p256`/`p384`/`p521`) |
 
 Follow-up issues for the remaining deltas: `#136` (XPath2 typed values),
-`#137` (XML Encryption 1.1 blocked arms), `#138` (XAdES), `#139` (XSLT
-surface completion), `#140` (catalog integration/loader).
+`#138` (XAdES), `#139` (XSLT surface completion), `#140` (catalog
+integration/loader). `#137` (XML Encryption 1.1 completion) has landed.
 
 ### XPath2 / XSLT2 lane design context (`#897`)
 
@@ -137,7 +138,7 @@ remaining gap:
 |---|---|---|---|
 | `Signature` model/parser/serializer/signer/verifier (xmldsig-core 1.1), algorithms (RSA PKCS#1/PSS, HMAC, ECDSA, DSA, EdDSA, PQ ML-DSA/SLH-DSA, SHA-1/2/3), `ContextPolicy`, `KeyExtractor`, `KeyInfoBuilder`, `TransformPipeline`, verification results | `signature::{sign, verify*, SignOptions, VerificationResult, SingleVerificationResult, ReferenceResult, VerificationCode, Coverage, Key, EcdsaCurve, EcdsaMaterial, KeyInfo, ...}`, `signature::pq`, `signature::context_policy` | present | Rust adds hardened transform allowlist, ambiguous-ID rejection, coverage/wrapping policy; 24 OR13 classical vectors + PQ tests. |
 | `Signature::XAdES` (B-B, B-T, B-LT, B-LTA, `RenewedDigestsV2`, timestamp tokens, renewal) | `signature::xades::{sign, verify, verify_with_key_map, SignOptions, VerifyOptions, SigningResult, VerificationResult, TimestampToken, X509Certificate, Profile, QualifyingProperties, Parser, Serializer, renew_digests, verify_renewed_digests, RenewedDigestsV2, DetachedResolver, FnResolver, XadesError}` (#138) | present | Full model/parser/serializer/signer/verifier and profile detection over the existing signature/c14n faces, offline only with caller-supplied RFC 3161 tokens, CRLs/OCSP responses and certificates; `RenewedDigestsV2` emitted in the XAdES 1.4.1 namespace. Differences: Ed25519/Ed448 signature methods remain outside the classical XMLDSig table (#96); X.509/CRL/OCSP DER is validated structurally without chain/signature verification (offline caller-trust model); TSA CMS signatures verified for RSA PKCS#1 v1.5 and ECDSA. CLI/MCP `sign_xml`/`verify_signature` stay XMLDSig; MCP `features.xades` now `true`. Tests: `tests/xades.rs` (49, including moxml-ruby cross-runtime fixtures) + `tests/xades_renewal.rs` (8). |
-| `Encryption` (W3C XML Encryption 1.1: AES-GCM/CBC, RSA-OAEP/PKCS1v15, ECDH-ES/ConcatKDF/AES-KW, ML-KEM, model/parser/serializer/encrypt/decrypt/decrypt_key) | `encryption::{EncryptedData, EncryptedKey, EncryptedType, EncryptionMethod, CipherReference, KeyInfo, ReferenceList, AgreementMethod, KeyDerivationMethod, ConcatKdfParams, parse*, serialize*, wrap_key*, unwrap_key, encrypt_key*, decrypt_key*, algorithm_uri, alias_uri}` (PR #142) | partial | Landed without new dependencies: full model/parser/serializer for `xenc:EncryptedData`/`EncryptedKey`/`CipherReference`/`KeyInfo`/`AgreementMethod`/`ConcatKDFParams`, algorithm URI/alias table, RSA-OAEP (`rsa-oaep-mgf1p`, `rsa-oaep` with DigestMethod/MGF/OAEPparams) and RSAES-PKCS1-v1_5 key transport using existing `rsa` 0.10 (`wrap_key`/`unwrap_key`, `encrypt_key`/`decrypt_key`; OAEP labels/MGF mismatch via caller-RNG API). Blocked on owner-gated dependency approval (#137): AES-GCM/CBC content ciphers (`aes`/`aes-gcm`/`cbc`), AES KeyWrap (`aes`), ECDH-ES (`ecdh` feature on p256/p384/p521), ML-KEM (`ml-kem`), and the `EncryptedData` content encrypt/decrypt facade — typed `EncryptionError::Unsupported` names the blocker. RSAES-PKCS1-v1_5 wrong-key unwrap follows `rsa` 0.10 implicit rejection (documented in `docs/encryption.md`). |
+| `Encryption` (W3C XML Encryption 1.1: AES-GCM/CBC, RSA-OAEP/PKCS1v15, ECDH-ES/ConcatKDF/AES-KW, ML-KEM, model/parser/serializer/encrypt/decrypt/decrypt_key, CipherReference, element encrypt/decrypt) | `encryption::{encrypt, encrypt_with_rng, encrypt_element, encrypt_element_with_rng, decrypt, decrypt_document, decrypt_model, decrypt_element, decrypt_key*, wrap_key*, unwrap_key, encrypt_key*, encrypt_content*, decrypt_content, EncryptOptions, DecryptOptions, DecryptedElement, EncryptionModel, serialize, to_xml, parse*, serialize*, algorithm_uri, alias_uri, is_content_cipher_uri, EncryptedData, EncryptedKey, EncryptedType, EncryptionMethod, CipherReference, KeyInfo, ReferenceList, AgreementMethod, KeyDerivationMethod, ConcatKdfParams, CiphertextCallback, CipherReferenceResolver}`, `encryption::algorithms::{aes_gcm, aes_cbc, aes_key_wrap, concat_kdf, ecdh_es, ml_kem::{MlKemParam, ...}}` (PR #142 + #137) | present | Full W3C XML Encryption 1.1 parity with moxml-ruby: model/parser/serializer; AES-128/192/256-GCM and -CBC (XML Encryption padding, explicit IV/RNG hooks, NIST vectors); AES KeyWrap (RFC 3394 vectors); RSA-OAEP (`rsa-oaep-mgf1p`, `rsa-oaep` with `ds:DigestMethod`/`xenc11:MGF`/`xenc:OAEPparams` label) and RSAES-PKCS1-v1_5; ECDH-ES + ConcatKDF + AES KeyWrap over P-256/P-384/P-521 with `xenc:AgreementMethod`/`OriginatorKeyInfo`/`ConcatKDFParams`; direct ML-KEM-512/768/1024 key transport (`ml-kem` + `pkcs8`, `Key::MlKem`, OR13 deterministic vectors and all six OR13 ML-KEM XML fixtures); caller-resolved `CipherReference` (base64/C14N transforms, `EncryptionError::CipherReference`, no network); in-place element/root/content encrypt and decrypt over inclusive C14N 1.0; key-map/key-name resolution; deterministic `*_with_rng` APIs; `EncryptOptions`/`DecryptOptions` facade mirroring moxml-ruby's encryptor/decryptor options. Dependencies added with owner approval (#137): `aes` 0.9, `aes-gcm` 0.11, `cbc` 0.2, `ml-kem` 0.3, `getrandom` 0.4, `ecdh` feature on `p256`/`p384`/`p521` (all native-gated; MSRV-compatible resolution via `resolver = "3"`). Differences: `Key::Hmac` carries raw symmetric CEK/KEK bytes and the CipherReference resolver is a closure; RSAES-PKCS1-v1_5 wrong-key unwrap follows `rsa` 0.10 implicit rejection (integrity must be checked by the content cipher) instead of OpenSSL's padding-error raise. moxml-ruby-generated fixtures (symmetric, ECDH-ES P-256/P-384/P-521, custom ConcatKDF parameters, RSA-OAEP label) decrypt in Rust and Rust-generated XML decrypts in moxml-ruby. Tests: `tests/xml_encryption.rs` (11), `xml_encryption_ciphers.rs` (16), `xml_encryption_ecdh_mlkem.rs` (10), `xml_encryption_interop.rs` (3). |
 
 ## 6. Catalogs, XInclude and namespace fixup
 
@@ -163,14 +164,16 @@ remaining gap:
 
 Ordered by parity impact (all tracked as focused issues):
 
-1. **XML Encryption 1.1 (`#137`, partial PR #142)** — model/parser/serializer
-   and RSA-OAEP/RSAES-PKCS1-v1_5 key transport landed using existing `rsa`
-   0.10. Remaining arms are blocked on owner approval for dependency
-   additions: `aes`/`aes-gcm`/`cbc` for AES-GCM/CBC content encryption and
-   AES KeyWrap, `ecdh` feature on `p256`/`p384`/`p521` for ECDH-ES, and
-   `ml-kem` for ML-KEM key transport (all cached locally, not added to
-   `Cargo.toml`); content `EncryptedData` encrypt/decrypt follows the AES
-   ciphers.
+1. **XML Encryption 1.1 (`#137`) — landed** — model/parser/serializer
+   (#142) plus AES-GCM/CBC content ciphers, AES KeyWrap, ECDH-ES +
+   ConcatKDF (P-256/P-384/P-521), direct ML-KEM key transport,
+   caller-resolved CipherReference, in-place element encrypt/decrypt and
+   the `EncryptOptions`/`DecryptOptions` facade (#137). Dependencies added
+   with owner approval: `aes`, `aes-gcm`, `cbc`, `ml-kem`, `getrandom`
+   and the `ecdh` feature on `p256`/`p384`/`p521` (`resolver = "3"`
+   keeps resolution MSRV-aware). Remaining differences are small:
+   RSAES-PKCS1-v1_5 wrong-key unwrap follows `rsa` 0.10 implicit
+   rejection and the CipherReference resolver is a caller closure.
 2. **XAdES (`#138`) — landed** — baseline profiles B-B/B-T/B-LT/B-LTA,
    `TimeStampToken` handling and `RenewedDigestsV2` over the existing
    signature/c14n faces. Remaining differences are small: Ed25519/Ed448
@@ -219,6 +222,11 @@ Ordered by parity impact (all tracked as focused issues):
   `document()` + `document('')`; relative `document()` engine limits).
 - `cargo test --test xpath2` — 10 passed; `--test capabilities` — 2 passed
   (PR #135/#136).
+- `cargo test --test xml_encryption --test xml_encryption_ciphers --test
+  xml_encryption_ecdh_mlkem --test xml_encryption_interop` — 40 passed
+  (11 + 16 + 10 + 3, #137): NIST AES-GCM/CBC and RFC 3394 vectors,
+  ConcatKDF vectors, OR13 ML-KEM deterministic vectors and all six OR13
+  ML-KEM XML fixtures, moxml-ruby-generated interop fixtures.
 - `cargo test --test xades --test xades_renewal` — 57 passed
   (49 + 8, #138); cross-runtime B-B/B-LT/B-LTA fixtures generated by
   moxml-ruby verify, and Rust B-B/B-LT/B-LTA output verifies in

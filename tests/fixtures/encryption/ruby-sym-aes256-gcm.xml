@@ -1,0 +1,1 @@
+<enc:EncryptedData xmlns:enc="http://www.w3.org/2001/04/xmlenc#" Type="http://www.w3.org/2001/04/xmlenc#Element"><enc:EncryptionMethod Algorithm="http://www.w3.org/2009/xmlenc11#aes256-gcm"></enc:EncryptionMethod><enc:CipherData><enc:CipherValue>sSnZcZAyw8NMhDQ0E84fxYeBw3M1lVXRnSR6dANsFX3X8JC86mOxSq5wDg+51g==</enc:CipherValue></enc:CipherData></enc:EncryptedData>

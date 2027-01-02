@@ -8,6 +8,8 @@ use rsa::pkcs8::{DecodePrivateKey as _, DecodePublicKey as _};
 use rsa::PrivateKey as RsaPrivateKey;
 use rsa::PublicKey as RsaPublicKey;
 
+use crate::encryption::algorithms::ml_kem::{self, MlKemParam};
+
 use super::pq::{self, PqParam};
 use super::SignatureError;
 
@@ -69,6 +71,15 @@ pub enum Key {
     /// parameter set is always bound to the key's algorithm OID.
     Pq {
         param: PqParam,
+        public_der: Option<Vec<u8>>,
+        private_der: Option<Vec<u8>>,
+    },
+    /// ML-KEM key material for XML Encryption direct key transport
+    /// (draft-eastlake-rfc9231bis-xmlsec-uris-12). Keys are stored as
+    /// PKCS#8 / SPKI DER and decoded on use so the parameter set is
+    /// always bound to the key's algorithm OID.
+    MlKem {
+        param: MlKemParam,
         public_der: Option<Vec<u8>>,
         private_der: Option<Vec<u8>>,
     },
@@ -143,6 +154,18 @@ impl std::fmt::Debug for Key {
                     "public"
                 }
             ),
+            Key::MlKem {
+                param, private_der, ..
+            } => write!(
+                f,
+                "Key::MlKem({}, {})",
+                param.openssl_name(),
+                if private_der.is_some() {
+                    "private"
+                } else {
+                    "public"
+                }
+            ),
         }
     }
 }
@@ -184,7 +207,8 @@ impl Key {
         Key::Hmac(secret.into())
     }
 
-    /// Parses a PEM-encoded RSA, ECDSA or DSA key (private or public).
+    /// Parses a PEM-encoded RSA, ECDSA, DSA, ML-DSA, SLH-DSA or ML-KEM
+    /// key (private or public).
     pub fn from_pem(pem: &str) -> Result<Key, SignatureError> {
         let (label, der) = decode_pem(pem)?;
         match label.as_str() {
@@ -223,6 +247,13 @@ impl Key {
                         private_der: Some(der.clone()),
                     });
                 }
+                if let Some((param, public_der)) = ml_kem::parse_private_der(&der) {
+                    return Ok(Key::MlKem {
+                        param,
+                        public_der,
+                        private_der: Some(der.clone()),
+                    });
+                }
                 Err(SignatureError::Key(
                     "unrecognized private key algorithm".into(),
                 ))
@@ -249,9 +280,22 @@ impl Key {
                         private_der: None,
                     });
                 }
+                if let Some(param) = ml_kem::parse_public_der(&der) {
+                    return Ok(Key::MlKem {
+                        param,
+                        public_der: Some(der.clone()),
+                        private_der: None,
+                    });
+                }
                 Err(SignatureError::Key(
                     "unrecognized public key algorithm".into(),
                 ))
+            }
+            label if label.starts_with("ML-KEM-") && label.ends_with(" PRIVATE KEY") => {
+                Key::ml_kem_private_der(&der)
+            }
+            label if label.starts_with("ML-KEM-") && label.ends_with(" PUBLIC KEY") => {
+                Key::ml_kem_public_der(&der)
             }
             other => Err(SignatureError::Key(format!(
                 "unsupported PEM key type: {other}"
@@ -282,9 +326,39 @@ impl Key {
                 private_der: None,
             });
         }
+        if let Some(param) = ml_kem::parse_public_der(der) {
+            return Ok(Key::MlKem {
+                param,
+                public_der: Some(der.to_vec()),
+                private_der: None,
+            });
+        }
         Err(SignatureError::Key(
             "unrecognized SubjectPublicKeyInfo".into(),
         ))
+    }
+
+    /// Parses a PKCS#8 DER ML-KEM decapsulation (private) key.
+    pub fn ml_kem_private_der(der: &[u8]) -> Result<Key, SignatureError> {
+        let (param, public_der) = ml_kem::parse_private_der(der)
+            .ok_or_else(|| SignatureError::Key("invalid ML-KEM private key (PKCS#8)".into()))?;
+        Ok(Key::MlKem {
+            param,
+            public_der,
+            private_der: Some(der.to_vec()),
+        })
+    }
+
+    /// Parses a SubjectPublicKeyInfo DER ML-KEM encapsulation (public)
+    /// key.
+    pub fn ml_kem_public_der(der: &[u8]) -> Result<Key, SignatureError> {
+        let param = ml_kem::parse_public_der(der)
+            .ok_or_else(|| SignatureError::Key("invalid ML-KEM public key (SPKI)".into()))?;
+        Ok(Key::MlKem {
+            param,
+            public_der: Some(der.to_vec()),
+            private_der: None,
+        })
     }
 
     pub fn rsa_private_der(der: &[u8]) -> Result<Key, SignatureError> {
