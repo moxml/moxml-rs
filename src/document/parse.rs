@@ -289,7 +289,7 @@ fn decode_utf16(bytes: &[u8], little_endian: bool) -> Result<String> {
     if bytes.is_empty() {
         return Err(Error::Encoding);
     }
-    if !bytes.len().is_multiple_of(2) {
+    if bytes.len() % 2 != 0 {
         return Err(Error::Encoding);
     }
     let units = bytes.chunks_exact(2).map(|pair| {

@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! XAdES baseline profile tests (mirroring moxml-ruby's
 //! `spec/moxml/signature/xades_spec.rb`,
 //! `spec/moxml/signature/xades/model_round_trip_spec.rb` and

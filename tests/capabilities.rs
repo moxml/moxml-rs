@@ -43,6 +43,10 @@ fn capability_report_carries_every_model_face() {
 fn native_build_serves_every_face() {
     let report = capabilities();
     for (key, served) in &report {
+        if *key == "signature" && !cfg!(feature = "crypto") {
+            assert!(!*served, "signature requires the crypto feature");
+            continue;
+        }
         assert!(*served, "capability {key}");
     }
 }

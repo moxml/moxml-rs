@@ -14,6 +14,7 @@ use moxml::document::{Document, Error as DocError, NodeId, NodeKind, SerializeOp
 use moxml::formatter;
 use moxml::relaxng;
 use moxml::schematron;
+#[cfg(feature = "crypto")]
 use moxml::signature::{self, Key, SingleVerificationResult, VerificationCode};
 use moxml::xpath::{self, XPathNode, XPathNodeKind, XPathValue};
 use moxml::xsd;
@@ -1341,6 +1342,7 @@ fn cmd_mcp(args: &[String]) -> Result<i32, CliError> {
 // verify
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "crypto")]
 fn cmd_verify(args: &[String]) -> Result<i32, CliError> {
     let Some(parsed) = parse_args(args, &VERIFY_SPEC)? else {
         return Ok(0);
@@ -1490,6 +1492,7 @@ fn cmd_verify(args: &[String]) -> Result<i32, CliError> {
     Ok(if valid { 0 } else { 1 })
 }
 
+#[cfg(feature = "crypto")]
 fn verification_json(single: &SingleVerificationResult) -> serde_json::Value {
     let references: Vec<serde_json::Value> = single
         .references
@@ -1516,4 +1519,14 @@ fn verification_json(single: &SingleVerificationResult) -> serde_json::Value {
         "error": single.error.as_ref().map(|error| error.to_string()),
         "references": references,
     })
+}
+
+#[cfg(not(feature = "crypto"))]
+fn cmd_verify(args: &[String]) -> Result<i32, CliError> {
+    let Some(_parsed) = parse_args(args, &VERIFY_SPEC)? else {
+        return Ok(0);
+    };
+    Err(CliError::runtime(
+        "this build was compiled without the `crypto` feature; XML Signature verification is unavailable (rebuild with --features crypto)",
+    ))
 }

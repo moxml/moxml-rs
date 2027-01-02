@@ -770,6 +770,7 @@ fn format_indentation() {
 }
 
 // Test-only RSA key (never used outside the test suite).
+#[cfg(feature = "crypto")]
 const RSA_PRIVATE_PEM: &str = "\
 -----BEGIN PRIVATE KEY-----
 MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAL1EXimw62YbQdQq
@@ -789,6 +790,7 @@ FRxNewsT3tG5oA==
 -----END PRIVATE KEY-----
 ";
 
+#[cfg(feature = "crypto")]
 fn signed_document(with_key_info: bool) -> String {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine;
@@ -831,6 +833,7 @@ fn signed_document(with_key_info: bool) -> String {
     doc.to_xml().unwrap()
 }
 
+#[cfg(feature = "crypto")]
 #[test]
 fn verify_signature_with_and_without_key() {
     let key = write_file("rsa_key.pem", RSA_PRIVATE_PEM);

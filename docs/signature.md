@@ -1,7 +1,10 @@
 # XML Signature verification policy
 
 `moxml::signature` implements W3C XML Signature (xmldsig-core) over the
-moxml document model. This note documents the verification hardening
+moxml document model. It is behind the non-default `crypto` Cargo feature
+(`--features crypto`), which raises the MSRV to Rust 1.87 (`rsa` 0.10,
+`ml-dsa`, `slh-dsa`); default-feature builds omit the module and report
+`signature: false` in the capability report. This note documents the verification hardening
 (part of moxml/moxml-ruby#879): what is allowed, what is refused, and
 the explicit result codes callers can switch on.
 
@@ -334,8 +337,10 @@ network access is performed. `RenewedDigestsV2` is emitted in the XAdES
 - `SignatureMethod` algorithm parameters beyond `SignatureContext` are
   not configurable; use the fixed RFC 6931 URIs.
 - CLI `moxml sign`/`verify` and the MCP `sign_xml`/`verify_signature`
-  tools remain XMLDSig; the MCP `capabilities.features.xades` flag
-  reports `true` because the Rust library serves XAdES.
+  tools remain XMLDSig; when built with the `crypto` feature the MCP
+  `capabilities.features.xades` flag reports `true` because the Rust
+  library serves XAdES (without `crypto` the signature tools are absent
+  and `signature`/`xades` report `false`).
 
 ## XML Encryption and XAdES in moxml-rs (status)
 
@@ -350,7 +355,8 @@ content ciphers, AES KeyWrap, ECDH-ES, ML-KEM, content encrypt/decrypt)
 are blocked on owner approval for dependency additions
 (moxml/moxml-rs#137). Python inherits the moxml-rs signature layer and
 TypeScript reports `signature: false` in the generated capability
-matrix; MCP reports `features.xades: true`.
+matrix; MCP reports `features.xades: true` when built with the `crypto`
+feature.
 
 ## Tests
 
