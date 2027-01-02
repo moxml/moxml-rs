@@ -8,6 +8,7 @@
 use serde_json::{json, Value};
 
 use crate::document::Error as DocError;
+#[cfg(feature = "crypto")]
 use crate::signature::SignatureError;
 
 /// A tool-level error surfaced as an MCP `isError: true` result.
@@ -127,6 +128,7 @@ impl ToolError {
     }
 
     /// Maps an XML Signature error onto the stable tool error taxonomy.
+    #[cfg(feature = "crypto")]
     pub fn from_signature_error(error: &SignatureError) -> ToolError {
         let code = match error {
             SignatureError::UnknownAlgorithm { .. } => "unknown_algorithm",

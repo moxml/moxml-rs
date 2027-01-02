@@ -2,7 +2,10 @@
 
 Parity slice for `moxml/moxml-rs#130`: the Rust mirror of moxml-ruby's
 `Moxml::Encryption` model/parser/serializer and RSA key transport.
-Native targets only (`#![cfg(not(target_arch = "wasm32"))]`).
+Native targets only and behind the non-default `crypto` Cargo feature
+(`--features crypto`), which raises the MSRV to Rust 1.87 (`rsa` 0.10,
+`ml-dsa`, `slh-dsa`); `moxml::encryption` is omitted from default-feature
+builds.
 
 ## Scope landed (no new Cargo dependencies)
 

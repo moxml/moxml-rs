@@ -25,7 +25,7 @@ pub mod css;
 pub mod document;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dtd;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "crypto"))]
 pub mod encryption;
 pub mod entity_registry;
 #[cfg(not(target_arch = "wasm32"))]
@@ -53,7 +53,7 @@ pub mod reference;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sax;
 pub mod shacl;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "crypto"))]
 pub mod signature;
 #[cfg(feature = "strict-admission")]
 pub mod strict_admission;

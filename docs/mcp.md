@@ -83,7 +83,7 @@ Stable error codes include: `invalid_arguments`, `malformed_xml`,
 
 | Tool | What it does |
 |---|---|
-| `capabilities` | Server/tool schema version, supported protocol revisions, tools, validators and explicit features (`signature: true`, `xades: true`, `merge: false`, `spans: true`, `schema_oracle`, `c14n`). |
+| `capabilities` | Server/tool schema version, supported protocol revisions, tools, validators and explicit features (`signature`/`xades` are `true` only with the `crypto` feature; `merge: false`, `spans: true`, `schema_oracle`, `c14n`). |
 | `parse` | Parse XML and return root summary, element/attribute counts, DOCTYPE flag and normalized XML (optional `include_xml: false`). |
 | `parse_with_spans` | Element tree in document order with full byte span, start/end tag spans, attribute value spans and 1-based line/column. |
 | `format` | Deterministic pretty-print via `moxml::formatter` (`indent` 0–64, attribute wrap/sort, preserve whitespace). |
@@ -92,8 +92,8 @@ Stable error codes include: `invalid_arguments`, `malformed_xml`,
 | `xslt` | Compile and apply an XSLT stylesheet with optional top-level string `params`. |
 | `c14n` | Inclusive C14N 1.0 or Exclusive C14N 1.0 (`with_comments`, `exclusive`, `inclusive_namespaces`), returning canonical XML and SHA-256 digest. |
 | `diff` | Structural element/namespace/attribute/text diff between two XML documents. |
-| `sign_xml` | XML Signature (XMLDSig) sign + attach with an explicit PEM private key and configurable algorithms/transforms. |
-| `verify_signature` | XMLDSig verification with optional PEM key or embedded KeyInfo; reports coverage and per-reference digests. |
+| `sign_xml` | XML Signature (XMLDSig) sign + attach with an explicit PEM private key and configurable algorithms/transforms (only listed with the `crypto` feature). |
+| `verify_signature` | XMLDSig verification with optional PEM key or embedded KeyInfo; reports coverage and per-reference digests (only listed with the `crypto` feature). |
 | `schema_oracle` | XSD "what can go here?": allowed children, content-model summary/particle tree, required sequence, attributes (required/type/enumerations/docs), wildcards and hints for a path (or root listing). See limitations below. |
 
 ### Validation findings and SARIF
@@ -147,9 +147,11 @@ enumerations), top-level `allowed_children`, `required_sequence` and
 
 - **DTD validation**: moxml-rs has no DTD content-model validator.
   `validate` reports `unsupported_validator` for `dtd`/`dtd_path`.
-- **XAdES**: the `sign_xml` / `verify_signature` MCP tools expose
+- **XAdES**: the `sign_xml` / `verify_signature` MCP tools (present
+  only when the server is built with the `crypto` feature) expose
   XMLDSig (and `capabilities` reports `features.xades: true` because
-  the Rust library implements XAdES). ETSI EN 319 132-1 baseline
+  the Rust library implements XAdES; without `crypto` both tools are
+  absent and `signature`/`xades` report `false`). ETSI EN 319 132-1 baseline
   profiles B-B/B-T/B-LT/B-LTA, `TimeStampToken` handling and
   `RenewedDigestsV2` are available through `moxml::signature::xades`
   (offline only: timestamp tokens, CRLs/OCSP responses and certificates

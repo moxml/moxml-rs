@@ -20,6 +20,7 @@ use crate::mcp::sarif;
 use crate::mcp::schema_oracle;
 use crate::relaxng;
 use crate::schematron::{self, ValidateOptions};
+#[cfg(feature = "crypto")]
 use crate::signature::{self, Key, SignOptions, VerificationCode};
 use crate::xpath::{self, XPathNode, XPathNodeKind, XPathValue};
 use crate::xsd::{self, SchemaVersion};
@@ -28,6 +29,7 @@ use crate::xslt;
 /// Version of the tool input/output contract advertised in tools/list.
 pub const TOOL_SCHEMA_VERSION: &str = "1.0";
 
+#[cfg(feature = "crypto")]
 pub const TOOL_NAMES: &[&str] = &[
     "c14n",
     "capabilities",
@@ -43,6 +45,20 @@ pub const TOOL_NAMES: &[&str] = &[
     "xslt",
 ];
 
+#[cfg(not(feature = "crypto"))]
+pub const TOOL_NAMES: &[&str] = &[
+    "c14n",
+    "capabilities",
+    "diff",
+    "format",
+    "parse",
+    "parse_with_spans",
+    "schema_oracle",
+    "validate",
+    "xpath",
+    "xslt",
+];
+
 pub fn has_tool(name: &str) -> bool {
     TOOL_NAMES.contains(&name)
 }
@@ -50,7 +66,7 @@ pub fn has_tool(name: &str) -> bool {
 /// The MCP `tools/list` tool definitions, in deterministic name order.
 pub fn list() -> Vec<Value> {
     let version_meta = json!({"moxml.toolSchemaVersion": TOOL_SCHEMA_VERSION});
-    vec![
+    let tools = vec![
         tool(
             "c14n",
             "Canonicalize XML",
@@ -195,31 +211,6 @@ pub fn list() -> Vec<Value> {
             &version_meta,
         ),
         tool(
-            "sign_xml",
-            "Sign XML (XMLDSig)",
-            "Sign an XML document with XML Signature (XMLDSig) using an explicit PEM key and \
-             attach the ds:Signature to the root. XAdES baseline signing is available through the \
-             Rust library (moxml::signature::xades), not this tool.",
-            json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {
-                    "xml": {"type": "string"},
-                    "key_pem": {"type": "string", "description": "PEM private key (RSA/ECDSA/DSA)."},
-                    "signature_id": {"type": "string"},
-                    "reference_uri": {"type": "string"},
-                    "canonicalization_method": {"type": "string"},
-                    "signature_method": {"type": "string"},
-                    "digest_method": {"type": "string"},
-                    "transforms": {"type": "array", "items": {"type": "string"}},
-                    "allow_doctype": {"type": "boolean", "default": false}
-                },
-                "required": ["xml", "key_pem"],
-                "additionalProperties": false,
-            }),
-            &version_meta,
-        ),
-        tool(
             "validate",
             "Validate XML",
             "Validate XML against XSD 1.0/1.1, RELAX NG and/or Schematron (inline source or \
@@ -242,26 +233,6 @@ pub fn list() -> Vec<Value> {
                     "dtd": {"type": "string"},
                     "dtd_path": {"type": "string"},
                     "artifact_uri": {"type": "string", "default": "input.xml"},
-                    "allow_doctype": {"type": "boolean", "default": false}
-                },
-                "required": ["xml"],
-                "additionalProperties": false,
-            }),
-            &version_meta,
-        ),
-        tool(
-            "verify_signature",
-            "Verify XML Signature",
-            "Verify XMLDSig signatures in an XML document using an optional PEM key (or \
-             embedded KeyInfo). Reports coverage and per-reference digest status. XAdES baseline \
-             verification is available through the Rust library (moxml::signature::xades), \
-             not this tool.",
-            json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {
-                    "xml": {"type": "string"},
-                    "key_pem": {"type": "string"},
                     "allow_doctype": {"type": "boolean", "default": false}
                 },
                 "required": ["xml"],
@@ -313,6 +284,71 @@ pub fn list() -> Vec<Value> {
             }),
             &version_meta,
         ),
+    ];
+    #[cfg(feature = "crypto")]
+    let tools = {
+        let mut tools = tools;
+        tools.extend(crypto_tool_definitions(&version_meta));
+        tools.sort_by(|left, right| {
+            left["name"]
+                .as_str()
+                .unwrap_or_default()
+                .cmp(right["name"].as_str().unwrap_or_default())
+        });
+        tools
+    };
+    tools
+}
+
+/// Signature tool definitions, available when the `crypto` feature is on.
+#[cfg(feature = "crypto")]
+fn crypto_tool_definitions(version_meta: &Value) -> Vec<Value> {
+    vec![
+        tool(
+            "sign_xml",
+            "Sign XML (XMLDSig)",
+            "Sign an XML document with XML Signature (XMLDSig) using an explicit PEM key and \
+             attach the ds:Signature to the root. XAdES baseline signing is available through the \
+             Rust library (moxml::signature::xades), not this tool.",
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "xml": {"type": "string"},
+                    "key_pem": {"type": "string", "description": "PEM private key (RSA/ECDSA/DSA)."},
+                    "signature_id": {"type": "string"},
+                    "reference_uri": {"type": "string"},
+                    "canonicalization_method": {"type": "string"},
+                    "signature_method": {"type": "string"},
+                    "digest_method": {"type": "string"},
+                    "transforms": {"type": "array", "items": {"type": "string"}},
+                    "allow_doctype": {"type": "boolean", "default": false}
+                },
+                "required": ["xml", "key_pem"],
+                "additionalProperties": false,
+            }),
+            version_meta,
+        ),
+        tool(
+            "verify_signature",
+            "Verify XML Signature",
+            "Verify XMLDSig signatures in an XML document using an optional PEM key (or \
+             embedded KeyInfo). Reports coverage and per-reference digest status. XAdES baseline \
+             verification is available through the Rust library (moxml::signature::xades), \
+             not this tool.",
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                    "xml": {"type": "string"},
+                    "key_pem": {"type": "string"},
+                    "allow_doctype": {"type": "boolean", "default": false}
+                },
+                "required": ["xml"],
+                "additionalProperties": false,
+            }),
+            version_meta,
+        ),
     ]
 }
 
@@ -352,8 +388,10 @@ pub fn call(name: &str, arguments: &Value) -> Result<Value, ToolError> {
         "parse" => tool_parse(args),
         "parse_with_spans" => tool_parse_with_spans(args),
         "schema_oracle" => tool_schema_oracle(args),
+        #[cfg(feature = "crypto")]
         "sign_xml" => tool_sign_xml(args),
         "validate" => tool_validate(args),
+        #[cfg(feature = "crypto")]
         "verify_signature" => tool_verify_signature(args),
         "xpath" => tool_xpath(args),
         "xslt" => tool_xslt(args),
@@ -533,8 +571,8 @@ fn tool_capabilities(args: &Map<String, Value>) -> Result<Value, ToolError> {
     validators.insert("schematron".to_string(), json!(schematron::supported()));
     validators.insert("dtd".to_string(), json!(false));
     let mut features = Map::new();
-    features.insert("signature".to_string(), json!(true));
-    features.insert("xades".to_string(), json!(true));
+    features.insert("signature".to_string(), json!(cfg!(feature = "crypto")));
+    features.insert("xades".to_string(), json!(cfg!(feature = "crypto")));
     features.insert("merge".to_string(), json!(false));
     features.insert("spans".to_string(), json!(true));
     features.insert("schema_oracle".to_string(), json!(["xsd"]));
@@ -1564,6 +1602,7 @@ fn tool_schema_oracle(args: &Map<String, Value>) -> Result<Value, ToolError> {
 // ---------------------------------------------------------------------------
 // sign_xml / verify_signature
 
+#[cfg(feature = "crypto")]
 fn tool_sign_xml(args: &Map<String, Value>) -> Result<Value, ToolError> {
     check_keys(
         args,
@@ -1647,6 +1686,7 @@ fn tool_sign_xml(args: &Map<String, Value>) -> Result<Value, ToolError> {
     Ok(Value::Object(result))
 }
 
+#[cfg(feature = "crypto")]
 fn tool_verify_signature(args: &Map<String, Value>) -> Result<Value, ToolError> {
     check_keys(args, &["xml", "key_pem", "allow_doctype"])?;
     let key = match optional_string(args, "key_pem")? {
@@ -1727,6 +1767,7 @@ fn tool_verify_signature(args: &Map<String, Value>) -> Result<Value, ToolError> 
     Ok(Value::Object(result))
 }
 
+#[cfg(feature = "crypto")]
 fn verification_json(single: &signature::SingleVerificationResult) -> Value {
     let references: Vec<Value> = single
         .references

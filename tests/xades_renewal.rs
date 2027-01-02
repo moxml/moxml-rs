@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! XAdES `RenewedDigestsV2` archive digest renewal tests (mirroring
 //! moxml-ruby's `spec/moxml/signature/xades_renewal_spec.rb`).
 

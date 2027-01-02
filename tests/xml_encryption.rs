@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! XML Encryption 1.1 model/parser/serializer and RSA key transport
 //! (RSA-OAEP, RSAES-PKCS1-v1_5) parity tests. AES/ECDH/ML-KEM arms are
 //! recorded as blocked on owner-gated dependencies (#137).
