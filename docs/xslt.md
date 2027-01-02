@@ -307,15 +307,21 @@ or `file://` URI), and `file://` URIs are decoded to their paths:
   directory, so files next to the stylesheet (or reachable via `..`) are
   found. With no base URI configured they resolve against the process
   working directory.
-- `document('file:///absolute/path.xml')` is decoded and read.
+- `document('file:///absolute/path.xml')` is decoded and read on
+  Unix-like systems. **Windows limitation**: libleptris 1.10.44 strips
+  `file://` textually (`file:///C:/x.xml` -> `/C:/x.xml`), which the
+  engine's file loader cannot open; on Windows use a filesystem-path
+  base URI (or absolute paths / relative hrefs) rather than a `file://`
+  base or href.
 - `document()` does not consult the OASIS XML Catalog `Resolver` (catalog
   URI mappings are applied only to `xsl:include` / `xsl:import`); a
   catalog-only `urn:` href yields an empty node-set.
 - A missing file still yields an empty node-set (the engine does not
   raise an error for an unreadable `document()` target).
 
-`tests/xslt_base_uri_document.rs` pins this behaviour for both path and
-`file://` base URIs.
+`tests/xslt_base_uri_document.rs` pins this behaviour for path and
+`file://` base URIs (with the Windows `file://` expectations pinned as
+described above).
 
 ## Streaming
 
