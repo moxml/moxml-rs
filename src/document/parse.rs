@@ -7,15 +7,16 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::dtd::{self, DtdFailure, DtdState};
 use super::error::{Error, Result};
 use super::{
     is_name_char, is_name_start, is_xml_11_char, is_xml_11_literal_char, is_xml_char, valid_name,
-    Attribute, AttributeWhitespace, Declaration, Doctype, Document, ElementData, ElementSource,
-    EntityMode, Node, NodeId, ParseConfig, ParseDiagnostic, ParserPolicy, QName,
-    ReferenceDecodingOptions, SourceSpan, TextReferenceRecovery, XMLNS_NS, XML_NS,
+    Attribute, AttributeWhitespace, Children, Declaration, Doctype, Document, ElementData,
+    ElementSource, EntityMode, Node, NodeId, ParentSlot, ParseConfig, ParseDiagnostic,
+    ParserPolicy, QName, ReferenceDecodingOptions, SourceId, TextReferenceRecovery, XMLNS_NS,
+    XML_NS,
 };
 use crate::catalog::{Preprocessor, Resolver};
 
@@ -248,12 +249,11 @@ fn sniff_declared_encoding(xml: &[u8]) -> Option<String> {
     if !head.starts_with(b"<?xml") {
         return None;
     }
-    let lower: Vec<u8> = head.iter().map(|b| b.to_ascii_lowercase()).collect();
-    let end = lower.windows(2).position(|w| w == b"?>")?;
-    let decl = &lower[..end];
+    let end = head.windows(2).position(|w| w == b"?>")?;
+    let decl = &head[..end];
     let mut i = 0;
     while i + 8 <= decl.len() {
-        if &decl[i..i + 8] == b"encoding" {
+        if decl[i..i + 8].eq_ignore_ascii_case(b"encoding") {
             let mut j = i + 8;
             while j < decl.len() && decl[j].is_ascii_whitespace() {
                 j += 1;
@@ -278,7 +278,7 @@ fn sniff_declared_encoding(xml: &[u8]) -> Option<String> {
             if j >= decl.len() {
                 return None;
             }
-            return String::from_utf8(head.get(start..j)?.to_vec()).ok();
+            return String::from_utf8(head[start..j].to_vec()).ok();
         }
         i += 1;
     }
@@ -397,6 +397,7 @@ fn parse_inner_with_context(
         Some(rest) => (rest, '\u{feff}'.len_utf8()),
         None => (decoded.as_ref(), 0),
     };
+    let (node_hint, element_hint) = estimate_arena_sizes(src);
     let mut p = Parser {
         src,
         base,
@@ -412,17 +413,17 @@ fn parse_inner_with_context(
         version_11: false,
         expanded: expansion_budget,
         fragment_depth,
-        nodes: Vec::new(),
+        nodes: Vec::with_capacity(node_hint),
+        parents: Vec::with_capacity(node_hint),
+        sources: Vec::with_capacity(element_hint),
+        raw_attrs: Vec::new(),
         scope: HashMap::new(),
         declaration: None,
         doctype: None,
         diagnostics: Vec::new(),
     };
     match p.document() {
-        Ok(mut doc) => {
-            doc.sync_parents();
-            Ok(doc)
-        }
+        Ok(doc) => Ok(doc),
         Err(err) => {
             if config.strict {
                 return Err(err);
@@ -452,6 +453,152 @@ fn parse_inner_with_context(
     }
 }
 
+/// One parsed-but-unresolved attribute staged while reading a start tag.
+struct RawAttr<'a> {
+    name: &'a str,
+    value: String,
+    span: Range<usize>,
+}
+
+/// Rough arena capacities from a cheap structural scan of the source:
+/// counts start tags (elements) and text runs (likely text nodes) so the
+/// node, parent and source vectors rarely reallocate and are not wildly
+/// over-provisioned for text-heavy or CDATA-heavy input.
+fn estimate_arena_sizes(src: &str) -> (usize, usize) {
+    let bytes = src.as_bytes();
+    let n = bytes.len();
+    let mut elements = 0usize;
+    let mut nodes_est = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] != b'<' {
+            i = find_bytes(bytes, i + 1, b"<").unwrap_or(n);
+            continue;
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            i = find_bytes(bytes, i + 4, b"-->").map_or(n, |p| p + 3);
+            nodes_est += 1;
+        } else if bytes[i..].starts_with(b"<![CDATA[") {
+            i = find_bytes(bytes, i + 9, b"]]>").map_or(n, |p| p + 3);
+            nodes_est += 1;
+        } else if bytes[i..].starts_with(b"<!") {
+            i = find_bytes(bytes, i + 2, b">").map_or(n, |p| p + 1);
+        } else if bytes[i..].starts_with(b"<?") {
+            i = find_bytes(bytes, i + 2, b"?>").map_or(n, |p| p + 2);
+            nodes_est += 1;
+        } else if bytes[i..].starts_with(b"</") {
+            i = find_bytes(bytes, i + 2, b">").map_or(n, |p| p + 1);
+        } else {
+            // Start tag: skip to its closing `>` outside quoted values.
+            elements += 1;
+            i += 1;
+            let mut quote = 0u8;
+            while i < n {
+                let b = bytes[i];
+                if quote != 0 {
+                    if b == quote {
+                        quote = 0;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = b;
+                } else if b == b'>' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        // Non-`<` bytes after a construct open one character-data run if
+        // another tag follows; trailing bytes after the last tag are
+        // epilog whitespace skipped by `misc` (or an error), not a node.
+        if i < n && bytes[i] != b'<' {
+            if let Some(next) = find_bytes(bytes, i + 1, b"<") {
+                nodes_est += 1;
+                i = next;
+            } else {
+                i = n;
+            }
+        }
+    }
+    let node_hint = elements.saturating_add(nodes_est).saturating_add(2);
+    (node_hint, elements)
+}
+
+/// First index at or after `from` where `needle` occurs in `bytes`.
+fn find_bytes(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    let first = *needle.first()?;
+    let last = bytes.len().checked_sub(needle.len())?;
+    let mut i = from;
+    while i <= last {
+        if bytes[i] == first && bytes[i..].starts_with(needle) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Appends character data with XML line-ending normalization: CRLF and
+/// lone CR become LF. The common case (no CR) is a plain copy with no
+/// temporary allocation.
+fn push_text_normalized(out: &mut String, s: &str) {
+    if !s.as_bytes().contains(&b'\r') {
+        out.push_str(s);
+        return;
+    }
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+}
+
+/// Appends an attribute literal with XML attribute-value normalization:
+/// CRLF, CR, LF and TAB become a space, without the temporary
+/// allocations of chained `str::replace`.
+fn push_attr_normalized(out: &mut String, s: &str) {
+    if !s.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\t')) {
+        out.push_str(s);
+        return;
+    }
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            '\n' | '\t' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+}
+
+/// Shared `xml` namespace URI for the implicit binding, allocated once
+/// per process instead of once per parse.
+fn implicit_xml_namespace() -> &'static Arc<str> {
+    static XML_NS_ARC: OnceLock<Arc<str>> = OnceLock::new();
+    XML_NS_ARC.get_or_init(|| Arc::from(XML_NS))
+}
+
+/// Owned, line-ending-normalized copy of `s` (one allocation at most).
+fn normalized_text_owned(s: &str) -> String {
+    if !s.as_bytes().contains(&b'\r') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    push_text_normalized(&mut out, s);
+    out
+}
+
 struct Parser<'a> {
     src: &'a str,
     /// Byte offset of `src` in the original input (3 when a BOM was stripped).
@@ -474,8 +621,16 @@ struct Parser<'a> {
     /// [`Error::EntityLimit`] instead of overflowing the stack.
     fragment_depth: usize,
     nodes: Vec<Node>,
-    /// In-scope namespace bindings: prefix -> stack of URIs (innermost last).
-    scope: HashMap<Option<String>, Vec<Arc<str>>>,
+    /// Parent of every node in `nodes`, filled as nodes are created.
+    parents: Vec<ParentSlot>,
+    /// Parse-source provenance records for elements, addressed by
+    /// `ElementData::source`.
+    sources: Vec<ElementSource>,
+    /// Reusable attribute staging buffer for [`Parser::start_tag`].
+    raw_attrs: Vec<RawAttr<'a>>,
+    /// In-scope namespace bindings: prefix ("" for the default namespace)
+    /// -> stack of URIs (innermost last).
+    scope: HashMap<String, Vec<Arc<str>>>,
     declaration: Option<Declaration>,
     doctype: Option<Doctype>,
     diagnostics: Vec<ParseDiagnostic>,
@@ -520,13 +675,19 @@ impl<'a> Parser<'a> {
 
     fn skip_ws(&mut self) -> bool {
         let before = self.pos;
-        while let Some(c) = self.rest().chars().next() {
-            let xml_ws = matches!(c, ' ' | '\t' | '\r' | '\n');
-            let xml11_ws = self.version_11 && matches!(c, '\u{85}' | '\u{2028}');
-            if xml_ws || xml11_ws {
-                self.pos += c.len_utf8();
-            } else {
-                break;
+        let bytes = self.src.as_bytes();
+        while self.pos < bytes.len() {
+            match bytes[self.pos] {
+                b' ' | b'\t' | b'\r' | b'\n' => self.pos += 1,
+                _ if self.version_11 && bytes[self.pos] >= 0x80 => {
+                    let c = self.src[self.pos..].chars().next().expect("in bounds");
+                    if matches!(c, '\u{85}' | '\u{2028}') {
+                        self.pos += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                _ => break,
             }
         }
         self.pos > before
@@ -545,14 +706,44 @@ impl<'a> Parser<'a> {
 
     fn name(&mut self) -> Result<&'a str> {
         let rest = self.rest();
-        let mut it = rest.char_indices();
-        match it.next() {
-            Some((_, c)) if is_name_start(c) || c == ':' => {}
-            _ => return self.err("expected a name"),
-        }
-        let end = it
-            .find(|(_, c)| !(is_name_char(*c) || *c == ':'))
-            .map_or(rest.len(), |(i, _)| i);
+        let bytes = rest.as_bytes();
+        let end = match bytes.first() {
+            Some(&b) if b < 0x80 => {
+                if !ascii_name_start(b) {
+                    return self.err("expected a name");
+                }
+                let mut i = 1;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    if b >= 0x80 {
+                        // Continue with the Unicode name-character rules.
+                        let tail = &rest[i..];
+                        i += tail
+                            .char_indices()
+                            .find(|&(_, c)| !(is_name_char(c) || c == ':'))
+                            .map_or(tail.len(), |(j, _)| j);
+                        break;
+                    }
+                    if !ascii_name_char(b) {
+                        break;
+                    }
+                    i += 1;
+                }
+                i
+            }
+            Some(_) => {
+                let mut it = rest.char_indices();
+                let Some((_, c)) = it.next() else {
+                    return self.err("expected a name");
+                };
+                if !(is_name_start(c) || c == ':') {
+                    return self.err("expected a name");
+                }
+                it.find(|(_, c)| !(is_name_char(*c) || *c == ':'))
+                    .map_or(rest.len(), |(i, _)| i)
+            }
+            None => return self.err("expected a name"),
+        };
         self.pos += end;
         Ok(&rest[..end])
     }
@@ -579,7 +770,9 @@ impl<'a> Parser<'a> {
             diagnostics: std::mem::take(&mut self.diagnostics),
             entities: std::mem::take(&mut self.entities),
             entity_expansion_limit: self.policy.max_entity_expansion,
-            parents: Vec::new(),
+            parents: std::mem::take(&mut self.parents),
+            sources: std::mem::take(&mut self.sources),
+            attr_indices: HashMap::new(),
         })
     }
 
@@ -666,13 +859,11 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             if self.starts("<!--") {
                 let body = self.comment()?;
-                let id = NodeId(self.nodes.len());
-                self.nodes.push(Node::Comment(body));
+                let id = self.push_node(Node::Comment(body), None);
                 nodes.push(id);
             } else if self.starts("<?") {
                 let (target, data) = self.pi()?;
-                let id = NodeId(self.nodes.len());
-                self.nodes.push(Node::Pi { target, data });
+                let id = self.push_node(Node::Pi { target, data }, None);
                 nodes.push(id);
             } else if prolog && self.starts("<!DOCTYPE") {
                 if !self.policy.allow_doctype {
@@ -715,7 +906,15 @@ impl<'a> Parser<'a> {
     }
 
     fn check_chars(&self, s: &str) -> Result<()> {
-        let ok = if self.version_11 {
+        let ok = if s.is_ascii() {
+            if self.version_11 {
+                s.bytes()
+                    .all(|b| matches!(b, 0x09 | 0x0A | 0x0D | 0x20..=0x7E))
+            } else {
+                s.bytes()
+                    .all(|b| matches!(b, 0x09 | 0x0A | 0x0D) || b >= 0x20)
+            }
+        } else if self.version_11 {
             s.chars().all(is_xml_11_literal_char)
         } else {
             s.chars().all(is_xml_char)
@@ -737,7 +936,15 @@ impl<'a> Parser<'a> {
             _ => return self.err("expected a quoted literal"),
         };
         self.pos += 1;
-        self.take_until(&q.to_string())
+        let rest = self.rest();
+        match rest.find(q) {
+            Some(i) => {
+                let s = &rest[..i];
+                self.pos += i + 1;
+                Ok(s)
+            }
+            None => self.err(&format!("expected '{q}'")),
+        }
     }
 
     fn external_id(&mut self) -> Result<(Option<String>, Option<String>)> {
@@ -908,10 +1115,10 @@ impl<'a> Parser<'a> {
                 if self.decoding.attribute_whitespace == AttributeWhitespace::Preserve {
                     out.push_str(lit);
                 } else {
-                    out.push_str(&lit.replace("\r\n", " ").replace(['\n', '\r', '\t'], " "));
+                    push_attr_normalized(out, lit);
                 }
             } else {
-                out.push_str(&lit.replace("\r\n", "\n").replace('\r', "\n"));
+                push_text_normalized(out, lit);
             }
             let Some(tail) = tail else { return Ok(()) };
             let recover_text = self.decoding.text_references
@@ -987,7 +1194,7 @@ impl<'a> Parser<'a> {
     /// (EntityMode::Keep). Numeric character references stay text.
     fn expand_keep_text(&mut self, raw: &str) -> Result<Vec<Node>> {
         let mut nodes = Vec::new();
-        let mut text = String::new();
+        let mut text = String::with_capacity(raw.len());
         let mut rest = raw;
         let flush = |text: &mut String, nodes: &mut Vec<Node>| {
             if !text.is_empty() {
@@ -1000,7 +1207,7 @@ impl<'a> Parser<'a> {
                 None => (rest, None),
             };
             self.check_chars(lit)?;
-            text.push_str(&lit.replace("\r\n", "\n").replace('\r', "\n"));
+            push_text_normalized(&mut text, lit);
             let Some(tail) = tail else {
                 flush(&mut text, &mut nodes);
                 return Ok(nodes);
@@ -1036,13 +1243,22 @@ impl<'a> Parser<'a> {
 
     // -- elements ------------------------------------------------------------
 
-    fn add(&mut self, parent: NodeId, node: Node) -> NodeId {
+    /// Appends `node` to the arena, records its parent and links it into
+    /// the parent element's child list.
+    fn push_node(&mut self, node: Node, parent: Option<NodeId>) -> NodeId {
         let id = NodeId(self.nodes.len());
         self.nodes.push(node);
-        if let Some(Node::Element(e)) = self.nodes.get_mut(parent.0) {
-            e.children.push(id);
+        self.parents.push(ParentSlot::new(parent));
+        if let Some(parent) = parent {
+            if let Some(Node::Element(e)) = self.nodes.get_mut(parent.0) {
+                e.children.push(id);
+            }
         }
         id
+    }
+
+    fn add(&mut self, parent: NodeId, node: Node) -> NodeId {
+        self.push_node(node, Some(parent))
     }
 
     /// Appends character-data content with entity expansion. Internal
@@ -1050,12 +1266,24 @@ impl<'a> Parser<'a> {
     /// self-contained fragment in the current namespace scope and
     /// imported as nodes.
     fn append_text_content(&mut self, parent: NodeId, raw: &str) -> Result<()> {
-        let mut text = String::new();
+        if !raw.as_bytes().contains(&b'&') {
+            self.check_chars(raw)?;
+            let text = if raw.as_bytes().contains(&b'\r') {
+                normalized_text_owned(raw)
+            } else {
+                raw.to_string()
+            };
+            if !text.is_empty() {
+                self.add(parent, Node::Text(text));
+            }
+            return Ok(());
+        }
+        let mut text = String::with_capacity(raw.len());
         let mut rest = raw;
         while let Some(amp) = rest.find('&') {
             let lit = &rest[..amp];
             self.check_chars(lit)?;
-            text.push_str(&lit.replace("\r\n", "\n").replace('\r', "\n"));
+            push_text_normalized(&mut text, lit);
             let tail = &rest[amp..];
             let Some(semi) = tail.find(';') else {
                 return self.err("unterminated reference");
@@ -1105,7 +1333,7 @@ impl<'a> Parser<'a> {
         }
         if !rest.is_empty() {
             self.check_chars(rest)?;
-            text.push_str(&rest.replace("\r\n", "\n").replace('\r', "\n"));
+            push_text_normalized(&mut text, rest);
         }
         if !text.is_empty() {
             self.add(parent, Node::Text(text));
@@ -1124,12 +1352,10 @@ impl<'a> Parser<'a> {
                 .replace('&', "&amp;")
                 .replace('"', "&quot;")
                 .replace('<', "&lt;");
-            match prefix {
-                Some(p) if !p.is_empty() => {
-                    ns.push_str(&format!(" xmlns:{p}=\"{escaped}\""));
-                }
-                None => ns.push_str(&format!(" xmlns=\"{escaped}\"")),
-                _ => {}
+            if prefix.is_empty() {
+                ns.push_str(&format!(" xmlns=\"{escaped}\""));
+            } else {
+                ns.push_str(&format!(" xmlns:{prefix}=\"{escaped}\""));
             }
         }
         let safe_replacement: String = replacement
@@ -1189,9 +1415,7 @@ impl<'a> Parser<'a> {
         match node {
             Node::Element(mut element) => {
                 let children = std::mem::take(&mut element.children);
-                element.parent = Some(parent);
                 element.source = None;
-                element.attr_index = None;
                 let id = self.add(parent, Node::Element(element));
                 for child in children {
                     self.import_node(id, doc, child)?;
@@ -1220,88 +1444,102 @@ impl<'a> Parser<'a> {
         if !self.starts("<") || self.starts("</") {
             return self.err("expected the document element");
         }
-        // open elements: (id, raw qualified name, scope frame count)
-        let mut open: Vec<(NodeId, String)> = Vec::new();
-        // prefixes each open element declared, to unwind `self.scope` on close
-        let mut frames: Vec<Vec<Option<String>>> = Vec::new();
+        // open elements: (id, raw qualified name, provenance record)
+        let mut open: Vec<(NodeId, &'a str, Option<SourceId>)> = Vec::new();
         let mut root: Option<NodeId> = None;
         loop {
-            if self.starts("</") {
-                let Some((id, raw)) = open.last().map(|(id, raw)| (*id, raw.clone())) else {
-                    return self.err("unexpected end tag");
-                };
-                let end_tag_start = self.pos;
-                self.pos += 2;
-                let n = self.name()?;
-                if n != raw {
-                    return self.err(&format!("end tag '{n}' does not match '{raw}'"));
-                }
-                self.skip_ws();
-                if !self.eat(">") {
-                    return self.err("expected '>'");
-                }
-                let end_tag_end = self.pos + self.base;
-                if let Some(Node::Element(e)) = self.nodes.get_mut(id.0) {
-                    if let Some(src) = e.source.as_mut() {
-                        src.span.end_tag = Some((end_tag_start + self.base)..end_tag_end);
-                        src.span.full = src.span.start_tag.start..end_tag_end;
+            let rest = self.rest();
+            if rest.as_bytes().first() == Some(&b'<') {
+                let next = rest.as_bytes().get(1).copied();
+                if next == Some(b'/') {
+                    let Some((id, raw, source_id)) = open.last().copied() else {
+                        return self.err("unexpected end tag");
+                    };
+                    let end_tag_start = self.pos;
+                    self.pos += 2;
+                    let n = self.name()?;
+                    if n != raw {
+                        return self.err(&format!("end tag '{n}' does not match '{raw}'"));
                     }
+                    self.skip_ws();
+                    if !self.eat(">") {
+                        return self.err("expected '>'");
+                    }
+                    let end_tag_end = self.pos + self.base;
+                    if let Some(sid) = source_id {
+                        if let Some(record) = self.sources.get_mut(sid.index()) {
+                            record.end_tag_start = end_tag_start + self.base;
+                            record.end_tag_end = end_tag_end;
+                        }
+                    }
+                    open.pop();
+                    self.leave_scope(id);
+                    if open.is_empty() {
+                        return Ok(root.expect("root set with first element"));
+                    }
+                    continue;
                 }
-                open.pop();
-                if let Some(f) = frames.pop() {
-                    self.leave_scope(f);
+                if next == Some(b'!') {
+                    if self.starts("<!--") {
+                        let Some(parent) = open.last().map(|o| o.0) else {
+                            return self.err("comment before root inside tree");
+                        };
+                        let c = self.comment()?;
+                        self.add(parent, Node::Comment(c));
+                        continue;
+                    }
+                    if self.starts("<![CDATA[") {
+                        let Some(parent) = open.last().map(|o| o.0) else {
+                            return self.err("CDATA outside the document element");
+                        };
+                        self.pos += 9;
+                        let body = self.take_until("]]>")?;
+                        self.check_chars(body)?;
+                        let body = normalized_text_owned(body);
+                        self.add(parent, Node::CData(body));
+                        continue;
+                    }
+                    // Any other `<!...` falls through to the start-tag
+                    // path, which rejects the '!' as a name start, matching
+                    // the old dispatch order.
+                } else if next == Some(b'?') {
+                    let Some(parent) = open.last().map(|o| o.0) else {
+                        return self.err("PI outside the document element");
+                    };
+                    let (target, data) = self.pi()?;
+                    self.add(parent, Node::Pi { target, data });
+                    continue;
                 }
-                if open.is_empty() {
-                    return Ok(root.expect("root set with first element"));
-                }
-            } else if self.starts("<!--") {
-                let Some((parent, _)) = open.last().cloned() else {
-                    return self.err("comment before root inside tree");
-                };
-                let c = self.comment()?;
-                self.add(parent, Node::Comment(c));
-            } else if self.starts("<![CDATA[") {
-                let Some((parent, _)) = open.last().cloned() else {
-                    return self.err("CDATA outside the document element");
-                };
-                self.pos += 9;
-                let body = self.take_until("]]>")?;
-                self.check_chars(body)?;
-                let body = body.replace("\r\n", "\n").replace('\r', "\n");
-                self.add(parent, Node::CData(body));
-            } else if self.starts("<?") {
-                let Some((parent, _)) = open.last().cloned() else {
-                    return self.err("PI outside the document element");
-                };
-                let (target, data) = self.pi()?;
-                self.add(parent, Node::Pi { target, data });
-            } else if self.starts("<") {
                 if open.len() >= self.policy.max_depth {
                     return Err(Error::DepthLimit);
                 }
-                let (id, raw, empty, frame) = self.start_tag(open.last().map(|o| o.0))?;
+                let (id, raw, empty) = self.start_tag(open.last().map(|o| o.0))?;
                 if root.is_none() {
                     root = Some(id);
                 }
                 if empty {
-                    self.leave_scope(frame);
+                    self.leave_scope(id);
                     if open.is_empty() {
                         return Ok(id);
                     }
                 } else {
-                    open.push((id, raw));
-                    frames.push(frame);
+                    let source_id = match self.nodes.get(id.0) {
+                        Some(Node::Element(e)) => e.source,
+                        _ => None,
+                    };
+                    open.push((id, raw, source_id));
                 }
             } else {
-                let Some((parent, _)) = open.last().cloned() else {
+                let Some(parent) = open.last().map(|o| o.0) else {
                     return self.err("text outside the document element");
                 };
-                let end = self.rest().find('<').unwrap_or(self.rest().len());
-                let raw = &self.rest()[..end];
+                let rest = self.rest();
+                let end = rest.find('<').unwrap_or(rest.len());
+                let raw = &rest[..end];
                 if raw.contains("]]>") {
                     return self.err("']]>' in character data");
                 }
-                if end == self.rest().len() {
+                if end == rest.len() {
                     return self.err("unclosed element");
                 }
                 if self.config.entity_mode == EntityMode::Keep {
@@ -1309,7 +1547,7 @@ impl<'a> Parser<'a> {
                         self.add(parent, node);
                     }
                 } else if self.decoding.text_references == TextReferenceRecovery::OxLookahead31 {
-                    let mut text = String::new();
+                    let mut text = String::with_capacity(raw.len());
                     self.expand(raw, false, 0, &mut text)?;
                     if !text.is_empty() {
                         self.add(parent, Node::Text(text));
@@ -1322,19 +1560,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parses `<name attrs>` / `<name attrs/>`, resolves namespaces,
-    /// appends the element and enters its namespace scope. Returns (id, raw
-    /// name, empty?, prefixes declared, which the caller must `leave_scope`).
-    #[allow(clippy::type_complexity)]
-    fn start_tag(
-        &mut self,
-        parent: Option<NodeId>,
-    ) -> Result<(NodeId, String, bool, Vec<Option<String>>)> {
+    /// Parses `<name attrs>` / `<name attrs/>`, resolves namespaces and
+    /// appends the element, entering its namespace scope when it is not
+    /// self-closing. Returns (id, raw name, empty?); the caller unwinds
+    /// the scope with [`Parser::leave_scope`] when the element closes.
+    fn start_tag(&mut self, parent: Option<NodeId>) -> Result<(NodeId, &'a str, bool)> {
         let base = self.base;
         let tag_start = self.pos;
         self.pos += 1;
-        let raw = self.name()?.to_string();
-        let mut raw_attrs: Vec<(&'a str, String, Range<usize>)> = Vec::new();
+        let raw = self.name()?;
+        let mut raw_attrs = std::mem::take(&mut self.raw_attrs);
+        raw_attrs.clear();
         let empty;
         loop {
             let had_ws = self.skip_ws();
@@ -1361,36 +1597,66 @@ impl<'a> Parser<'a> {
             if lit.contains('<') {
                 return self.err("'<' in attribute value");
             }
-            let mut value = String::new();
-            self.expand(lit, true, 0, &mut value)?;
+            let mut value = String::with_capacity(lit.len());
+            if !lit.as_bytes().contains(&b'&') {
+                self.check_chars(lit)?;
+                if self.decoding.attribute_whitespace == AttributeWhitespace::Preserve {
+                    value.push_str(lit);
+                } else {
+                    push_attr_normalized(&mut value, lit);
+                }
+            } else {
+                self.expand(lit, true, 0, &mut value)?;
+            }
             if self
                 .attr_types
-                .get(&raw)
+                .get(raw)
                 .and_then(|m| m.get(an))
                 .copied()
                 .unwrap_or(false)
             {
                 value = value.split_whitespace().collect::<Vec<_>>().join(" ");
             }
-            raw_attrs.push((an, value, value_span));
+            raw_attrs.push(RawAttr {
+                name: an,
+                value,
+                span: value_span,
+            });
         }
         let start_tag = (base + tag_start)..(base + self.pos);
 
+        // Pass 1: collect and validate namespace declarations. They bind
+        // before the element and its attributes are resolved, regardless
+        // of attribute order.
         let mut frame: Vec<(Option<String>, String)> = Vec::new();
-        let mut plain: Vec<(&str, String, Range<usize>)> = Vec::new();
-        let mut declared_here: HashSet<Option<&str>> = HashSet::new();
-        for (n, v, value_span) in raw_attrs {
-            if (n == "xmlns" || n.starts_with("xmlns:"))
-                && !declared_here.insert(n.strip_prefix("xmlns:"))
-            {
-                return Err(Error::DuplicateAttribute(n.to_string()));
-            }
+        let mut plain_count = 0usize;
+        // Dense start tags use a hash set instead of an O(n^2) prefix scan.
+        let mut declared_here: Option<HashSet<Option<&str>>> =
+            (raw_attrs.len() > 16).then(HashSet::new);
+        for attr in &mut raw_attrs {
+            let n = attr.name;
             if n == "xmlns" {
-                if v == XML_NS || v == XMLNS_NS {
+                let duplicate = match declared_here.as_mut() {
+                    Some(set) => !set.insert(None),
+                    None => frame.iter().any(|(q, _)| q.is_none()),
+                };
+                if duplicate {
+                    return Err(Error::DuplicateAttribute(n.to_string()));
+                }
+                if attr.value == XML_NS || attr.value == XMLNS_NS {
                     return self.err("a reserved namespace cannot be the default namespace");
                 }
+                let v = std::mem::take(&mut attr.value);
                 frame.push((None, v));
             } else if let Some(p) = n.strip_prefix("xmlns:") {
+                let duplicate = match declared_here.as_mut() {
+                    Some(set) => !set.insert(Some(p)),
+                    None => frame.iter().any(|(q, _)| q.as_deref() == Some(p)),
+                };
+                if duplicate {
+                    return Err(Error::DuplicateAttribute(n.to_string()));
+                }
+                let v = &attr.value;
                 if !valid_name(p) || p == "xmlns" || (v.is_empty() && !self.version_11) {
                     return self.err("invalid namespace declaration");
                 }
@@ -1400,112 +1666,143 @@ impl<'a> Parser<'a> {
                 if v == XMLNS_NS {
                     return self.err("the xmlns namespace cannot be declared");
                 }
+                let v = std::mem::take(&mut attr.value);
                 frame.push((Some(p.to_string()), v));
             } else {
-                plain.push((n, v, value_span));
+                plain_count += 1;
             }
         }
         for (p, u) in &frame {
-            self.scope
-                .entry(p.clone())
-                .or_default()
-                .push(Arc::from(u.as_str()));
+            let key = p.as_deref().unwrap_or("");
+            match self.scope.get_mut(key) {
+                Some(stack) => stack.push(Arc::from(u.as_str())),
+                None => {
+                    self.scope
+                        .insert(key.to_string(), vec![Arc::from(u.as_str())]);
+                }
+            }
         }
-        let declared: Vec<Option<String>> = frame.iter().map(|(p, _)| p.clone()).collect();
         let scope = &self.scope;
         let resolve = |prefix: Option<&str>| -> Option<Arc<str>> {
             let hit = scope
-                .get(&prefix.map(String::from))
+                .get(prefix.unwrap_or(""))
                 .and_then(|stack| stack.last());
             match (hit, prefix) {
                 (Some(u), _) if u.is_empty() => None,
                 (Some(u), _) => Some(Arc::clone(u)),
-                (None, Some("xml")) => Some(Arc::from(XML_NS)),
+                (None, Some("xml")) => Some(Arc::clone(implicit_xml_namespace())),
                 _ => None,
             }
         };
-        let split = |this: &Self, q: &str| -> Result<(Option<String>, String)> {
-            match q.split_once(':') {
-                None => Ok((None, q.to_string())),
-                Some((p, l)) if valid_name(p) && valid_name(l) => {
-                    Ok((Some(p.to_string()), l.to_string()))
-                }
-                _ => this.err(&format!("invalid qualified name '{q}'")),
-            }
-        };
-        let (prefix, local) = split(self, &raw)?;
-        let namespace = resolve(prefix.as_deref());
+        let (prefix, local) = self.split_qname(raw)?;
+        let namespace = resolve(prefix);
         if prefix.is_some() && namespace.is_none() {
-            return Err(Error::UnboundPrefix(prefix.unwrap_or_default()));
+            return Err(Error::UnboundPrefix(prefix.unwrap_or_default().to_string()));
         }
-        let mut attributes: Vec<Attribute> = Vec::new();
-        let mut attribute_value_spans: Vec<Option<Range<usize>>> = Vec::new();
-        let mut seen: HashSet<(String, Option<Arc<str>>)> = HashSet::new();
-        for (n, value, value_span) in plain {
-            let (ap, al) = split(self, n)?;
-            let ans = match ap.as_deref() {
+        let mut attributes: Vec<Attribute> = Vec::with_capacity(plain_count);
+        let mut attribute_value_spans: Vec<Option<Range<usize>>> = Vec::with_capacity(plain_count);
+        // Expanded-name duplicate detection: a linear scan over the
+        // attributes built so far is allocation-free for typical elements;
+        // dense start tags switch to a hash set.
+        let mut seen: Option<HashSet<(String, Option<Arc<str>>)>> =
+            (plain_count > 16).then(HashSet::new);
+        for attr in &mut raw_attrs {
+            let n = attr.name;
+            if n == "xmlns" || n.starts_with("xmlns:") {
+                continue;
+            }
+            let (ap, al) = self.split_qname(n)?;
+            let ans = match ap {
                 None => None,
-                Some(_) => {
-                    let u = resolve(ap.as_deref());
-                    if u.is_none() {
-                        return Err(Error::UnboundPrefix(ap.unwrap_or_default()));
-                    }
-                    u
-                }
+                Some(p) => match resolve(Some(p)) {
+                    Some(u) => Some(u),
+                    None => return Err(Error::UnboundPrefix(p.to_string())),
+                },
             };
-            if !seen.insert((al.clone(), ans.clone())) {
+            let duplicate = if let Some(seen) = seen.as_mut() {
+                !seen.insert((al.to_string(), ans.clone()))
+            } else {
+                attributes
+                    .iter()
+                    .any(|a| a.name.local.as_str() == al && a.name.namespace == ans)
+            };
+            if duplicate {
                 return Err(Error::DuplicateAttribute(n.to_string()));
             }
+            let value = std::mem::take(&mut attr.value);
+            let span = attr.span.clone();
             attributes.push(Attribute {
                 name: QName {
-                    prefix: ap,
-                    local: al,
+                    prefix: ap.map(str::to_string),
+                    local: al.to_string(),
                     namespace: ans,
                 },
                 value,
             });
-            attribute_value_spans.push(Some(value_span));
+            attribute_value_spans.push(Some(span));
         }
-        let span = SourceSpan {
-            full: start_tag.clone(),
-            start_tag,
-            end_tag: None,
-            self_closing: empty,
-        };
-        let id = NodeId(self.nodes.len());
-        self.nodes.push(Node::Element(ElementData {
-            name: QName {
-                prefix,
-                local,
-                namespace,
-            },
-            namespaces: frame,
-            attributes,
-            children: Vec::new(),
+        let source = SourceId::new(self.sources.len());
+        if source.is_some() {
+            self.sources.push(ElementSource {
+                start_tag,
+                end_tag_start: usize::MAX,
+                end_tag_end: 0,
+                attribute_value_spans: attribute_value_spans.into_boxed_slice(),
+            });
+        }
+        let id = self.push_node(
+            Node::Element(ElementData {
+                name: QName {
+                    prefix: prefix.map(str::to_string),
+                    local: local.to_string(),
+                    namespace,
+                },
+                namespaces: frame,
+                attributes,
+                children: Children::new(),
+                source,
+            }),
             parent,
-            attr_index: None,
-            source: Some(Box::new(ElementSource {
-                span,
-                attribute_value_spans,
-            })),
-        }));
-        if let Some(p) = parent {
-            if let Some(Node::Element(e)) = self.nodes.get_mut(p.0) {
-                e.children.push(id);
-            }
-        }
-        Ok((id, raw, empty, declared))
+        );
+        raw_attrs.clear();
+        self.raw_attrs = raw_attrs;
+        Ok((id, raw, empty))
     }
 
-    /// Unwinds the bindings an element declared when it closes.
-    fn leave_scope(&mut self, declared: Vec<Option<String>>) {
-        for p in declared.into_iter().rev() {
-            if let Some(stack) = self.scope.get_mut(&p) {
+    /// Splits a qualified name into borrowed prefix and local parts.
+    fn split_qname<'b>(&self, q: &'b str) -> Result<(Option<&'b str>, &'b str)> {
+        match q.split_once(':') {
+            None => Ok((None, q)),
+            Some((p, l)) if valid_name(p) && valid_name(l) => Ok((Some(p), l)),
+            _ => self.err(&format!("invalid qualified name '{q}'")),
+        }
+    }
+
+    /// Unwinds the namespace bindings `id` declared when it closes.
+    fn leave_scope(&mut self, id: NodeId) {
+        let Some(Node::Element(e)) = self.nodes.get(id.0) else {
+            return;
+        };
+        for (p, _) in e.namespaces.iter().rev() {
+            let key = p.as_deref().unwrap_or("");
+            if let Some(stack) = self.scope.get_mut(key) {
                 stack.pop();
                 if stack.is_empty() {
-                    self.scope.remove(&p);
+                    self.scope.remove(key);
                 }
             }
         }
     }
+}
+
+/// ASCII start-character of an XML name (the non-ASCII cases are handled
+/// by [`is_name_start`]).
+fn ascii_name_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b':'
+}
+
+/// ASCII name character (the non-ASCII cases are handled by
+/// [`is_name_char`]).
+fn ascii_name_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.')
 }

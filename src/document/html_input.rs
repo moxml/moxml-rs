@@ -303,7 +303,7 @@ pub(crate) fn coalesce_tree(doc: &mut Document, id: NodeId) {
     }
     if !absorbed.is_empty() {
         if let Some(Node::Element(element)) = doc.nodes.get_mut(id.0) {
-            element.children = merged.clone();
+            element.children = merged.clone().into();
         }
         for child in absorbed {
             detach_child(doc, child);
@@ -359,17 +359,14 @@ fn set_node_text(doc: &mut Document, id: NodeId, content: &str) {
 /// lists are rebuilt by the caller).
 fn detach_child(doc: &mut Document, id: NodeId) {
     if let Some(slot) = doc.parents.get_mut(id.0) {
-        *slot = None;
-    }
-    if let Some(Node::Element(element)) = doc.nodes.get_mut(id.0) {
-        element.parent = None;
+        *slot = Default::default();
     }
 }
 
 /// Direct child node IDs of an element (empty for non-elements).
 pub(crate) fn element_children(doc: &Document, id: NodeId) -> Vec<NodeId> {
     match doc.nodes.get(id.0) {
-        Some(Node::Element(element)) => element.children.clone(),
+        Some(Node::Element(element)) => element.children.to_vec(),
         _ => Vec::new(),
     }
 }

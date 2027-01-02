@@ -14,8 +14,9 @@ use leptris::NodeKind;
 use super::html_input::{self, Prepared};
 use super::Engine;
 use super::{
-    check_decl, Attribute, Doctype, Document, ElementData, Error, HtmlParseMode, HtmlParseOptions,
-    HtmlSerializeOptions, Node, NodeId, ParserPolicy, QName, Result, SerializeOptions, XML_NS,
+    check_decl, Attribute, Children, Doctype, Document, ElementData, Error, HtmlParseMode,
+    HtmlParseOptions, HtmlSerializeOptions, Node, NodeId, ParserPolicy, QName, Result,
+    SerializeOptions, XML_NS,
 };
 use crate::leptris_ffi as ffi;
 
@@ -97,6 +98,8 @@ fn convert_document(ldoc: &leptris::Document, max_levels: usize) -> Result<Docum
         entities: HashMap::new(),
         entity_expansion_limit: ParserPolicy::default().max_entity_expansion,
         parents: Vec::new(),
+        sources: Vec::new(),
+        attr_indices: HashMap::new(),
     };
     let mut root: Option<NodeId> = None;
     for node in ldoc.children() {
@@ -278,9 +281,7 @@ fn convert_element(
         name,
         namespaces,
         attributes,
-        children: Vec::new(),
-        parent: None,
-        attr_index: None,
+        children: Children::new(),
         source: None,
     }));
     let mut children = Vec::new();
@@ -289,9 +290,6 @@ fn convert_element(
             NodeKind::Element => {
                 let child = cn.element().ok_or(Error::InvalidNode)?;
                 let cid = convert_element(out, &child, level + 1, max_levels)?;
-                if let Some(Node::Element(e)) = out.nodes.get_mut(cid.0) {
-                    e.parent = Some(id);
-                }
                 children.push(cid);
             }
             NodeKind::Text => children.push(push_node(
@@ -317,7 +315,7 @@ fn convert_element(
         }
     }
     if let Some(Node::Element(e)) = out.nodes.get_mut(id.0) {
-        e.children = children;
+        e.children = children.into();
     }
     Ok(id)
 }

@@ -101,9 +101,9 @@ pub(crate) fn restore_element(doc: &mut Document, id: NodeId, token: &str) {
         element
             .attributes
             .retain(|attr| !(attr.name.local == MARKER_ATTR && attr.value == token));
-        element.attr_index = None;
         element.name.local = "noscript".to_string();
     }
+    doc.attr_indices.remove(&id);
 }
 
 fn copy_through(
