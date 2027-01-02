@@ -119,7 +119,7 @@ remaining gap:
 | `RelaxNG` | `relaxng::{Schema, RelaxNgError, supported}` | present | Engine-backed compile/validate, source/file, structured errors. |
 | `Schematron` (`compiler`, `evaluator`, `schema`) | `schematron::{SchematronSchema, Finding, ValidationSummary, ValidateOptions, QueryBinding, PatternInfo, PhaseInfo}` | present | Native ISO/IEC 19757-3 over the model/XPath 1.0; phases, abstract patterns/rules, `let`, include/extends, structured findings. XPath 2.0 query bindings refused loudly in both runtimes. |
 | `DTD` (`DTD::Parser`, `Reader`, `Validator`, `ContentModel`, `Resolver`, `SourceTree`, `Encoding`) | `dtd::{Dtd, DtdError, validate_internal_subset, introspect_dtd, DtdInventory, introspect_inventory}`, `document/dtd.rs` | present | Validation through engine + source-level introspection; external DTD files not resolved (safe policy), catalog integration beyond XInclude not wired (#140). |
-| `Validation` (multi-schema runner, `Result`/`Finding`, SARIF/JSON/text) + `moxml-validate` CLI | CLI `moxml validate` (XSD/RELAX NG/Schematron, multiple schema options, `--json`, `--phase`), MCP `validate` tool with SARIF 2.1.0 (`mcp::sarif`, private module) | partial | CLI supports combined validators + JSON; SARIF is exposed only through the MCP `validate` tool (not a public library renderer or CLI `--sarif`), and there is no Rust `Validation::Result` facade. |
+| `Validation` (multi-schema runner, `Result`/`Finding`, SARIF/JSON/text) + `moxml-validate` CLI | `validation::{Request, Report, Finding, ValidationError, validate_bytes, validate_file, validate_document, sarif, json, text, order_findings, VALIDATOR_ORDER}`, CLI `moxml validate` (XSD/RELAX NG/Schematron, multiple schema options, `--json`, `--sarif`, `--phase`), MCP `validate` tool with SARIF 2.1.0 (`mcp::sarif`) | present | Same validator order, kinds (`parse-error`, `validation-error`, `failed-assert`, `successful-report`), severity mapping, deterministic ordering and SARIF 2.1.0 layout as `Moxml::Validation`; parse failures are `parse` findings. Tests: `tests/validation_sarif.rs` (6) + CLI `validate`/`validate_sarif_output`. |
 | Schema introspection (`Moxml::XSD` introspection / canon Schema IR) | `introspection::{SchemaDescription, INTROSPECTION_SCHEMA, introspect_xsd, introspect_json_schema, introspect_toml, introspect_schematron, introspection_json_schema}`, `data/schema-introspection.schema.json` | present | Versioned `moxml.schema-introspection/1` document (Rust side; `moxml-ruby#1004` tracks exposing it through Ruby). |
 | JSON Schema 2020-12 (`moxml-ruby#1004`) | `jsonschema::{compile, validate*, is_valid}`, `introspection::introspect_json_schema` | present | Engine `yeptris::schema` compile-once plans; violations with JSON Pointer paths; Rust side implemented (`#110`). |
 | TOML↔JSON Schema 2020-12 mapping | `toml_schema::{infer_schema*, toml_to_json*, validate_document, validate_text}` | present | |
@@ -224,9 +224,9 @@ Ordered by parity impact (all tracked as focused issues):
    includes/imports, XSLT include/import and external DTD/entity resolution
    (Ruby accepts `catalog:` on those faces); host resource loader for remote
    reads; XInclude activation/policy integration.
-6. **Validation facade/SARIF (`#130` audit note)** — CLI + MCP SARIF exist;
-   public `Validation::Result`/SARIF renderer parity and `--sarif` CLI flag
-   would complete the Ruby `Moxml::Validation` surface.
+6. **Validation facade/SARIF** — delivered: public `moxml::validation`
+   facade (`Report`/`Finding`, JSON/SARIF/text renderers) and CLI `--sarif`
+   match `Moxml::Validation` (`tests/validation_sarif.rs`).
 7. **Diagnostics/Precono profile** — Rust has no Precono provider profile
    or channel API (not in the #130 named gap list).
 
