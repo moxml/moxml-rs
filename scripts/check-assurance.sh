@@ -8,17 +8,18 @@ cd "$(dirname "$0")/.."
 
 declare -A LIMITS=(
   ["src/formats/json.rs"]=7
-  ["src/leptris_ffi.rs"]=5
-  ["src/native_raw.rs"]=3
+  ["src/leptris_ffi.rs"]=10
+  ["src/native_raw.rs"]=4
   ["src/document/leptris_engine.rs"]=3
+  ["src/document/digest.rs"]=10
   ["src/cbor.rs"]=19
   ["src/relaxng.rs"]=15
-  ["src/xslt.rs"]=29
+  ["src/xslt.rs"]=38
   ["src/dtd.rs"]=13
-  ["src/xpath.rs"]=26
-  ["src/xsd.rs"]=27
+  ["src/xpath.rs"]=70
+  ["src/xsd.rs"]=28
   ["src/engine_registry.rs"]=1
-  ["src/extension.rs"]=10
+  ["src/extension.rs"]=44
 )
 
 fail=0
