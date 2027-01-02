@@ -155,7 +155,12 @@ let sheet = Stylesheet::compile_file_with_options(
 * XSLT compilation resolves `xsl:include` / `xsl:import` through the
   catalog (or against the stylesheet base URI) and inlines the modules in
   document order with namespace fixup; failures are `Error::Xslt`
-  (`cannot resolve`, `stylesheet inclusion loop`, ...).
+  (`cannot resolve`, `stylesheet inclusion loop`, ...). Transform-time
+  `document()` calls are **not** routed through the catalog or base URI:
+  libleptris 1.10.40 passes the href literally to `leptris_parse_file`
+  (relative to the process working directory; absolute paths and
+  `document('')` work, `file://` URIs and catalog URIs do not) — see
+  `docs/xslt.md`.
 * `Resolver` is `PartialEq`/`Eq` (loader identity by pointer) so
   `ParseConfig` keeps its derived equality.
 

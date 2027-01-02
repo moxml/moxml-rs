@@ -5,12 +5,22 @@
 //!
 //! [`Stylesheet::apply_to_string_with_options`] /
 //! [`Stylesheet::apply_to_with_options`] take a [`TransformOptions`]
-//! carrying top-level parameters and custom
-//! [`ExtensionFunction`]s. Functions are registered on the engine
-//! document prepared for that one transform and released with it, so a
-//! registration never leaks across transforms or documents. See
-//! [`crate::extension`] for the callback contract (arity validation,
-//! panic containment, error propagation).
+//! carrying top-level parameters, custom string-valued
+//! [`ExtensionFunction`]s and typed transform-scoped
+//! [`TypedExtensionFunction`]s. Functions are registered for that one
+//! transform and released with it, so a registration never leaks across
+//! transforms or documents. See [`crate::extension`] for the callback
+//! contracts (arity validation, panic containment, error propagation;
+//! typed arguments/returns, node handles, focus/`current()`, namespace
+//! resolution, per-transform state and `xsl:try`-catchable failures).
+//!
+//! # Result documents
+//!
+//! [`Stylesheet::apply_to_string_with_documents`] collects
+//! `xsl:result-document` secondary outputs into a caller-supplied map
+//! (`href => serialized`), mirroring moxml-ruby's
+//! `Stylesheet#apply_to_string(documents:)`. See `docs/xslt.md` for the
+//! supported output properties and the engine-backed limitations.
 //!
 //! # Streaming
 //!
@@ -46,10 +56,11 @@
 //!
 //! # WebAssembly
 //!
-//! This module is native-only (`#![cfg(not(target_arch = "wasm32"))]`).
-//! The wasm bundle does not export XSLT; `moxml-ts` exposes the API
-//! surface and reports the capability as unsupported (see
-//! `docs/xslt.md`).
+//! This module is native-only (`#![cfg(not(target_arch = "wasm32"))]`);
+//! the moxml-rs wasm bundle carries the pure-logic model faces only.
+//! Wasm XSLT is served by the engine wasm bundle (leptris-rs wasmface,
+//! bound by moxml-ts) — see `docs/xslt.md` for the lane split and
+//! remaining gaps.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -59,14 +70,21 @@ use std::io::{Read, Write};
 use std::os::raw::{c_char, c_int, c_uint, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
+use std::sync::{Arc, Mutex};
 
 use crate::catalog::{Composition, Resolver};
-use crate::document::{Document, Error, NodeId, ParserPolicy, QName, Result};
-use crate::extension::FunctionRegistration;
+use crate::document::{
+    Document, Error, NodeId, NodeKind, ParserPolicy, QName, Result, SerializeOptions,
+};
+use crate::extension::{panic_message, FunctionRegistration, TypedFunctionRegistration};
 use crate::leptris_ffi as ffi;
 use crate::native_raw::RawDoc;
 
-pub use crate::extension::{Arity, ExtensionError, ExtensionFunction, ExtensionFunctions};
+pub use crate::extension::{
+    Arity, ExtensionError, ExtensionFunction, ExtensionFunctions, FunctionArgKind, FunctionCall,
+    FunctionNode, FunctionNodeKind, FunctionValue, TypedExtensionCallback, TypedExtensionFunction,
+    TypedExtensionFunctions,
+};
 
 pub mod stream;
 pub use stream::{RecordStreamError, RecordStreamResult, RecordStreamer};
@@ -89,6 +107,15 @@ pub struct XsltCapabilities {
     /// Custom XPath/XSLT extension functions can be registered for one
     /// transform (or one XPath evaluation).
     pub extension_functions: bool,
+    /// Typed transform-scoped extension functions (typed arguments and
+    /// returns, node-set/sequence arguments, focus/`current()`,
+    /// namespace resolution, per-transform state, `xsl:try`-catchable
+    /// failures) through `leptris_xslt_register_function_ex`.
+    pub typed_extension_functions: bool,
+    /// Secondary outputs from `xsl:result-document` can be collected
+    /// into a caller-supplied map by
+    /// `Stylesheet::apply_to_string_with_documents`.
+    pub result_documents: bool,
     /// Result-tree streaming: the engine emits result bytes
     /// incrementally for stylesheets that qualify. Enabled
     /// unconditionally inside `leptris_xslt_apply*`; there is no caller
@@ -111,6 +138,8 @@ pub fn capabilities() -> XsltCapabilities {
         transform: true,
         params: true,
         extension_functions: true,
+        typed_extension_functions: true,
+        result_documents: true,
         result_streaming: true,
         record_window_streaming: true,
         schema_aware: true,
@@ -147,7 +176,15 @@ impl<'a> CompileOptions<'a> {
         CompileOptions::default()
     }
 
-    /// Base URI for relative `schema-location` resolution.
+    /// Base URI (a filesystem path or `file://` URI) for relative
+    /// `schema-location` resolution and catalog-style stylesheet module
+    /// (`xsl:include` / `xsl:import`) resolution.
+    ///
+    /// This base URI does **not** resolve transform-time `document()`
+    /// calls: libleptris passes `document()` hrefs literally to
+    /// `leptris_parse_file` (relative to the process working directory;
+    /// absolute paths work, `document('')` returns the stylesheet
+    /// document). See `docs/xslt.md`.
     pub fn base_uri(mut self, base_uri: &'a str) -> CompileOptions<'a> {
         self.base_uri = Some(base_uri);
         self
@@ -173,7 +210,9 @@ impl<'a> CompileOptions<'a> {
     /// is given, included/imported stylesheet modules are fetched
     /// through the resolver (or relative to the base URI) and inlined
     /// before compilation, mirroring moxml-ruby's
-    /// `Context#xslt(..., catalog:)`.
+    /// `Context#xslt(..., catalog:)`. Transform-time `document()` calls
+    /// are not routed through this catalog (engine limitation; see
+    /// [`CompileOptions::base_uri`] and `docs/xslt.md`).
     pub fn catalog(mut self, catalog: &'a Resolver) -> CompileOptions<'a> {
         self.catalog = Some(catalog);
         self
@@ -482,6 +521,38 @@ impl SchemaAwareStylesheet {
         self.inner.apply_to_string_with_functions(doc, functions)
     }
 
+    /// Transforms `doc` with typed extension functions.
+    pub fn apply_to_string_with_typed_functions(
+        &self,
+        doc: &Document,
+        functions: &TypedExtensionFunctions,
+    ) -> Result<String> {
+        self.inner
+            .apply_to_string_with_typed_functions(doc, functions)
+    }
+
+    /// Transforms `doc` and collects `xsl:result-document` secondary
+    /// outputs into `documents`.
+    pub fn apply_to_string_with_documents(
+        &self,
+        doc: &Document,
+        documents: &mut HashMap<String, String>,
+    ) -> Result<String> {
+        self.inner.apply_to_string_with_documents(doc, documents)
+    }
+
+    /// Transforms `doc` with options and collects `xsl:result-document`
+    /// secondary outputs into `documents`.
+    pub fn apply_to_string_with_options_and_documents(
+        &self,
+        doc: &Document,
+        options: &TransformOptions,
+        documents: &mut HashMap<String, String>,
+    ) -> Result<String> {
+        self.inner
+            .apply_to_string_with_options_and_documents(doc, options, documents)
+    }
+
     /// Transforms `doc` and parses the result into a Document.
     pub fn apply_to(&self, doc: &Document) -> Result<Document> {
         self.inner.apply_to(doc)
@@ -518,6 +589,16 @@ impl SchemaAwareStylesheet {
         options: &TransformOptions,
     ) -> Result<Document> {
         self.inner.apply_to_with_options(doc, options)
+    }
+
+    /// Transforms `doc` with typed extension functions and parses the
+    /// result into a Document.
+    pub fn apply_with_typed_functions(
+        &self,
+        doc: &Document,
+        functions: &TypedExtensionFunctions,
+    ) -> Result<Document> {
+        self.inner.apply_with_typed_functions(doc, functions)
     }
 
     /// Bounded-memory record-window streaming transform.
@@ -619,6 +700,7 @@ fn validate_stylesheet_xml(source: &str) -> Result<()> {
 pub struct TransformOptions {
     params: HashMap<String, String>,
     functions: ExtensionFunctions,
+    typed_functions: TypedExtensionFunctions,
 }
 
 impl TransformOptions {
@@ -657,6 +739,22 @@ impl TransformOptions {
         self
     }
 
+    /// Adds one typed transform-scoped extension function (a later
+    /// insert of the same namespace URI and local name replaces the
+    /// earlier one).
+    pub fn with_typed_function(mut self, function: TypedExtensionFunction) -> Self {
+        self.typed_functions.insert(function);
+        self
+    }
+
+    /// Adds all typed extension functions in `functions`.
+    pub fn with_typed_functions(mut self, functions: &TypedExtensionFunctions) -> Self {
+        for function in functions {
+            self.typed_functions.insert(function.clone());
+        }
+        self
+    }
+
     /// The top-level stylesheet parameters.
     pub fn params(&self) -> &HashMap<String, String> {
         &self.params
@@ -666,11 +764,530 @@ impl TransformOptions {
     pub fn functions(&self) -> &ExtensionFunctions {
         &self.functions
     }
+
+    /// The typed transform-scoped extension functions.
+    pub fn typed_functions(&self) -> &TypedExtensionFunctions {
+        &self.typed_functions
+    }
+}
+
+// ---- xsl:result-document secondary outputs ---------------------------
+//
+// libleptris's `xsl:result-document` implementation writes a static href
+// directly to the filesystem and exposes no capture/virtual-output hook.
+// To provide `Stylesheet::apply_to_string(documents:)` parity with
+// moxml-ruby, a stylesheet that contains `xsl:result-document` is
+// compiled a second time with those instructions rewritten into an
+// engine extension instruction in moxml's private namespace. During a
+// documents-collecting transform, a handler registered for that
+// extension instruction serializes the instruction's body (through the
+// engine's own extension-instruction content view) and records
+// `href => serialized` in the caller's map. Ordinary transforms keep
+// using the original engine handle, so the engine's file-writing
+// behaviour is unchanged unless collection is requested.
+
+const RESULT_DOCUMENT_NS: &str = "urn:moxml:xslt:result-document";
+const RESULT_DOCUMENT_LOCAL: &str = "result-document";
+const RESULT_DOCUMENT_PAYLOAD_NS: &str = "urn:moxml:xslt:result-document:payload";
+
+/// Effective output properties for an `xsl:result-document` (parsed
+/// from `xsl:output` declarations and overridden by the instruction's
+/// own attributes). Mirrors moxml-ruby's `OutputProperties` defaults.
+#[derive(Debug, Clone, Default)]
+struct OutputProperties {
+    method: Option<String>,
+    version: Option<String>,
+    encoding: Option<String>,
+    omit_xml_declaration: Option<bool>,
+    standalone: Option<String>,
+    indent: Option<bool>,
+}
+
+impl OutputProperties {
+    fn from_output_element(doc: &Document, id: NodeId) -> Result<Self> {
+        let mut props = OutputProperties::default();
+        if let Some(value) = doc.attribute_value(id, "method")? {
+            props.method = Some(value);
+        }
+        if let Some(value) = doc.attribute_value(id, "version")? {
+            props.version = Some(value);
+        }
+        if let Some(value) = doc.attribute_value(id, "encoding")? {
+            props.encoding = Some(value);
+        }
+        if let Some(value) = doc.attribute_value(id, "omit-xml-declaration")? {
+            props.omit_xml_declaration = Some(value == "yes");
+        }
+        if let Some(value) = doc.attribute_value(id, "standalone")? {
+            props.standalone = Some(value);
+        }
+        if let Some(value) = doc.attribute_value(id, "indent")? {
+            props.indent = Some(value == "yes");
+        }
+        Ok(props)
+    }
+
+    fn merge(&mut self, other: &OutputProperties) {
+        if other.method.is_some() {
+            self.method = other.method.clone();
+        }
+        if other.version.is_some() {
+            self.version = other.version.clone();
+        }
+        if other.encoding.is_some() {
+            self.encoding = other.encoding.clone();
+        }
+        if other.omit_xml_declaration.is_some() {
+            self.omit_xml_declaration = other.omit_xml_declaration;
+        }
+        if other.standalone.is_some() {
+            self.standalone = other.standalone.clone();
+        }
+        if other.indent.is_some() {
+            self.indent = other.indent;
+        }
+    }
+}
+
+fn parse_output_properties(
+    doc: &Document,
+    root: NodeId,
+) -> Result<HashMap<String, OutputProperties>> {
+    let mut outputs = HashMap::new();
+    for child in doc.child_elements(root)? {
+        if doc.namespace_uri_ref(child)? == Some(XSLT_NAMESPACE)
+            && doc.local_name_ref(child)? == "output"
+        {
+            let name = doc.attribute_value(child, "name")?.unwrap_or_default();
+            outputs.insert(name, OutputProperties::from_output_element(doc, child)?);
+        }
+    }
+    Ok(outputs)
+}
+
+fn result_document_elements(doc: &Document, root: NodeId) -> Result<Vec<NodeId>> {
+    let mut nodes = Vec::new();
+    for id in doc.descendants(root)? {
+        if doc.node_kind(id)? == NodeKind::Element
+            && doc.namespace_uri_ref(id)? == Some(XSLT_NAMESPACE)
+            && doc.local_name_ref(id)? == "result-document"
+        {
+            nodes.push(id);
+        }
+    }
+    Ok(nodes)
+}
+
+fn choose_unbound_prefix(doc: &Document, root: NodeId, base: &str) -> Result<String> {
+    let in_scope = doc.in_scope_namespaces(root)?;
+    let declared_ext = doc
+        .attribute_value(root, "extension-element-prefixes")?
+        .unwrap_or_default();
+    let mut counter = 0usize;
+    loop {
+        let candidate = if counter == 0 {
+            base.to_string()
+        } else {
+            format!("{base}{counter}")
+        };
+        let bound = in_scope
+            .iter()
+            .any(|decl| decl.prefix.as_deref() == Some(candidate.as_str()))
+            || declared_ext
+                .split_whitespace()
+                .any(|token| token == candidate);
+        if !bound {
+            return Ok(candidate);
+        }
+        counter += 1;
+    }
+}
+
+/// The stylesheet-side pieces of the result-document capture layer:
+/// a second compiled handle whose `xsl:result-document` instructions
+/// are extension instructions, plus the declared `xsl:output` formats.
+struct ResultDocumentCapture {
+    ptr: *mut ffi::LeptrisXslt,
+    outputs: Arc<HashMap<String, OutputProperties>>,
+}
+
+impl Drop for ResultDocumentCapture {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe { ffi::leptris_xslt_free(self.ptr) };
+        }
+    }
+}
+
+fn build_result_document_capture(
+    source: &str,
+    options: Option<&CompileOptions>,
+    default_base_uri: Option<&str>,
+) -> Result<Option<ResultDocumentCapture>> {
+    if !source.contains("result-document") {
+        return Ok(None);
+    }
+    let mut sheet_doc = Document::parse_with(source.as_bytes(), &stylesheet_policy())
+        .map_err(|err| Error::Xslt(format!("stylesheet is not well-formed XML: {err}")))?;
+    let root = sheet_doc.root();
+    if sheet_doc.namespace_uri_ref(root)? != Some(XSLT_NAMESPACE) {
+        return Ok(None);
+    }
+    let result_nodes = result_document_elements(&sheet_doc, root)?;
+    if result_nodes.is_empty() {
+        return Ok(None);
+    }
+    let outputs = Arc::new(parse_output_properties(&sheet_doc, root)?);
+    let prefix = choose_unbound_prefix(&sheet_doc, root, "moxml-result-document")?;
+    let payload_prefix = choose_unbound_prefix(&sheet_doc, root, "moxml-rd-payload")?;
+    sheet_doc
+        .declare_namespace(root, Some(&prefix), RESULT_DOCUMENT_NS)
+        .map_err(|err| Error::Xslt(format!("cannot declare result-document namespace: {err}")))?;
+    sheet_doc
+        .declare_namespace(root, Some(&payload_prefix), RESULT_DOCUMENT_PAYLOAD_NS)
+        .map_err(|err| {
+            Error::Xslt(format!(
+                "cannot declare result-document payload namespace: {err}"
+            ))
+        })?;
+    for (attribute, tokens) in [
+        ("extension-element-prefixes", vec![prefix.as_str()]),
+        (
+            "exclude-result-prefixes",
+            vec![prefix.as_str(), payload_prefix.as_str()],
+        ),
+    ] {
+        let current = sheet_doc
+            .attribute_value(root, attribute)?
+            .unwrap_or_default();
+        let mut updated = current.trim().to_string();
+        for token in tokens {
+            if !updated.split_whitespace().any(|existing| existing == token) {
+                if !updated.is_empty() {
+                    updated.push(' ');
+                }
+                updated.push_str(token);
+            }
+        }
+        if updated != current {
+            sheet_doc
+                .set_attribute_str(root, attribute, &updated)
+                .map_err(|err| {
+                    Error::Xslt(format!(
+                        "cannot extend {attribute} for result-document capture: {err}"
+                    ))
+                })?;
+        }
+    }
+    let payload_name = QName::ns(Some(&payload_prefix), "payload", RESULT_DOCUMENT_PAYLOAD_NS);
+    for id in result_nodes {
+        // The extension-instruction content view serializes a scratch
+        // result document; libleptris returns NULL for a rootless
+        // document (text-only result-document bodies). Wrapping the
+        // body in a private literal result element keeps the document
+        // rooted; the capture layer unwraps it before recording.
+        let payload = sheet_doc
+            .create_element(payload_name.clone())
+            .map_err(|err| Error::Xslt(format!("cannot build result-document payload: {err}")))?;
+        let children = sheet_doc.child_ids(id)?;
+        for child in children {
+            sheet_doc.append_child(payload, child).map_err(|err| {
+                Error::Xslt(format!("cannot move result-document content: {err}"))
+            })?;
+        }
+        sheet_doc
+            .append_child(id, payload)
+            .map_err(|err| Error::Xslt(format!("cannot attach result-document payload: {err}")))?;
+        sheet_doc
+            .set_node_name(
+                id,
+                QName::ns(Some(&prefix), RESULT_DOCUMENT_LOCAL, RESULT_DOCUMENT_NS),
+            )
+            .map_err(|err| Error::Xslt(format!("cannot rewrite xsl:result-document: {err}")))?;
+    }
+    let rewritten = sheet_doc
+        .to_xml()
+        .map_err(|err| Error::Xslt(format!("cannot serialize rewritten stylesheet: {err}")))?;
+    let ptr = compile_raw(&rewritten, options, default_base_uri)?;
+    Ok(Some(ResultDocumentCapture { ptr, outputs }))
+}
+
+fn cstring_engine(value: &str) -> CString {
+    let bytes: Vec<u8> = value.bytes().take_while(|&byte| byte != 0).collect();
+    CString::new(bytes).unwrap_or_default()
+}
+
+fn capture_attribute(
+    call: ffi::LeptrisXsltExtInstrCall,
+    name: &str,
+) -> std::result::Result<Option<String>, String> {
+    let c_name = CString::new(name)
+        .map_err(|_| format!("result-document attribute name `{name}` contains a NUL byte"))?;
+    let raw = unsafe { ffi::leptris_xslt_ext_instr_attribute(call, c_name.as_ptr()) };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let expanded = unsafe { ffi::leptris_xslt_ext_instr_attribute_avt(call, c_name.as_ptr()) };
+    if expanded.is_null() {
+        return Err(format!(
+            "result-document attribute `{name}` could not be evaluated"
+        ));
+    }
+    Ok(Some(
+        unsafe { ffi::cstr_to_string(expanded) }.unwrap_or_default(),
+    ))
+}
+
+fn extract_text_content(content: &str) -> String {
+    if content.is_empty() {
+        return String::new();
+    }
+    match Document::parse(content.as_bytes()) {
+        Ok(doc) => doc.descendant_text(doc.root()).unwrap_or_default(),
+        Err(_) => content.to_string(),
+    }
+}
+
+fn render_payload_xml(content: &str, indent: bool) -> String {
+    if content.is_empty() {
+        return String::new();
+    }
+    let Ok(doc) = Document::parse(content.as_bytes()) else {
+        return content.to_string();
+    };
+    let root = doc.root();
+    let Ok(children) = doc.child_ids(root) else {
+        return content.to_string();
+    };
+    if children.is_empty() {
+        return String::new();
+    }
+    let options = SerializeOptions {
+        xml_declaration: false,
+        preserve_declaration: false,
+        indent: if indent { Some(2) } else { None },
+        indent_text: None,
+        expand_empty: false,
+        ..SerializeOptions::default()
+    };
+    doc.to_xml_nodes_with(&children, &options)
+        .unwrap_or_else(|_| content.to_string())
+}
+
+fn secondary_xml_declaration(props: &OutputProperties) -> String {
+    let version = props.version.as_deref().unwrap_or("1.0");
+    let mut declaration = format!("<?xml version=\"{version}\"");
+    let encoding = props.encoding.as_deref().unwrap_or("UTF-8");
+    if !encoding.is_empty() {
+        declaration.push_str(&format!(" encoding=\"{encoding}\""));
+    }
+    if let Some(standalone) = props.standalone.as_deref() {
+        if standalone == "yes" || standalone == "no" {
+            declaration.push_str(&format!(" standalone=\"{standalone}\""));
+        }
+    }
+    declaration.push_str("?>");
+    declaration
+}
+
+fn join_declaration(declaration: String, body: String) -> String {
+    if declaration.is_empty() {
+        body
+    } else {
+        format!("{declaration}\n{body}")
+    }
+}
+
+fn serialize_secondary_result(content: &str, props: &OutputProperties) -> String {
+    let method = props.method.as_deref().unwrap_or("xml");
+    match method {
+        "text" => extract_text_content(content),
+        "html" => {
+            let body = render_payload_xml(content, props.indent.unwrap_or(false));
+            let declaration = if props.omit_xml_declaration == Some(false) {
+                secondary_xml_declaration(props)
+            } else {
+                String::new()
+            };
+            join_declaration(declaration, body)
+        }
+        _ => {
+            let body = render_payload_xml(content, props.indent.unwrap_or(false));
+            let declaration = if props.omit_xml_declaration.unwrap_or(false) {
+                String::new()
+            } else {
+                secondary_xml_declaration(props)
+            };
+            join_declaration(declaration, body)
+        }
+    }
+}
+
+struct ResultDocumentSlot {
+    documents: Arc<Mutex<HashMap<String, String>>>,
+    outputs: Arc<HashMap<String, OutputProperties>>,
+}
+
+unsafe extern "C" fn result_document_slot_free(user_data: *mut c_void) {
+    if !user_data.is_null() {
+        drop(Box::from_raw(user_data as *mut ResultDocumentSlot));
+    }
+}
+
+fn capture_result_document(
+    call: ffi::LeptrisXsltExtInstrCall,
+    slot: &ResultDocumentSlot,
+) -> std::result::Result<(), String> {
+    let mut props = OutputProperties::default();
+    if let Some(unnamed) = slot.outputs.get("") {
+        props.merge(unnamed);
+    }
+    let format = capture_attribute(call, "format")?.unwrap_or_default();
+    if !format.is_empty() {
+        if let Some(named) = slot.outputs.get(&format) {
+            props.merge(named);
+        }
+    }
+    if let Some(value) = capture_attribute(call, "method")? {
+        props.method = Some(value);
+    }
+    if let Some(value) = capture_attribute(call, "version")? {
+        props.version = Some(value);
+    }
+    if let Some(value) = capture_attribute(call, "encoding")? {
+        props.encoding = Some(value);
+    }
+    if let Some(value) = capture_attribute(call, "omit-xml-declaration")? {
+        props.omit_xml_declaration = Some(value == "yes");
+    }
+    if let Some(value) = capture_attribute(call, "indent")? {
+        props.indent = Some(value == "yes");
+    }
+    if let Some(value) = capture_attribute(call, "standalone")? {
+        props.standalone = Some(value);
+    }
+    let href = capture_attribute(call, "href")?.unwrap_or_default();
+    let content_ptr = unsafe { ffi::leptris_xslt_ext_instr_content(call) };
+    if content_ptr.is_null() {
+        return Err("result-document body could not be serialized".to_string());
+    }
+    let content = unsafe { ffi::cstr_to_string(content_ptr) }.unwrap_or_default();
+    let serialized = serialize_secondary_result(&content, &props);
+    let mut documents = slot
+        .documents
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    documents.insert(href, serialized);
+    Ok(())
+}
+
+unsafe fn result_document_fail(call: ffi::LeptrisXsltExtInstrCall, code: &str, message: &str) {
+    if call.is_null() {
+        return;
+    }
+    let c_code = cstring_engine(code);
+    let c_message = cstring_engine(message);
+    ffi::leptris_xslt_ext_instr_fail(call, c_code.as_ptr(), c_message.as_ptr());
+}
+
+unsafe extern "C" fn result_document_ext_instr_trampoline(
+    call: ffi::LeptrisXsltExtInstrCall,
+    user_data: *mut c_void,
+) -> c_int {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if call.is_null() || user_data.is_null() {
+            return Err("result-document handler received a null argument".to_string());
+        }
+        let slot = &*(user_data as *const ResultDocumentSlot);
+        capture_result_document(call, slot)
+    }));
+    match outcome {
+        Ok(Ok(())) => 0,
+        Ok(Err(message)) => {
+            result_document_fail(call, "FOER0000", &message);
+            1
+        }
+        Err(payload) => {
+            let message = format!(
+                "result-document capture panicked: {}",
+                panic_message(payload.as_ref())
+            );
+            result_document_fail(call, "FOER0000", &message);
+            1
+        }
+    }
+}
+
+/// Registers the result-document extension-instruction handler on the
+/// capture handle for one transform; Drop unregisters it and releases
+/// the slot.
+struct ResultDocumentRegistration {
+    xslt: *mut ffi::LeptrisXslt,
+    documents: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl ResultDocumentRegistration {
+    fn register(
+        xslt: *mut ffi::LeptrisXslt,
+        outputs: &Arc<HashMap<String, OutputProperties>>,
+    ) -> std::result::Result<Self, String> {
+        let documents = Arc::new(Mutex::new(HashMap::new()));
+        let slot = Box::into_raw(Box::new(ResultDocumentSlot {
+            documents: Arc::clone(&documents),
+            outputs: Arc::clone(outputs),
+        }));
+        let hooks = ffi::LeptrisXsltExtInstrHooks {
+            struct_size: std::mem::size_of::<ffi::LeptrisXsltExtInstrHooks>(),
+            free_user_data: Some(result_document_slot_free),
+            flags: 0,
+        };
+        let c_ns = CString::new(RESULT_DOCUMENT_NS).unwrap();
+        let c_local = CString::new(RESULT_DOCUMENT_LOCAL).unwrap();
+        let status = unsafe {
+            ffi::leptris_xslt_register_extension_instruction_ex(
+                xslt,
+                c_ns.as_ptr(),
+                c_local.as_ptr(),
+                Some(result_document_ext_instr_trampoline),
+                slot as *mut c_void,
+                &hooks,
+            )
+        };
+        if status != ffi::LEPTRIS_OK {
+            unsafe { drop(Box::from_raw(slot)) };
+            return Err(format!(
+                "engine rejected result-document capture registration (status {status})"
+            ));
+        }
+        Ok(ResultDocumentRegistration { xslt, documents })
+    }
+
+    fn documents(&self) -> HashMap<String, String> {
+        self.documents
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl Drop for ResultDocumentRegistration {
+    fn drop(&mut self) {
+        let c_ns = CString::new(RESULT_DOCUMENT_NS).unwrap();
+        let c_local = CString::new(RESULT_DOCUMENT_LOCAL).unwrap();
+        unsafe {
+            ffi::leptris_xslt_unregister_extension_instruction(
+                self.xslt,
+                c_ns.as_ptr(),
+                c_local.as_ptr(),
+            );
+        }
+    }
 }
 
 /// A compiled XSLT stylesheet.
 pub struct Stylesheet {
     ptr: *mut ffi::LeptrisXslt,
+    result_documents: Option<ResultDocumentCapture>,
 }
 
 impl std::fmt::Debug for Stylesheet {
@@ -685,6 +1302,49 @@ impl Drop for Stylesheet {
             unsafe { ffi::leptris_xslt_free(self.ptr) };
         }
     }
+}
+
+fn compile_raw(
+    source: &str,
+    options: Option<&CompileOptions>,
+    default_base_uri: Option<&str>,
+) -> Result<*mut ffi::LeptrisXslt> {
+    let cs = CString::new(source).map_err(|_| Error::Xslt("NUL in stylesheet source".into()))?;
+    let ptr = if let Some(options) = options {
+        let base_uri = options.base_uri.or(default_base_uri);
+        let base_uri_c = base_uri
+            .map(CString::new)
+            .transpose()
+            .map_err(|_| Error::Xslt("NUL in stylesheet base URI".into()))?;
+        let resolver_ctx = options
+            .schema_resolver
+            .map(|resolver| SchemaResolverCtx { resolver });
+        let mut c_options = ffi::LeptrisXsltCompileOptions {
+            struct_size: std::mem::size_of::<ffi::LeptrisXsltCompileOptions>(),
+            base_uri: base_uri_c
+                .as_ref()
+                .map_or(ptr::null(), |base| base.as_ptr()),
+            resolve_schema: None,
+            schema_user_data: ptr::null_mut(),
+            flags: if options.xsd11 {
+                ffi::LEPTRIS_XSLT_COMPILE_XSD11
+            } else {
+                0
+            },
+        };
+        if let Some(context) = resolver_ctx.as_ref() {
+            c_options.resolve_schema = Some(schema_resolver_trampoline);
+            c_options.schema_user_data = (context as *const SchemaResolverCtx<'_>) as *mut c_void;
+        }
+        unsafe { ffi::leptris_xslt_parse_ex(cs.as_ptr(), cs.as_bytes().len(), &c_options) }
+    } else {
+        unsafe { ffi::leptris_xslt_parse(cs.as_ptr(), cs.as_bytes().len()) }
+    };
+    if ptr.is_null() {
+        let message = unsafe { ffi::last_error() };
+        return Err(Error::Xslt(message));
+    }
+    Ok(ptr)
 }
 
 /// Quotes top-level stylesheet parameter values as XPath string
@@ -708,20 +1368,20 @@ impl Stylesheet {
     /// engine.
     pub fn compile(source: &str) -> Result<Stylesheet> {
         validate_stylesheet_xml(source)?;
-        let cs =
-            CString::new(source).map_err(|_| Error::Xslt("NUL in stylesheet source".into()))?;
-        let ptr = unsafe { ffi::leptris_xslt_parse(cs.as_ptr(), cs.as_bytes().len()) };
-        if ptr.is_null() {
-            let message = unsafe { ffi::last_error() };
-            return Err(Error::Xslt(message));
-        }
-        Ok(Stylesheet { ptr })
+        let ptr = compile_raw(source, None, None)?;
+        let result_documents = build_result_document_capture(source, None, None)?;
+        Ok(Stylesheet {
+            ptr,
+            result_documents,
+        })
     }
 
     /// Compiles a stylesheet from a file path. The file's path is the
     /// base URI, so relative `xsl:include` / `xsl:import` hrefs resolve
     /// against the stylesheet's directory (mirroring moxml-ruby's
-    /// `Context#xslt_file`).
+    /// `Context#xslt_file`). Transform-time `document()` calls do not
+    /// use this base URI (engine limitation; see
+    /// [`CompileOptions::base_uri`]).
     pub fn compile_file(path: &str) -> Result<Stylesheet> {
         let source = std::fs::read_to_string(path)
             .map_err(|e| Error::Xslt(format!("cannot read stylesheet {path}: {e}")))?;
@@ -778,40 +1438,13 @@ impl Stylesheet {
         options: &CompileOptions,
         default_base_uri: Option<&str>,
     ) -> Result<Stylesheet> {
-        let cs =
-            CString::new(source).map_err(|_| Error::Xslt("NUL in stylesheet source".into()))?;
-        let base_uri = options.base_uri.or(default_base_uri);
-        let base_uri_c = base_uri
-            .map(CString::new)
-            .transpose()
-            .map_err(|_| Error::Xslt("NUL in stylesheet base URI".into()))?;
-        let resolver_ctx = options
-            .schema_resolver
-            .map(|resolver| SchemaResolverCtx { resolver });
-        let mut c_options = ffi::LeptrisXsltCompileOptions {
-            struct_size: std::mem::size_of::<ffi::LeptrisXsltCompileOptions>(),
-            base_uri: base_uri_c
-                .as_ref()
-                .map_or(ptr::null(), |base| base.as_ptr()),
-            resolve_schema: None,
-            schema_user_data: ptr::null_mut(),
-            flags: if options.xsd11 {
-                ffi::LEPTRIS_XSLT_COMPILE_XSD11
-            } else {
-                0
-            },
-        };
-        if let Some(context) = resolver_ctx.as_ref() {
-            c_options.resolve_schema = Some(schema_resolver_trampoline);
-            c_options.schema_user_data = (context as *const SchemaResolverCtx<'_>) as *mut c_void;
-        }
-        let ptr =
-            unsafe { ffi::leptris_xslt_parse_ex(cs.as_ptr(), cs.as_bytes().len(), &c_options) };
-        if ptr.is_null() {
-            let message = unsafe { ffi::last_error() };
-            return Err(Error::Xslt(message));
-        }
-        Ok(Stylesheet { ptr })
+        let ptr = compile_raw(source, Some(options), default_base_uri)?;
+        let result_documents =
+            build_result_document_capture(source, Some(options), default_base_uri)?;
+        Ok(Stylesheet {
+            ptr,
+            result_documents,
+        })
     }
 
     /// True when the compiled stylesheet is schema-aware: it imported
@@ -962,7 +1595,13 @@ impl Stylesheet {
         doc: &Document,
         params: &HashMap<String, String>,
     ) -> Result<String> {
-        self.apply_to_string_inner(doc, params, &ExtensionFunctions::default())
+        self.apply_to_string_inner(
+            doc,
+            params,
+            &ExtensionFunctions::default(),
+            &TypedExtensionFunctions::default(),
+            None,
+        )
     }
 
     /// Transforms `doc` with top-level parameters and custom extension
@@ -972,7 +1611,13 @@ impl Stylesheet {
         doc: &Document,
         options: &TransformOptions,
     ) -> Result<String> {
-        self.apply_to_string_inner(doc, options.params(), options.functions())
+        self.apply_to_string_inner(
+            doc,
+            options.params(),
+            options.functions(),
+            options.typed_functions(),
+            None,
+        )
     }
 
     /// Transforms `doc` with custom extension functions (no top-level
@@ -983,7 +1628,69 @@ impl Stylesheet {
         doc: &Document,
         functions: &ExtensionFunctions,
     ) -> Result<String> {
-        self.apply_to_string_inner(doc, &HashMap::new(), functions)
+        self.apply_to_string_inner(
+            doc,
+            &HashMap::new(),
+            functions,
+            &TypedExtensionFunctions::default(),
+            None,
+        )
+    }
+
+    /// Transforms `doc` with typed transform-scoped extension functions
+    /// (no top-level parameters).
+    pub fn apply_to_string_with_typed_functions(
+        &self,
+        doc: &Document,
+        functions: &TypedExtensionFunctions,
+    ) -> Result<String> {
+        self.apply_to_string_inner(
+            doc,
+            &HashMap::new(),
+            &ExtensionFunctions::default(),
+            functions,
+            None,
+        )
+    }
+
+    /// Transforms `doc` and collects `xsl:result-document` secondary
+    /// outputs into `documents` as `href => serialized` entries
+    /// (moxml-ruby's `apply_to_string(documents:)` parity).
+    ///
+    /// The principal result is returned as usual. Only literal
+    /// `xsl:result-document` instructions in the compiled stylesheet
+    /// source are captured; imported/included modules keep the engine's
+    /// native behaviour. See `docs/xslt.md` for the supported output
+    /// properties.
+    pub fn apply_to_string_with_documents(
+        &self,
+        doc: &Document,
+        documents: &mut HashMap<String, String>,
+    ) -> Result<String> {
+        self.apply_to_string_inner(
+            doc,
+            &HashMap::new(),
+            &ExtensionFunctions::default(),
+            &TypedExtensionFunctions::default(),
+            Some(documents),
+        )
+    }
+
+    /// [`Stylesheet::apply_to_string_with_options`] with
+    /// `xsl:result-document` secondary-output collection.
+    pub fn apply_to_string_with_options_and_documents(
+        &self,
+        doc: &Document,
+        options: &TransformOptions,
+        documents: &mut HashMap<String, String>,
+    ) -> Result<String> {
+        self.apply_to_string_inner(
+            doc,
+            options.params(),
+            options.functions(),
+            options.typed_functions(),
+            Some(documents),
+        )
     }
 
     /// Transforms `doc` and parses the result into a Document.
@@ -1040,6 +1747,17 @@ impl Stylesheet {
         parse_result_document(output)
     }
 
+    /// Transforms `doc` with typed extension functions and parses the
+    /// result into a Document.
+    pub fn apply_with_typed_functions(
+        &self,
+        doc: &Document,
+        functions: &TypedExtensionFunctions,
+    ) -> Result<Document> {
+        let output = self.apply_to_string_with_typed_functions(doc, functions)?;
+        parse_result_document(output)
+    }
+
     /// Record-window streaming transform with default options: splits
     /// the source stream at `selector`-matched elements and transforms
     /// each record fragment in bounded memory. See [`RecordStreamer`]
@@ -1058,46 +1776,88 @@ impl Stylesheet {
         doc: &Document,
         params: &HashMap<String, String>,
         functions: &ExtensionFunctions,
+        typed_functions: &TypedExtensionFunctions,
+        documents: Option<&mut HashMap<String, String>>,
     ) -> Result<String> {
+        // Prepare parameter strings before touching the engine document
+        // so an early error leaves no registration behind.
+        let pairs = quote_params(params);
+        let c_names: Vec<CString> = pairs
+            .iter()
+            .map(|(name, _)| {
+                CString::new(name.as_str()).map_err(|_| Error::Xslt("NUL in parameter name".into()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let c_values: Vec<CString> = pairs
+            .iter()
+            .map(|(_, value)| {
+                CString::new(value.as_str())
+                    .map_err(|_| Error::Xslt("NUL in parameter value".into()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut flat: Vec<*const c_char> = Vec::new();
+        for (name, value) in c_names.iter().zip(c_values.iter()) {
+            flat.push(name.as_ptr());
+            flat.push(value.as_ptr());
+        }
+
+        let use_capture = documents.is_some() && self.result_documents.is_some();
+        let handle = if use_capture {
+            self.result_documents
+                .as_ref()
+                .map_or(self.ptr, |capture| capture.ptr)
+        } else {
+            self.ptr
+        };
+
         let raw = RawDoc::from_document(doc)?;
         let registration = if functions.is_empty() {
             None
         } else {
-            Some(
-                FunctionRegistration::register(raw.ptr, functions)
-                    .map_err(|err| Error::Xslt(err.to_string()))?,
-            )
-        };
-        let output = if params.is_empty() {
-            unsafe { ffi::leptris_xslt_apply_string(self.ptr, raw.ptr) }
-        } else {
-            let pairs = quote_params(params);
-            let c_names: Vec<CString> = pairs
-                .iter()
-                .map(|(n, _)| {
-                    CString::new(n.as_str())
-                        .map_err(|_| Error::Xslt("NUL in parameter name".into()))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let c_values: Vec<CString> = pairs
-                .iter()
-                .map(|(_, v)| {
-                    CString::new(v.as_str())
-                        .map_err(|_| Error::Xslt("NUL in parameter value".into()))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let mut flat: Vec<*const std::os::raw::c_char> = Vec::new();
-            for (n, v) in c_names.iter().zip(c_values.iter()) {
-                flat.push(n.as_ptr());
-                flat.push(v.as_ptr());
+            match FunctionRegistration::register(raw.ptr, functions) {
+                Ok(registration) => Some(registration),
+                Err(error) => {
+                    drop(raw);
+                    return Err(Error::Xslt(error.to_string()));
+                }
             }
+        };
+        let typed_registration = if typed_functions.is_empty() {
+            None
+        } else {
+            match TypedFunctionRegistration::register(handle, typed_functions) {
+                Ok(registration) => Some(registration),
+                Err(error) => {
+                    drop(raw);
+                    drop(registration);
+                    return Err(Error::Xslt(error.to_string()));
+                }
+            }
+        };
+        let result_document_registration = if use_capture {
+            match self.result_documents.as_ref() {
+                Some(capture) => {
+                    match ResultDocumentRegistration::register(handle, &capture.outputs) {
+                        Ok(registration) => Some(registration),
+                        Err(message) => {
+                            drop(raw);
+                            drop(registration);
+                            drop(typed_registration);
+                            return Err(Error::Xslt(message));
+                        }
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let output = if params.is_empty() {
+            unsafe { ffi::leptris_xslt_apply_string(handle, raw.ptr) }
+        } else {
             unsafe {
-                ffi::leptris_xslt_apply_string_params(
-                    self.ptr,
-                    raw.ptr,
-                    flat.as_ptr(),
-                    params.len(),
-                )
+                ffi::leptris_xslt_apply_string_params(handle, raw.ptr, flat.as_ptr(), params.len())
             }
         };
         let callback_error = if output.is_null() {
@@ -1112,10 +1872,15 @@ impl Stylesheet {
         } else {
             None
         };
+        let collected = result_document_registration
+            .as_ref()
+            .map(ResultDocumentRegistration::documents);
         // The engine document owns the extension-function entries that
         // point at the callback slots: release the document first.
         drop(raw);
         drop(registration);
+        drop(typed_registration);
+        drop(result_document_registration);
         if output.is_null() {
             let message = callback_error
                 .or(engine_error)
@@ -1124,6 +1889,11 @@ impl Stylesheet {
         }
         let result = unsafe { ffi::cstr_to_string(output) }.unwrap_or_default();
         unsafe { ffi::leptris_free_string(output) };
+        if let Some(target) = documents {
+            if let Some(collected) = collected {
+                target.extend(collected);
+            }
+        }
         Ok(result)
     }
 }

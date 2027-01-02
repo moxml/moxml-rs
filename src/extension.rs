@@ -7,6 +7,16 @@
 //! (XPath node-sets are flattened to their string value; numbers and
 //! booleans are stringified) and the callback returns a string.
 //!
+//! [`TypedExtensionFunction`] wraps the engine's richer transform-scoped
+//! `leptris_xslt_register_function_ex` face for XSLT transforms: typed
+//! arguments ([`FunctionArgKind`], node handles via [`FunctionNode`],
+//! sequence counts/items), focus and `current()` nodes, namespace URI
+//! resolution, per-transform state, typed returns ([`FunctionValue`]:
+//! string, number, boolean, node-set or empty) and `xsl:try`-catchable
+//! errors ([`ExtensionError::with_code`], default `FOER0000`). Typed
+//! functions are registered on the compiled stylesheet handle for one
+//! transform and removed when it ends.
+//!
 //! Registrations are scoped to one evaluation or one transform: they
 //! are installed on the engine document that backs that call and are
 //! released when it is dropped, so a registration never outlives the
@@ -45,6 +55,7 @@
 
 use std::ffi::{CStr, CString};
 use std::fmt;
+use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -64,22 +75,45 @@ extern "C" {
 }
 
 /// A failure raised by an extension function declaration or callback.
+///
+/// A typed XSLT extension callback may attach an XPath/XSLT error code
+/// (for example `FOER0000` or `XPTY0004`) with
+/// [`ExtensionError::with_code`]; the engine records it on the XPath
+/// error channel so `xsl:try`/`xsl:catch` can catch the failure. An
+/// error without a code is reported as `FOER0000`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionError {
     message: String,
+    code: Option<String>,
 }
 
 impl ExtensionError {
-    /// Creates an error with the given message.
+    /// Creates an error with the given message and no explicit code.
     pub fn new(message: impl Into<String>) -> Self {
         ExtensionError {
             message: message.into(),
+            code: None,
+        }
+    }
+
+    /// Creates an error carrying an XPath/XSLT error code (e.g.
+    /// `FOER0000`) and a message. An empty code is treated as no code.
+    pub fn with_code(code: impl Into<String>, message: impl Into<String>) -> Self {
+        let code = code.into();
+        ExtensionError {
+            message: message.into(),
+            code: if code.is_empty() { None } else { Some(code) },
         }
     }
 
     /// The error message.
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// The explicit XPath/XSLT error code, if one was attached.
+    pub fn code(&self) -> Option<&str> {
+        self.code.as_deref()
     }
 
     fn into_message(self) -> String {
@@ -97,15 +131,13 @@ impl std::error::Error for ExtensionError {}
 
 impl From<String> for ExtensionError {
     fn from(message: String) -> Self {
-        ExtensionError { message }
+        ExtensionError::new(message)
     }
 }
 
 impl From<&str> for ExtensionError {
     fn from(message: &str) -> Self {
-        ExtensionError {
-            message: message.to_string(),
-        }
+        ExtensionError::new(message)
     }
 }
 
@@ -394,7 +426,1009 @@ fn validate_function_name(name: &str) -> Result<(), ExtensionError> {
     }
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+// ---- Typed XSLT extension functions -----------------------------------
+//
+// `leptris_xslt_register_function_ex` exposes the richer transform-scoped
+// extension surface: typed argument kinds, node-set/sequence arguments,
+// focus and `current()` nodes, stylesheet namespace resolution, per-
+// transform state, typed returns and `xsl:try`-catchable failures.
+//
+// These functions live on the compiled stylesheet handle for the duration
+// of one transform; the registration guard below removes them when the
+// transform returns (or fails).
+
+/// The kind of a typed extension-function argument, as reported by the
+/// engine's XPath value conversion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionArgKind {
+    /// String or untyped atomic value.
+    String,
+    /// XPath number (double).
+    Number,
+    /// XPath boolean.
+    Boolean,
+    /// XPath node-set.
+    NodeSet,
+    /// XPath 2.0+/3.1 sequence value.
+    Sequence,
+    /// Map, array or another opaque carrier.
+    Other,
+}
+
+/// The kind of a node handle passed to a typed extension function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FunctionNodeKind {
+    /// Element node.
+    Element,
+    /// Attribute node.
+    Attribute,
+    /// Text node.
+    Text,
+    /// CDATA section node.
+    CData,
+    /// Comment node.
+    Comment,
+    /// Processing-instruction node.
+    ProcessingInstruction,
+    /// Document node.
+    Document,
+    /// Document type node.
+    DocType,
+    /// Any other engine node kind.
+    Other,
+}
+
+/// A borrowed node handle passed to a typed extension function.
+///
+/// A `FunctionNode` is created by [`FunctionCall::arg_nodes`],
+/// [`FunctionCall::context_node`], [`FunctionCall::current_node`] or
+/// [`FunctionCall::arg_node`], and is tied to the callback invocation:
+/// it cannot outlive the call (the engine's node pointer is only valid
+/// while the transform runs). Pass a node back as a node-set result
+/// with [`FunctionValue::nodes`].
+#[derive(Clone, Copy)]
+pub struct FunctionNode<'a> {
+    raw: ffi::LeptrisNodeRef,
+    _life: PhantomData<&'a ()>,
+}
+
+impl PartialEq for FunctionNode<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw == other.raw
+    }
+}
+
+impl Eq for FunctionNode<'_> {}
+
+impl fmt::Debug for FunctionNode<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FunctionNode")
+            .field("kind", &self.kind())
+            .field("name", &self.name())
+            .finish()
+    }
+}
+
+impl FunctionNode<'_> {
+    fn wrap(raw: ffi::LeptrisNodeRef) -> Option<Self> {
+        if raw.is_null() {
+            None
+        } else {
+            Some(FunctionNode {
+                raw,
+                _life: PhantomData,
+            })
+        }
+    }
+
+    /// The node's kind.
+    pub fn kind(&self) -> FunctionNodeKind {
+        match unsafe { ffi::leptris_node_get_type(self.raw) } {
+            ffi::LEPTRIS_NODE_TYPE_ELEMENT => FunctionNodeKind::Element,
+            ffi::LEPTRIS_NODE_TYPE_ATTRIBUTE => FunctionNodeKind::Attribute,
+            ffi::LEPTRIS_NODE_TYPE_TEXT => FunctionNodeKind::Text,
+            ffi::LEPTRIS_NODE_TYPE_CDATA => FunctionNodeKind::CData,
+            ffi::LEPTRIS_NODE_TYPE_COMMENT => FunctionNodeKind::Comment,
+            ffi::LEPTRIS_NODE_TYPE_PI => FunctionNodeKind::ProcessingInstruction,
+            ffi::LEPTRIS_NODE_TYPE_DOCUMENT => FunctionNodeKind::Document,
+            ffi::LEPTRIS_NODE_TYPE_DOCTYPE => FunctionNodeKind::DocType,
+            _ => FunctionNodeKind::Other,
+        }
+    }
+
+    /// The element name, attribute name or processing-instruction
+    /// target; `None` for other kinds.
+    pub fn name(&self) -> Option<String> {
+        let ptr = unsafe {
+            match self.kind() {
+                FunctionNodeKind::Element => {
+                    ffi::leptris_element_name(self.raw as *mut ffi::LeptrisElement)
+                }
+                FunctionNodeKind::Attribute => {
+                    ffi::leptris_attribute_get_name(self.raw as *mut ffi::LeptrisAttribute)
+                }
+                FunctionNodeKind::ProcessingInstruction => {
+                    ffi::leptris_pi_node_get_target(self.raw)
+                }
+                _ => return None,
+            }
+        };
+        unsafe { ffi::cstr_to_string(ptr) }
+    }
+
+    /// The node's string value: an element's text content, a text /
+    /// CDATA / comment node's content, a processing instruction's
+    /// data, or an attribute's value.
+    pub fn text(&self) -> Option<String> {
+        let ptr = unsafe {
+            match self.kind() {
+                FunctionNodeKind::Element => {
+                    ffi::leptris_element_text(self.raw as *mut ffi::LeptrisElement)
+                }
+                FunctionNodeKind::Text => ffi::leptris_text_node_get_content(self.raw),
+                FunctionNodeKind::Comment => ffi::leptris_comment_node_get_content(self.raw),
+                FunctionNodeKind::CData => ffi::leptris_cdata_node_get_content(self.raw),
+                FunctionNodeKind::ProcessingInstruction => ffi::leptris_pi_node_get_data(self.raw),
+                FunctionNodeKind::Attribute => {
+                    let parent = ffi::leptris_node_parent(self.raw);
+                    if parent.is_null() {
+                        return None;
+                    }
+                    ffi::leptris_attribute_get_value(parent, self.raw as *mut ffi::LeptrisAttribute)
+                }
+                _ => return None,
+            }
+        };
+        unsafe { ffi::cstr_to_string(ptr) }
+    }
+}
+
+unsafe fn borrowed_cstr<'a>(ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    CStr::from_ptr(ptr).to_str().ok()
+}
+
+/// The per-invocation view handed to a typed extension callback.
+///
+/// It exposes typed arguments, node handles, the XPath focus, the XSLT
+/// `current()` node, and the calling instruction's namespace bindings.
+/// A `FunctionCall` is only valid for the duration of the callback; do
+/// not retain it (or node handles derived from it) beyond the callback.
+pub struct FunctionCall {
+    raw: ffi::LeptrisXsltFnCall,
+}
+
+impl fmt::Debug for FunctionCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FunctionCall")
+            .field("arg_count", &self.arg_count())
+            .finish()
+    }
+}
+
+impl FunctionCall {
+    /// Number of arguments passed to the call.
+    pub fn arg_count(&self) -> usize {
+        unsafe { ffi::leptris_xslt_fn_arg_count(self.raw) }
+    }
+
+    /// The kind of argument `index` (`FunctionArgKind::Other` for an
+    /// out-of-range index).
+    pub fn arg_kind(&self, index: usize) -> FunctionArgKind {
+        match unsafe { ffi::leptris_xslt_fn_arg_kind(self.raw, index) } {
+            ffi::LEPTRIS_XSLT_FN_ARG_STRING => FunctionArgKind::String,
+            ffi::LEPTRIS_XSLT_FN_ARG_NUMBER => FunctionArgKind::Number,
+            ffi::LEPTRIS_XSLT_FN_ARG_BOOLEAN => FunctionArgKind::Boolean,
+            ffi::LEPTRIS_XSLT_FN_ARG_NODESET => FunctionArgKind::NodeSet,
+            ffi::LEPTRIS_XSLT_FN_ARG_SEQUENCE => FunctionArgKind::Sequence,
+            _ => FunctionArgKind::Other,
+        }
+    }
+
+    /// XPath string value of argument `index` (strings are returned
+    /// directly; numbers, booleans and node-sets convert per XPath
+    /// rules). `None` for an out-of-range index or non-UTF-8 content.
+    pub fn arg_string(&self, index: usize) -> Option<&str> {
+        unsafe { borrowed_cstr(ffi::leptris_xslt_fn_arg_string(self.raw, index)) }
+    }
+
+    /// XPath number value of argument `index`. `None` for an
+    /// out-of-range index.
+    pub fn arg_number(&self, index: usize) -> Option<f64> {
+        let mut value: f64 = 0.0;
+        let ok = unsafe { ffi::leptris_xslt_fn_arg_number(self.raw, index, &mut value) };
+        if ok != 0 {
+            Some(value)
+        } else {
+            None
+        }
+    }
+
+    /// XPath boolean value of argument `index`. `None` for an
+    /// out-of-range index.
+    pub fn arg_boolean(&self, index: usize) -> Option<bool> {
+        let mut value: c_int = 0;
+        let ok = unsafe { ffi::leptris_xslt_fn_arg_boolean(self.raw, index, &mut value) };
+        if ok != 0 {
+            Some(value != 0)
+        } else {
+            None
+        }
+    }
+
+    /// Atomic type name of argument `index` (e.g. `"xs:untypedAtomic"`,
+    /// `"xs:date"`), or `None` when untyped / not applicable.
+    pub fn arg_type_name(&self, index: usize) -> Option<&str> {
+        unsafe { borrowed_cstr(ffi::leptris_xslt_fn_arg_type_name(self.raw, index)) }
+    }
+
+    /// Node count of a node-set argument (0 for any other kind).
+    pub fn arg_node_count(&self, index: usize) -> usize {
+        unsafe { ffi::leptris_xslt_fn_arg_node_count(self.raw, index) }
+    }
+
+    /// Node `node_index` of a node-set argument.
+    pub fn arg_node(&self, index: usize, node_index: usize) -> Option<FunctionNode<'_>> {
+        let raw = unsafe { ffi::leptris_xslt_fn_arg_node(self.raw, index, node_index) };
+        FunctionNode::wrap(raw)
+    }
+
+    /// Every node of a node-set argument (empty for other kinds).
+    pub fn arg_nodes(&self, index: usize) -> Vec<FunctionNode<'_>> {
+        let count = self.arg_node_count(index);
+        let mut nodes = Vec::with_capacity(count);
+        for node_index in 0..count {
+            if let Some(node) = self.arg_node(index, node_index) {
+                nodes.push(node);
+            }
+        }
+        nodes
+    }
+
+    /// Item count of argument `index`: 1 for an atomic scalar, the
+    /// node count for a node-set, the member count for a sequence, 0
+    /// for an empty value.
+    pub fn arg_item_count(&self, index: usize) -> usize {
+        unsafe { ffi::leptris_xslt_fn_arg_item_count(self.raw, index) }
+    }
+
+    /// String value of item `item_index` of argument `index`.
+    pub fn arg_item_string(&self, index: usize, item_index: usize) -> Option<&str> {
+        unsafe {
+            borrowed_cstr(ffi::leptris_xslt_fn_arg_item_string(
+                self.raw, index, item_index,
+            ))
+        }
+    }
+
+    /// The XPath focus's context item (a source or result node handle);
+    /// `None` when the focus item is not a node or there is no context.
+    pub fn context_node(&self) -> Option<FunctionNode<'_>> {
+        FunctionNode::wrap(unsafe { ffi::leptris_xslt_fn_context_node(self.raw) })
+    }
+
+    /// The XSLT `current()` node of the template or `xsl:for-each` in
+    /// flight (`None` outside one).
+    pub fn current_node(&self) -> Option<FunctionNode<'_>> {
+        FunctionNode::wrap(unsafe { ffi::leptris_xslt_fn_current_node(self.raw) })
+    }
+
+    /// XPath focus position (1-based) of the call site.
+    pub fn context_position(&self) -> f64 {
+        unsafe { ffi::leptris_xslt_fn_context_position(self.raw) }
+    }
+
+    /// XPath focus size at the call site.
+    pub fn context_size(&self) -> f64 {
+        unsafe { ffi::leptris_xslt_fn_context_size(self.raw) }
+    }
+
+    /// Resolve a namespace prefix in the calling instruction's in-scope
+    /// stylesheet bindings (then the pre-bound `fn`/`xs`/`math`/`map`/
+    /// `array`/`err` prefixes, then the context node's in-scope
+    /// declarations). An empty prefix resolves the default namespace;
+    /// `None` when unbound.
+    pub fn namespace_uri(&self, prefix: &str) -> Option<&str> {
+        let c_prefix = CString::new(prefix).ok()?;
+        unsafe {
+            borrowed_cstr(ffi::leptris_xslt_fn_namespace_uri(
+                self.raw,
+                c_prefix.as_ptr(),
+            ))
+        }
+    }
+}
+
+/// The result of a typed XSLT extension function.
+///
+/// `Nodes` carries borrowed handles from the call (arguments, context
+/// item or `current()` node); the engine copies the pointer array
+/// before the callback returns. `Empty` yields the empty string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FunctionValue<'a> {
+    /// No result set: the engine answers an empty string.
+    Empty,
+    /// String result.
+    String(String),
+    /// XPath number result.
+    Number(f64),
+    /// XPath boolean result.
+    Boolean(bool),
+    /// Node-set result.
+    Nodes(Vec<FunctionNode<'a>>),
+}
+
+impl<'a> FunctionValue<'a> {
+    /// A string result.
+    pub fn string<S: Into<String>>(value: S) -> Self {
+        FunctionValue::String(value.into())
+    }
+
+    /// A number result.
+    pub fn number(value: f64) -> Self {
+        FunctionValue::Number(value)
+    }
+
+    /// A boolean result.
+    pub fn boolean(value: bool) -> Self {
+        FunctionValue::Boolean(value)
+    }
+
+    /// A node-set result.
+    pub fn nodes(nodes: Vec<FunctionNode<'a>>) -> Self {
+        FunctionValue::Nodes(nodes)
+    }
+
+    /// The empty result (empty string).
+    pub fn empty() -> Self {
+        FunctionValue::Empty
+    }
+}
+
+impl<'a> From<String> for FunctionValue<'a> {
+    fn from(value: String) -> Self {
+        FunctionValue::String(value)
+    }
+}
+
+impl<'a> From<&'a str> for FunctionValue<'a> {
+    fn from(value: &'a str) -> Self {
+        FunctionValue::String(value.to_string())
+    }
+}
+
+impl<'a> From<f64> for FunctionValue<'a> {
+    fn from(value: f64) -> Self {
+        FunctionValue::Number(value)
+    }
+}
+
+impl<'a> From<bool> for FunctionValue<'a> {
+    fn from(value: bool) -> Self {
+        FunctionValue::Boolean(value)
+    }
+}
+
+impl<'a> From<()> for FunctionValue<'a> {
+    fn from(_: ()) -> Self {
+        FunctionValue::Empty
+    }
+}
+
+/// The callback behind a stateless [`TypedExtensionFunction`].
+pub type TypedExtensionCallback = dyn for<'a> Fn(&'a FunctionCall) -> Result<FunctionValue<'a>, ExtensionError>
+    + Send
+    + Sync
+    + 'static;
+
+type StateInit = dyn Fn() -> *mut c_void + Send + Sync + 'static;
+type StateFree = dyn Fn(*mut c_void) + Send + Sync + 'static;
+type ErasedStatefulCallback = dyn for<'a> Fn(&'a FunctionCall, *mut c_void) -> Result<FunctionValue<'a>, ExtensionError>
+    + Send
+    + Sync
+    + 'static;
+
+struct StatefulAdapter<S, F> {
+    callback: F,
+    _state: PhantomData<fn() -> S>,
+}
+
+impl<S: 'static, F> StatefulAdapter<S, F>
+where
+    F: for<'a> Fn(&'a FunctionCall, &mut S) -> Result<FunctionValue<'a>, ExtensionError>
+        + Send
+        + Sync,
+{
+    fn call<'a>(
+        &self,
+        call: &'a FunctionCall,
+        state: *mut c_void,
+    ) -> Result<FunctionValue<'a>, ExtensionError> {
+        if state.is_null() {
+            return Err(ExtensionError::new("extension function state unavailable"));
+        }
+        let state = unsafe { &mut *(state as *mut S) };
+        (self.callback)(call, state)
+    }
+}
+
+fn erase_stateful_callback<S, F>(adapter: StatefulAdapter<S, F>) -> Arc<ErasedStatefulCallback>
+where
+    S: 'static,
+    F: for<'a> Fn(&'a FunctionCall, &mut S) -> Result<FunctionValue<'a>, ExtensionError>
+        + Send
+        + Sync
+        + 'static,
+{
+    Arc::new(move |call, state| adapter.call(call, state))
+}
+
+#[derive(Clone)]
+enum TypedFunctionKind {
+    Stateless(Arc<TypedExtensionCallback>),
+    Stateful {
+        init: Arc<StateInit>,
+        free_state: Arc<StateFree>,
+        callback: Arc<ErasedStatefulCallback>,
+    },
+}
+
+/// A named, typed XSLT extension function (`leptris_xslt_register_function_ex`).
+///
+/// Resolution is by **namespace URI + local name**: a prefixed call
+/// `prefix:local(...)` in the stylesheet resolves `prefix` through the
+/// calling instruction's in-scope bindings and matches
+/// `(namespace_uri, local_name)`; an unprefixed call matches a
+/// registration with an empty namespace URI (use
+/// [`TypedExtensionFunction::unqualified`]).
+///
+/// The callback receives a [`FunctionCall`] carrying typed arguments,
+/// node handles, focus/`current()`, and namespace bindings, and returns
+/// a [`FunctionValue`] (string, number, boolean, node-set or empty).
+/// Returning `Err(ExtensionError)` fails the transform with a
+/// `xsl:try`-catchable error (`FOER0000` unless
+/// [`ExtensionError::with_code`] supplies a code). Callback panics are
+/// contained and become errors; no unwind crosses the C ABI.
+///
+/// # Per-transform state
+///
+/// [`TypedExtensionFunction::with_state`] registers a state factory:
+/// every transform of the stylesheet gets a fresh state value, the
+/// callback mutates it, and the state is dropped when the transform
+/// ends. Concurrent transforms of one stylesheet each get their own
+/// state.
+///
+/// ```
+/// use moxml::xslt::{FunctionValue, TypedExtensionFunction};
+///
+/// let double = TypedExtensionFunction::new("urn:my", "double", |call| {
+///     let n = call.arg_number(0).unwrap_or(0.0);
+///     Ok(FunctionValue::Number(n * 2.0))
+/// });
+/// assert_eq!(double.namespace_uri(), "urn:my");
+/// assert_eq!(double.local_name(), "double");
+/// ```
+#[derive(Clone)]
+pub struct TypedExtensionFunction {
+    ns_uri: String,
+    local_name: String,
+    arity: Arity,
+    kind: TypedFunctionKind,
+}
+
+impl TypedExtensionFunction {
+    /// Declares a stateless typed extension function with any arity
+    /// (0-32). Use [`TypedExtensionFunction::with_arity`] to constrain
+    /// the call.
+    pub fn new<F>(
+        namespace_uri: impl Into<String>,
+        local_name: impl Into<String>,
+        callback: F,
+    ) -> Self
+    where
+        F: for<'a> Fn(&'a FunctionCall) -> Result<FunctionValue<'a>, ExtensionError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let callback: Arc<TypedExtensionCallback> = Arc::new(callback);
+        TypedExtensionFunction {
+            ns_uri: namespace_uri.into(),
+            local_name: local_name.into(),
+            arity: Arity::Any,
+            kind: TypedFunctionKind::Stateless(callback),
+        }
+    }
+
+    /// Declares an unqualified (empty namespace URI) typed extension
+    /// function.
+    pub fn unqualified<F>(local_name: impl Into<String>, callback: F) -> Self
+    where
+        F: for<'a> Fn(&'a FunctionCall) -> Result<FunctionValue<'a>, ExtensionError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        TypedExtensionFunction::new("", local_name, callback)
+    }
+
+    /// Declares a typed extension function with per-transform state:
+    /// for every transform `init()` creates a fresh `S`, the callback
+    /// receives `&mut S` on each call, and the state is dropped when the
+    /// transform ends.
+    pub fn with_state<S, I, F>(
+        namespace_uri: impl Into<String>,
+        local_name: impl Into<String>,
+        init: I,
+        callback: F,
+    ) -> Self
+    where
+        S: 'static,
+        I: Fn() -> S + Send + Sync + 'static,
+        F: for<'a> Fn(&'a FunctionCall, &mut S) -> Result<FunctionValue<'a>, ExtensionError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let init: Arc<StateInit> = Arc::new(move || Box::into_raw(Box::new(init())) as *mut c_void);
+        let free_state: Arc<StateFree> = Arc::new(|ptr: *mut c_void| {
+            if !ptr.is_null() {
+                unsafe { drop(Box::from_raw(ptr as *mut S)) };
+            }
+        });
+        let adapter = StatefulAdapter {
+            callback,
+            _state: PhantomData,
+        };
+        let callback = erase_stateful_callback(adapter);
+        TypedExtensionFunction {
+            ns_uri: namespace_uri.into(),
+            local_name: local_name.into(),
+            arity: Arity::Any,
+            kind: TypedFunctionKind::Stateful {
+                init,
+                free_state,
+                callback,
+            },
+        }
+    }
+
+    /// Declares an unqualified typed extension function with
+    /// per-transform state.
+    pub fn unqualified_with_state<S, I, F>(
+        local_name: impl Into<String>,
+        init: I,
+        callback: F,
+    ) -> Self
+    where
+        S: 'static,
+        I: Fn() -> S + Send + Sync + 'static,
+        F: for<'a> Fn(&'a FunctionCall, &mut S) -> Result<FunctionValue<'a>, ExtensionError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        TypedExtensionFunction::with_state("", local_name, init, callback)
+    }
+
+    /// Sets the accepted argument count.
+    pub fn with_arity(mut self, arity: Arity) -> Self {
+        self.arity = arity;
+        self
+    }
+
+    /// The namespace URI the function is registered under (empty for
+    /// an unqualified function).
+    pub fn namespace_uri(&self) -> &str {
+        &self.ns_uri
+    }
+
+    /// The function's local name as written in XPath expressions.
+    pub fn local_name(&self) -> &str {
+        &self.local_name
+    }
+
+    /// The expanded name (`{namespace}local`, or `local` when
+    /// unqualified), used in diagnostics.
+    pub fn qualified_name(&self) -> String {
+        if self.ns_uri.is_empty() {
+            self.local_name.clone()
+        } else {
+            format!("{{{}}}{}", self.ns_uri, self.local_name)
+        }
+    }
+
+    /// The declared arity.
+    pub fn arity(&self) -> Arity {
+        self.arity
+    }
+
+    /// Validates the declaration (local name syntax, no NUL bytes, and
+    /// arity bounds).
+    pub fn validate(&self) -> Result<(), ExtensionError> {
+        if !valid_ncname(&self.local_name) {
+            return Err(ExtensionError::new(format!(
+                "invalid extension function local name `{}`: must be an XML NCName",
+                self.local_name
+            )));
+        }
+        if self.ns_uri.as_bytes().contains(&0) {
+            return Err(ExtensionError::new(
+                "invalid extension function namespace URI: contains a NUL byte",
+            ));
+        }
+        self.arity.validate()
+    }
+
+    fn invoke<'a>(&self, call: &'a FunctionCall) -> Result<FunctionValue<'a>, ExtensionError> {
+        match &self.kind {
+            TypedFunctionKind::Stateless(callback) => callback(call),
+            TypedFunctionKind::Stateful { callback, .. } => {
+                let state = unsafe { ffi::leptris_xslt_fn_state(call.raw) };
+                callback(call, state)
+            }
+        }
+    }
+}
+
+impl fmt::Debug for TypedExtensionFunction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedExtensionFunction")
+            .field("namespace_uri", &self.ns_uri)
+            .field("local_name", &self.local_name)
+            .field("arity", &self.arity)
+            .finish()
+    }
+}
+
+/// A set of typed XSLT extension functions for one transform.
+///
+/// Insertion order is preserved; inserting a function with the same
+/// `(namespace_uri, local_name)` replaces the earlier one in place.
+#[derive(Debug, Clone, Default)]
+pub struct TypedExtensionFunctions {
+    functions: Vec<TypedExtensionFunction>,
+}
+
+impl TypedExtensionFunctions {
+    /// An empty set.
+    pub fn new() -> Self {
+        TypedExtensionFunctions {
+            functions: Vec::new(),
+        }
+    }
+
+    /// Inserts `function`, replacing an existing function with the same
+    /// namespace URI and local name in place.
+    pub fn insert(&mut self, function: TypedExtensionFunction) {
+        if let Some(existing) = self.functions.iter_mut().find(|existing| {
+            existing.namespace_uri() == function.namespace_uri()
+                && existing.local_name() == function.local_name()
+        }) {
+            *existing = function;
+        } else {
+            self.functions.push(function);
+        }
+    }
+
+    /// Builder form of [`TypedExtensionFunctions::insert`].
+    pub fn with(mut self, function: TypedExtensionFunction) -> Self {
+        self.insert(function);
+        self
+    }
+
+    /// The function registered under `(namespace_uri, local_name)`.
+    pub fn get(&self, namespace_uri: &str, local_name: &str) -> Option<&TypedExtensionFunction> {
+        self.functions.iter().find(|function| {
+            function.namespace_uri() == namespace_uri && function.local_name() == local_name
+        })
+    }
+
+    /// Number of registered functions.
+    pub fn len(&self) -> usize {
+        self.functions.len()
+    }
+
+    /// Whether no functions are registered.
+    pub fn is_empty(&self) -> bool {
+        self.functions.is_empty()
+    }
+
+    /// Iterates in insertion order.
+    pub fn iter(&self) -> std::slice::Iter<'_, TypedExtensionFunction> {
+        self.functions.iter()
+    }
+}
+
+impl FromIterator<TypedExtensionFunction> for TypedExtensionFunctions {
+    fn from_iter<I: IntoIterator<Item = TypedExtensionFunction>>(iter: I) -> Self {
+        let mut set = TypedExtensionFunctions::new();
+        for function in iter {
+            set.insert(function);
+        }
+        set
+    }
+}
+
+impl IntoIterator for TypedExtensionFunctions {
+    type Item = TypedExtensionFunction;
+    type IntoIter = std::vec::IntoIter<TypedExtensionFunction>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.functions.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a TypedExtensionFunctions {
+    type Item = &'a TypedExtensionFunction;
+    type IntoIter = std::slice::Iter<'a, TypedExtensionFunction>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.functions.iter()
+    }
+}
+
+const DEFAULT_FUNCTION_ERROR_CODE: &str = "FOER0000";
+const ARITY_ERROR_CODE: &str = "XPTY0004";
+
+struct TypedCallbackSlot {
+    function: TypedExtensionFunction,
+}
+
+fn cstring_trunc(value: &str) -> CString {
+    let bytes: Vec<u8> = value.bytes().take_while(|&byte| byte != 0).collect();
+    CString::new(bytes).unwrap_or_default()
+}
+
+unsafe fn typed_fail(call: ffi::LeptrisXsltFnCall, code: &str, message: &str) {
+    let c_code = cstring_trunc(code);
+    let c_message = cstring_trunc(message);
+    ffi::leptris_xslt_fn_fail(call, c_code.as_ptr(), c_message.as_ptr());
+}
+
+unsafe extern "C" fn typed_slot_free(user_data: *mut c_void) {
+    if !user_data.is_null() {
+        drop(Box::from_raw(user_data as *mut TypedCallbackSlot));
+    }
+}
+
+unsafe extern "C" fn typed_state_init(user_data: *mut c_void) -> *mut c_void {
+    if user_data.is_null() {
+        return ptr::null_mut();
+    }
+    let slot = &*(user_data as *const TypedCallbackSlot);
+    match &slot.function.kind {
+        TypedFunctionKind::Stateful { init, .. } => init(),
+        TypedFunctionKind::Stateless(_) => user_data,
+    }
+}
+
+unsafe extern "C" fn typed_state_free(state: *mut c_void, user_data: *mut c_void) {
+    if state.is_null() || user_data.is_null() {
+        return;
+    }
+    let slot = &*(user_data as *const TypedCallbackSlot);
+    if let TypedFunctionKind::Stateful { free_state, .. } = &slot.function.kind {
+        free_state(state);
+    }
+}
+
+unsafe fn apply_function_value(
+    call: ffi::LeptrisXsltFnCall,
+    value: FunctionValue<'_>,
+) -> Result<(), ExtensionError> {
+    match value {
+        FunctionValue::Empty => {
+            let empty = CString::new("").unwrap();
+            ffi::leptris_xslt_fn_return_string(call, empty.as_ptr());
+        }
+        FunctionValue::String(value) => {
+            let c_value = CString::new(value)
+                .map_err(|_| ExtensionError::new("returned a string containing a NUL byte"))?;
+            ffi::leptris_xslt_fn_return_string(call, c_value.as_ptr());
+        }
+        FunctionValue::Number(value) => {
+            ffi::leptris_xslt_fn_return_number(call, value);
+        }
+        FunctionValue::Boolean(value) => {
+            ffi::leptris_xslt_fn_return_boolean(call, if value { 1 } else { 0 });
+        }
+        FunctionValue::Nodes(nodes) => {
+            let raws: Vec<ffi::LeptrisNodeRef> = nodes.iter().map(|node| node.raw).collect();
+            let (ptr, count) = if raws.is_empty() {
+                (ptr::null(), 0)
+            } else {
+                (raws.as_ptr(), raws.len())
+            };
+            ffi::leptris_xslt_fn_return_nodes(call, ptr, count);
+        }
+    }
+    Ok(())
+}
+
+unsafe extern "C" fn typed_extension_trampoline(
+    call: ffi::LeptrisXsltFnCall,
+    user_data: *mut c_void,
+) -> c_int {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if call.is_null() || user_data.is_null() {
+            return 1;
+        }
+        let slot = &*(user_data as *const TypedCallbackSlot);
+        let view = FunctionCall { raw: call };
+        let name = slot.function.qualified_name();
+        if let Err(error) = slot.function.arity().check(view.arg_count()) {
+            let message = format!("extension function `{name}`: {}", error.into_message());
+            typed_fail(call, ARITY_ERROR_CODE, &message);
+            return 1;
+        }
+        match slot.function.invoke(&view) {
+            Ok(value) => match apply_function_value(call, value) {
+                Ok(()) => 0,
+                Err(error) => {
+                    let code = error.code().unwrap_or(DEFAULT_FUNCTION_ERROR_CODE);
+                    let message = format!("extension function `{name}`: {}", error.message());
+                    typed_fail(call, code, &message);
+                    1
+                }
+            },
+            Err(error) => {
+                let code = error.code().unwrap_or(DEFAULT_FUNCTION_ERROR_CODE);
+                let message = format!("extension function `{name}`: {}", error.message());
+                typed_fail(call, code, &message);
+                1
+            }
+        }
+    }));
+    match outcome {
+        Ok(code) => code,
+        Err(payload) => {
+            if !call.is_null() {
+                let name = if user_data.is_null() {
+                    String::new()
+                } else {
+                    let slot = &*(user_data as *const TypedCallbackSlot);
+                    slot.function.qualified_name()
+                };
+                let message = format!(
+                    "extension function `{name}`: panicked: {}",
+                    panic_message(payload.as_ref())
+                );
+                typed_fail(call, DEFAULT_FUNCTION_ERROR_CODE, &message);
+            }
+            1
+        }
+    }
+}
+
+/// Holds the typed extension-function registrations installed on one
+/// compiled stylesheet handle for a single transform. Drop unregisters
+/// them (running the engine's `free_user_data` hooks).
+pub(crate) struct TypedFunctionRegistration {
+    xslt: *mut ffi::LeptrisXslt,
+    entries: Vec<(String, String)>,
+}
+
+impl TypedFunctionRegistration {
+    pub(crate) fn register(
+        raw_xslt: *mut ffi::LeptrisXslt,
+        functions: &TypedExtensionFunctions,
+    ) -> Result<TypedFunctionRegistration, ExtensionError> {
+        if raw_xslt.is_null() {
+            return Err(ExtensionError::new(
+                "internal error: cannot register extension functions on a null stylesheet",
+            ));
+        }
+        // Validate every declaration before touching the engine so a
+        // rejected declaration leaves no partial registration.
+        for function in functions.iter() {
+            function.validate()?;
+            if function.namespace_uri().is_empty() {
+                let c_local = CString::new(function.local_name()).map_err(|_| {
+                    ExtensionError::new("invalid extension function name: contains a NUL byte")
+                })?;
+                let is_standard =
+                    unsafe { ffi::leptris_xpath_function_supported(c_local.as_ptr()) };
+                if is_standard != 0 {
+                    return Err(ExtensionError::new(format!(
+                        "extension function `{}` collides with a standard XPath 1.0 function",
+                        function.local_name()
+                    )));
+                }
+            }
+        }
+        let mut registration = TypedFunctionRegistration {
+            xslt: raw_xslt,
+            entries: Vec::new(),
+        };
+        for function in functions.iter() {
+            let c_ns = CString::new(function.namespace_uri()).map_err(|_| {
+                ExtensionError::new("invalid extension function namespace: contains a NUL byte")
+            })?;
+            let c_local = CString::new(function.local_name()).map_err(|_| {
+                ExtensionError::new("invalid extension function name: contains a NUL byte")
+            })?;
+            let slot = Box::into_raw(Box::new(TypedCallbackSlot {
+                function: function.clone(),
+            }));
+            let stateful = matches!(function.kind, TypedFunctionKind::Stateful { .. });
+            let hooks = ffi::LeptrisXsltFnHooks {
+                struct_size: std::mem::size_of::<ffi::LeptrisXsltFnHooks>(),
+                free_user_data: Some(typed_slot_free),
+                init_state: if stateful {
+                    Some(typed_state_init)
+                } else {
+                    None
+                },
+                free_state: if stateful {
+                    Some(typed_state_free)
+                } else {
+                    None
+                },
+                flags: 0,
+            };
+            let ns_ptr = if function.namespace_uri().is_empty() {
+                ptr::null()
+            } else {
+                c_ns.as_ptr()
+            };
+            // The engine's arity range is set wide open: moxml enforces
+            // the declared `Arity` in the trampoline so the diagnostic
+            // names the function in the same shape as the string-valued
+            // extension face (and stays `xsl:try`-catchable as XPTY0004).
+            let status = unsafe {
+                ffi::leptris_xslt_register_function_ex(
+                    raw_xslt,
+                    ns_ptr,
+                    c_local.as_ptr(),
+                    0,
+                    -1,
+                    Some(typed_extension_trampoline),
+                    slot as *mut c_void,
+                    &hooks,
+                )
+            };
+            if status != ffi::LEPTRIS_OK {
+                // The engine did not take ownership of the slot.
+                unsafe { drop(Box::from_raw(slot)) };
+                return Err(ExtensionError::new(format!(
+                    "engine rejected extension function `{}` (status {status})",
+                    function.qualified_name()
+                )));
+            }
+            registration.entries.push((
+                function.namespace_uri().to_string(),
+                function.local_name().to_string(),
+            ));
+        }
+        Ok(registration)
+    }
+}
+
+impl Drop for TypedFunctionRegistration {
+    fn drop(&mut self) {
+        for (namespace_uri, local_name) in self.entries.drain(..).rev() {
+            let Ok(c_ns) = CString::new(namespace_uri.as_str()) else {
+                continue;
+            };
+            let Ok(c_local) = CString::new(local_name.as_str()) else {
+                continue;
+            };
+            let ns_ptr = if namespace_uri.is_empty() {
+                ptr::null()
+            } else {
+                c_ns.as_ptr()
+            };
+            unsafe {
+                ffi::leptris_xslt_unregister_function(self.xslt, ns_ptr, c_local.as_ptr());
+            }
+        }
+    }
+}
+
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
         (*message).to_string()
     } else if let Some(message) = payload.downcast_ref::<String>() {
@@ -695,5 +1729,111 @@ mod tests {
         assert_eq!(collected.len(), 1);
         let owned: Vec<ExtensionFunction> = set.clone().into_iter().collect();
         assert_eq!(owned.len(), 2);
+    }
+
+    #[test]
+    fn extension_error_optional_code_is_preserved() {
+        let coded = ExtensionError::with_code("FOER0000", "boom");
+        assert_eq!(coded.code(), Some("FOER0000"));
+        assert_eq!(coded.message(), "boom");
+        assert_eq!(coded.to_string(), "boom");
+        assert_eq!(ExtensionError::new("plain").code(), None);
+        assert_eq!(ExtensionError::with_code("", "empty").code(), None);
+        assert_eq!(coded, ExtensionError::with_code("FOER0000", "boom"));
+    }
+
+    #[test]
+    fn typed_function_declarations_validate_and_keep_expanded_names() {
+        let default_value =
+            TypedExtensionFunction::new("urn:x", "f", |_| Ok(FunctionValue::empty()));
+        assert!(default_value.validate().is_ok());
+        assert_eq!(default_value.namespace_uri(), "urn:x");
+        assert_eq!(default_value.local_name(), "f");
+        assert_eq!(default_value.qualified_name(), "{urn:x}f");
+        assert_eq!(default_value.arity(), Arity::Any);
+
+        let plain = TypedExtensionFunction::unqualified("g", |_| Ok(FunctionValue::string("ok")));
+        assert_eq!(plain.qualified_name(), "g");
+        assert!(plain.validate().is_ok());
+
+        let bad_name =
+            TypedExtensionFunction::new("urn:x", "bad name", |_| Ok(FunctionValue::empty()));
+        assert!(bad_name
+            .validate()
+            .unwrap_err()
+            .message()
+            .contains("invalid extension function local name"));
+        let bad_ns = TypedExtensionFunction::new("urn\0x", "f", |_| Ok(FunctionValue::empty()));
+        assert!(bad_ns
+            .validate()
+            .unwrap_err()
+            .message()
+            .contains("namespace URI"));
+        let bad_arity = TypedExtensionFunction::unqualified("f", |_| Ok(FunctionValue::empty()))
+            .with_arity(Arity::exact(33));
+        assert!(bad_arity
+            .validate()
+            .unwrap_err()
+            .message()
+            .contains("exceeds the engine maximum"));
+        let stateful = TypedExtensionFunction::with_state(
+            "urn:x",
+            "counter",
+            || 0u32,
+            |_call, state: &mut u32| {
+                *state += 1;
+                Ok(FunctionValue::number(*state as f64))
+            },
+        );
+        assert!(stateful.validate().is_ok());
+        assert_eq!(stateful.qualified_name(), "{urn:x}counter");
+    }
+
+    #[test]
+    fn typed_function_sets_replace_by_expanded_name_only() {
+        let mut set = TypedExtensionFunctions::new();
+        set.insert(TypedExtensionFunction::new("urn:a", "f", |_| {
+            Ok(FunctionValue::string("a"))
+        }));
+        set.insert(TypedExtensionFunction::new("urn:b", "f", |_| {
+            Ok(FunctionValue::string("b"))
+        }));
+        set.insert(TypedExtensionFunction::unqualified("f", |_| {
+            Ok(FunctionValue::string("plain"))
+        }));
+        set.insert(TypedExtensionFunction::new("urn:a", "f", |_| {
+            Ok(FunctionValue::string("a2"))
+        }));
+        assert_eq!(set.len(), 3);
+        assert_eq!(set.get("urn:a", "f").unwrap().namespace_uri(), "urn:a");
+        assert_eq!(set.get("urn:b", "f").unwrap().namespace_uri(), "urn:b");
+        assert_eq!(set.get("", "f").unwrap().namespace_uri(), "");
+        assert!(set.get("urn:c", "f").is_none());
+        let cloned: TypedExtensionFunctions = set.iter().cloned().collect();
+        assert_eq!(cloned.len(), 3);
+        assert_eq!(cloned.iter().count(), 3);
+        let owned: Vec<TypedExtensionFunction> = set.into_iter().collect();
+        assert_eq!(owned.len(), 3);
+    }
+
+    #[test]
+    fn function_value_conversions_cover_all_return_kinds() {
+        assert_eq!(
+            FunctionValue::from("text"),
+            FunctionValue::String("text".into())
+        );
+        assert_eq!(
+            FunctionValue::from(String::from("owned")),
+            FunctionValue::String("owned".into())
+        );
+        assert_eq!(FunctionValue::from(2.5), FunctionValue::Number(2.5));
+        assert_eq!(FunctionValue::from(true), FunctionValue::Boolean(true));
+        assert_eq!(FunctionValue::from(()), FunctionValue::Empty);
+        assert_eq!(FunctionValue::empty(), FunctionValue::Empty);
+        let nodes: Vec<FunctionNode<'_>> = Vec::new();
+        assert_eq!(
+            FunctionValue::nodes(nodes),
+            FunctionValue::Nodes(Vec::new())
+        );
     }
 }
