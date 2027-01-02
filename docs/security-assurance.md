@@ -44,17 +44,18 @@ a new file or exceeds the audited per-file line counts below.
 | File | Audited `unsafe` lines | Purpose |
 | --- | ---: | --- |
 | `src/formats/json.rs` | 7 | JSON5 lenient route, JSON number/string printer and document serialization FFI (yeptris C ABI) |
-| `src/leptris_ffi.rs` | 5 | C type declarations and C-string/error helpers |
-| `src/native_raw.rs` | 3 | Raw parsed-document wrapper (parse/free) |
+| `src/leptris_ffi.rs` | 10 | C type declarations, XSLT extension/result-document callback function-pointer types and C-string/error helpers |
+| `src/native_raw.rs` | 4 | Raw parsed-document wrapper (parse/free/base-uri) |
 | `src/document/leptris_engine.rs` | 3 | HTML parse and DOCTYPE extraction guard |
+| `src/document/digest.rs` | 10 | Content-defined subtree digest (`leptris_node_digest`) and raw node preorder traversal |
 | `src/cbor.rs` | 19 | CBOR encode/decode/diagnostic and DOM traversal FFI (yeptris C ABI) |
 | `src/relaxng.rs` | 15 | RELAX NG handle lifetime and validation calls |
-| `src/xslt.rs` | 29 | Stylesheet lifetime and transform calls; schema-aware compile options, schema resolver trampoline, source validation and streaming sink trampoline |
+| `src/xslt.rs` | 38 | Stylesheet lifetime and transform calls; extension function/instruction callbacks, schema-aware compile options, schema resolver trampoline, source validation, streaming sink and result-document output-sink trampolines |
 | `src/dtd.rs` | 13 | DTD parse/validate handle lifetime and error mapping FFI (libleptris C ABI) |
-| `src/xpath.rs` | 26 | Context building, evaluator calls and result mapping |
-| `src/xsd.rs` | 27 | Schema handle lifetime, validation and error reports |
+| `src/xpath.rs` | 70 | Context building, evaluator calls, result mapping, XPath2 sequence-variable and typed-result bindings |
+| `src/xsd.rs` | 28 | Schema handle lifetime, validation, error reports and schema dialect/declaration introspection |
 | `src/engine_registry.rs` | 1 | Engine version query through the libleptris C ABI |
-| `src/extension.rs` | 10 | Extension callback registration, FFI trampoline and panic containment |
+| `src/extension.rs` | 44 | Extension callback registration, typed XSLT extension function/instruction trampolines and panic containment |
 
 Everything else in `src/` is safe Rust. `NativeSchema` and related
 wrappers implement `Send`/`Sync` only with explicit ownership; each
