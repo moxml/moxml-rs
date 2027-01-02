@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use moxml::document::Document;
 use moxml::xpath::XPathVariable;
 use moxml::xpath2::{
-    evaluate, evaluate_from, evaluate_sequence, evaluate_with_options, evaluate_with_variables,
-    XPath2Atom, XPath2AtomKind, XPath2CurrentDateTime, XPath2FunctionKind, XPath2Item,
-    XPath2Options, XPath2Result, XPathVersion,
+    evaluate, evaluate_from, evaluate_sequence, evaluate_with_options,
+    evaluate_with_sequence_variables, evaluate_with_variables, XPath2Atom, XPath2AtomKind,
+    XPath2CurrentDateTime, XPath2FunctionKind, XPath2Item, XPath2Options, XPath2Result,
+    XPath2Sequence, XPath2SequenceItem, XPathVersion,
 };
 
 fn ns() -> HashMap<String, String> {
@@ -971,4 +972,672 @@ fn ruby_reference_feature_rows_parity() {
             .unwrap_or_else(|error| panic!("{feature}: {expression}: {error}"));
         assert_eq!(actual, expected, "{feature}: {expression}");
     }
+}
+
+#[test]
+fn sequence_variables_bind_builder_items_and_typed_values() {
+    let doc = Document::parse(b"<r><a id=\"1\">one</a><a id=\"2\">two</a></r>").unwrap();
+    let eval = |expr: &str, options: &XPath2Options| {
+        evaluate_with_options(&doc, expr, &ns(), options)
+            .unwrap_or_else(|error| panic!("{expr}: {error}"))
+    };
+
+    // Strings, integers, doubles, booleans and typed atoms through the
+    // engine's LeptrisXPathSeq builder.
+    let options = XPath2Options::new().with_sequence_variable(
+        "v",
+        [
+            XPath2SequenceItem::string("a"),
+            XPath2SequenceItem::Integer(2),
+            XPath2SequenceItem::Number(1.5),
+            XPath2SequenceItem::Boolean(true),
+            XPath2SequenceItem::typed("xs:date", "2020-01-02"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::DateTime, "2024-05-06T09:08:09+02:00"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::QName, "x:y"),
+            XPath2SequenceItem::typed("xs:decimal", "2.5"),
+            XPath2SequenceItem::typed("xs:untypedAtomic", "ua"),
+        ],
+    );
+    let expected = evaluate(
+        &doc,
+        "('a', 2, 1.5, true(), xs:date('2020-01-02'), \
+         xs:dateTime('2024-05-06T09:08:09+02:00'), xs:QName('x:y'), \
+         xs:decimal('2.5'), xs:untypedAtomic('ua'))",
+        &ns(),
+    )
+    .unwrap();
+    assert_eq!(eval("$v", &options), expected);
+    assert_eq!(
+        eval("count($v)", &options),
+        XPath2Result::Item(XPath2Item::Number(9.0))
+    );
+    assert_eq!(
+        eval("string-join($v[position() <= 2], ':')", &options),
+        XPath2Result::Item(XPath2Item::String("a:2".into()))
+    );
+    assert_eq!(
+        eval("$v[2] + 3", &options),
+        XPath2Result::Item(XPath2Item::Number(5.0))
+    );
+    assert_eq!(
+        eval("$v[5] instance of xs:date", &options),
+        XPath2Result::Item(XPath2Item::Boolean(true))
+    );
+    assert_eq!(
+        eval("year-from-date($v[5])", &options),
+        XPath2Result::Item(XPath2Item::Number(2020.0))
+    );
+
+    // The full typed-atom family (date/time/duration/Gregorian/QName/
+    // binary) round-trips against the engine's own sequence constructor.
+    let typed_options = XPath2Options::new().with_sequence_variable(
+        "atoms",
+        [
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::Date, "2020-01-02"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::DateTime, "2020-01-02T03:04:05Z"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::Time, "03:04:05"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::Duration, "P1Y2M"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::GYear, "2020"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::GYearMonth, "2020-01"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::GMonthDay, "--01-02"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::GDay, "---15"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::GMonth, "--03"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::QName, "x:y"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::HexBinary, "0A"),
+            XPath2SequenceItem::typed_atom(XPath2AtomKind::Base64Binary, "QQ=="),
+            XPath2SequenceItem::typed("xs:boolean", "true"),
+            XPath2SequenceItem::typed("xs:double", "INF"),
+            XPath2SequenceItem::typed("xs:float", "1.5"),
+            XPath2SequenceItem::typed("xs:yearMonthDuration", "P1Y2M"),
+            XPath2SequenceItem::typed("xs:dayTimeDuration", "P1DT2H"),
+        ],
+    );
+    let expected_atoms = evaluate(
+        &doc,
+        "(xs:date('2020-01-02'), xs:dateTime('2020-01-02T03:04:05Z'), \
+         xs:time('03:04:05'), xs:duration('P1Y2M'), xs:gYear('2020'), \
+         xs:gYearMonth('2020-01'), xs:gMonthDay('--01-02'), xs:gDay('---15'), \
+         xs:gMonth('--03'), xs:QName('x:y'), xs:hexBinary('0A'), \
+         xs:base64Binary('QQ=='), xs:boolean('true'), xs:double('INF'), \
+         xs:float('1.5'), xs:yearMonthDuration('P1Y2M'), \
+         xs:dayTimeDuration('P1DT2H'))",
+        &ns(),
+    )
+    .unwrap();
+    assert_eq!(eval("$atoms", &typed_options), expected_atoms);
+
+    // The empty sequence is a real binding.
+    let empty_options = XPath2Options::new().with_sequence_variable("e", XPath2Sequence::new());
+    assert_eq!(eval("$e", &empty_options), XPath2Result::Empty);
+    assert_eq!(
+        eval("empty($e)", &empty_options),
+        XPath2Result::Item(XPath2Item::Boolean(true))
+    );
+    assert_eq!(
+        eval("count($e)", &empty_options),
+        XPath2Result::Item(XPath2Item::Number(0.0))
+    );
+
+    // A typed xs:integer string item parses/behaves as an integer.
+    let integer_string = XPath2Options::new()
+        .with_sequence_variable("val", [XPath2SequenceItem::typed("xs:integer", "7")]);
+    assert_eq!(
+        eval("$val + 1", &integer_string),
+        XPath2Result::Item(XPath2Item::Number(8.0))
+    );
+
+    // Nested top-level Sequence items flatten into the variable's
+    // sequence.
+    let flattened = XPath2Options::new().with_sequence_variable(
+        "nested",
+        [
+            XPath2SequenceItem::Sequence(vec![
+                XPath2SequenceItem::Integer(1),
+                XPath2SequenceItem::Sequence(vec![XPath2SequenceItem::Integer(2)]),
+            ]),
+            XPath2SequenceItem::Integer(3),
+        ],
+    );
+    assert_eq!(
+        eval("$nested", &flattened),
+        XPath2Result::Sequence(vec![
+            XPath2Item::Number(1.0),
+            XPath2Item::Number(2.0),
+            XPath2Item::Number(3.0),
+        ])
+    );
+
+    // The free-function form mirrors evaluate_with_variables.
+    let mut map = HashMap::new();
+    map.insert(
+        "s".to_string(),
+        vec![
+            XPath2SequenceItem::String("x".into()),
+            XPath2SequenceItem::String("y".into()),
+        ],
+    );
+    assert_eq!(
+        evaluate_with_sequence_variables(&doc, "string-join($s, '')", &ns(), &map).unwrap(),
+        XPath2Result::Item(XPath2Item::String("xy".into()))
+    );
+}
+
+#[test]
+fn sequence_variables_carry_maps_arrays_nested_sequences_and_functions() {
+    let doc = Document::parse(b"<r/>").unwrap();
+    let eval = |expr: &str, options: &XPath2Options| {
+        evaluate_with_options(&doc, expr, &ns(), options)
+            .unwrap_or_else(|error| panic!("{expr}: {error}"))
+    };
+    let item = |expr: &str| evaluate(&doc, expr, &ns()).unwrap();
+
+    // Map and array values match the engine's own constructors.
+    let map_options = XPath2Options::new().with_sequence_variable(
+        "m",
+        [XPath2SequenceItem::Map(vec![
+            ("a".into(), XPath2SequenceItem::Integer(1)),
+            ("b".into(), XPath2SequenceItem::String("x".into())),
+            ("c".into(), XPath2SequenceItem::Boolean(false)),
+            (
+                "nested".into(),
+                XPath2SequenceItem::Map(vec![("inner".into(), XPath2SequenceItem::Number(2.5))]),
+            ),
+        ])],
+    );
+    assert_eq!(
+        eval("$m", &map_options),
+        item("map { 'a': 1, 'b': 'x', 'c': false(), 'nested': map { 'inner': 2.5 } }")
+    );
+    assert_eq!(
+        eval("$m?a", &map_options),
+        XPath2Result::Item(XPath2Item::Number(1.0))
+    );
+    assert_eq!(
+        eval("$m?nested?inner", &map_options),
+        XPath2Result::Item(XPath2Item::Number(2.5))
+    );
+    assert_eq!(
+        eval("map:size($m)", &map_options),
+        XPath2Result::Item(XPath2Item::Number(4.0))
+    );
+
+    let array_options = XPath2Options::new().with_sequence_variable(
+        "a",
+        [XPath2SequenceItem::Array(vec![
+            XPath2SequenceItem::Integer(1),
+            XPath2SequenceItem::String("x".into()),
+            XPath2SequenceItem::Array(vec![XPath2SequenceItem::Number(2.0)]),
+        ])],
+    );
+    assert_eq!(eval("$a", &array_options), item("[1, 'x', [2]]"));
+    assert_eq!(
+        eval("$a?1", &array_options),
+        XPath2Result::Item(XPath2Item::Number(1.0))
+    );
+    assert_eq!(
+        eval("array:get($a, 2)", &array_options),
+        XPath2Result::Item(XPath2Item::String("x".into()))
+    );
+    assert_eq!(
+        eval("array:size($a)", &array_options),
+        XPath2Result::Item(XPath2Item::Number(3.0))
+    );
+
+    // Sequence-valued map entries / array members use the engine's
+    // \x05 framing: multi-item, empty and nested map members.
+    let nested_options = XPath2Options::new().with_sequence_variable(
+        "n",
+        [XPath2SequenceItem::Map(vec![
+            (
+                "seq".into(),
+                XPath2SequenceItem::Sequence(vec![
+                    XPath2SequenceItem::Integer(1),
+                    XPath2SequenceItem::Integer(2),
+                ]),
+            ),
+            ("empty".into(), XPath2SequenceItem::Sequence(Vec::new())),
+            (
+                "mixed".into(),
+                XPath2SequenceItem::Sequence(vec![
+                    XPath2SequenceItem::Map(vec![(
+                        "b".into(),
+                        XPath2SequenceItem::Sequence(vec![
+                            XPath2SequenceItem::Integer(1),
+                            XPath2SequenceItem::Integer(2),
+                        ]),
+                    )]),
+                    XPath2SequenceItem::Integer(3),
+                ]),
+            ),
+        ])],
+    );
+    assert_eq!(
+        eval("$n", &nested_options),
+        item(
+            "map { 'seq': (1, 2), 'empty': (), \
+             'mixed': (map { 'b': (1, 2) }, 3) }"
+        )
+    );
+    assert_eq!(
+        eval("$n?seq", &nested_options),
+        XPath2Result::Sequence(vec![XPath2Item::Number(1.0), XPath2Item::Number(2.0)])
+    );
+    assert_eq!(eval("$n?empty", &nested_options), XPath2Result::Empty);
+
+    // A single-item nested Sequence collapses to the bare item,
+    // matching the engine's own map-value encoding.
+    let single_seq_options = XPath2Options::new().with_sequence_variable(
+        "ss",
+        [XPath2SequenceItem::Map(vec![(
+            "one".into(),
+            XPath2SequenceItem::Sequence(vec![XPath2SequenceItem::Integer(5)]),
+        )])],
+    );
+    assert_eq!(eval("$ss", &single_seq_options), item("map { 'one': (5) }"));
+
+    let array_seq_options = XPath2Options::new().with_sequence_variable(
+        "as",
+        [XPath2SequenceItem::Array(vec![
+            XPath2SequenceItem::Sequence(vec![
+                XPath2SequenceItem::Integer(1),
+                XPath2SequenceItem::Integer(2),
+            ]),
+            XPath2SequenceItem::Integer(3),
+            XPath2SequenceItem::Sequence(Vec::new()),
+        ])],
+    );
+    assert_eq!(eval("$as", &array_seq_options), item("[ (1, 2), 3, () ]"));
+
+    // Raw function-item carriers (named references are self-contained
+    // and safe to move between evaluations).
+    let function_options = XPath2Options::new()
+        .with_sequence_variable("f", [XPath2SequenceItem::Raw("\u{3}FRupper-case#1".into())])
+        .with_sequence_variable(
+            "fm",
+            [XPath2SequenceItem::Map(vec![(
+                "f".into(),
+                XPath2SequenceItem::Raw("\u{3}FRupper-case#1".into()),
+            )])],
+        );
+    assert_eq!(
+        eval("$f('abc')", &function_options),
+        XPath2Result::Item(XPath2Item::String("ABC".into()))
+    );
+    assert_eq!(
+        eval("$fm?f('abc')", &function_options),
+        XPath2Result::Item(XPath2Item::String("ABC".into()))
+    );
+    assert_eq!(eval("$f", &function_options), item("upper-case#1"));
+
+    // Raw map and typed-atom carriers pass through add_raw.
+    let raw_options = XPath2Options::new()
+        .with_sequence_variable(
+            "rm",
+            [XPath2SequenceItem::Raw("\u{3}MAP\u{2}a\u{1}\u{3}N1".into())],
+        )
+        .with_sequence_variable("rd", [XPath2SequenceItem::Raw("\u{3}E2020-01-02".into())]);
+    assert_eq!(
+        eval("$rm?a", &raw_options),
+        XPath2Result::Item(XPath2Item::Number(1.0))
+    );
+    assert_eq!(eval("$rd", &raw_options), item("xs:date('2020-01-02')"));
+
+    // Mapped Rust function items (decoded from an earlier result)
+    // carry their engine carrier and bind the same way.
+    let mapped_function = item("upper-case#1")
+        .item()
+        .and_then(XPath2Item::as_function)
+        .unwrap()
+        .clone();
+    assert!(mapped_function.raw_carrier().is_some());
+    let mapped_options = XPath2Options::new()
+        .with_sequence_variable("f", [XPath2SequenceItem::from(mapped_function.clone())])
+        .with_sequence_variable(
+            "fm",
+            [XPath2SequenceItem::Map(vec![(
+                "f".into(),
+                XPath2SequenceItem::Function(mapped_function),
+            )])],
+        );
+    assert_eq!(
+        eval("$f('abc')", &mapped_options),
+        XPath2Result::Item(XPath2Item::String("ABC".into()))
+    );
+    assert_eq!(
+        eval("$fm?f('abc')", &mapped_options),
+        XPath2Result::Item(XPath2Item::String("ABC".into()))
+    );
+
+    // A function item inside a sequence-valued map entry.
+    let function_seq_options = XPath2Options::new().with_sequence_variable(
+        "fs",
+        [XPath2SequenceItem::Map(vec![(
+            "f".into(),
+            XPath2SequenceItem::Sequence(vec![
+                XPath2SequenceItem::Raw("\u{3}FRupper-case#1".into()),
+                XPath2SequenceItem::Integer(2),
+            ]),
+        )])],
+    );
+    assert_eq!(
+        eval("$fs", &function_seq_options),
+        item("map { 'f': (upper-case#1, 2) }")
+    );
+}
+
+#[test]
+fn sequence_variables_bind_source_document_nodes() {
+    let doc = Document::parse(b"<r><a id=\"1\">one</a><a id=\"2\">two</a></r>").unwrap();
+    let nodes = evaluate_sequence(&doc, "//a", &ns()).unwrap();
+    let first = nodes[0].node_id().unwrap();
+    let second = nodes[1].node_id().unwrap();
+    let options = XPath2Options::new().with_sequence_variable(
+        "nodes",
+        [
+            XPath2SequenceItem::Node(first),
+            XPath2SequenceItem::Node(second),
+        ],
+    );
+    let eval = |expr: &str| {
+        evaluate_with_options(&doc, expr, &ns(), &options)
+            .unwrap_or_else(|error| panic!("{expr}: {error}"))
+    };
+
+    // `evaluate_sequence` has no options; inspect through options.
+    let result = eval("$nodes");
+    assert_eq!(
+        result,
+        XPath2Result::Sequence(vec![
+            XPath2Item::Node(nodes[0].node().unwrap().clone()),
+            XPath2Item::Node(nodes[1].node().unwrap().clone()),
+        ])
+    );
+    assert_eq!(
+        eval("count($nodes)"),
+        XPath2Result::Item(XPath2Item::Number(2.0))
+    );
+    assert_eq!(
+        eval("string($nodes[1])"),
+        XPath2Result::Item(XPath2Item::String("one".into()))
+    );
+    assert_eq!(
+        eval("string($nodes[2])"),
+        XPath2Result::Item(XPath2Item::String("two".into()))
+    );
+    assert_eq!(
+        eval("string($nodes[2]/@id)"),
+        XPath2Result::Item(XPath2Item::String("2".into()))
+    );
+    assert_eq!(
+        eval("string($nodes[1]/@id)"),
+        XPath2Result::Item(XPath2Item::String("1".into()))
+    );
+    assert_eq!(
+        eval("$nodes[1] is $nodes[1]"),
+        XPath2Result::Item(XPath2Item::Boolean(true))
+    );
+    assert_eq!(
+        eval("$nodes[1] << $nodes[2]"),
+        XPath2Result::Item(XPath2Item::Boolean(true))
+    );
+
+    // Nodes nested in map/array values ride the engine's markup/string
+    // value encoding, matching the engine's own map/array constructors.
+    let map_options = XPath2Options::new().with_sequence_variable(
+        "m",
+        [XPath2SequenceItem::Map(vec![
+            ("el".into(), XPath2SequenceItem::Node(first)),
+            (
+                "seq".into(),
+                XPath2SequenceItem::Sequence(vec![
+                    XPath2SequenceItem::Node(first),
+                    XPath2SequenceItem::Integer(2),
+                ]),
+            ),
+        ])],
+    );
+    let map_result = evaluate_with_options(&doc, "$m", &ns(), &map_options).unwrap();
+    let entries = map_result.item().and_then(XPath2Item::as_map).unwrap();
+    assert_eq!(entries.len(), 2);
+    let el_text = entries[0].1.as_str().unwrap_or_default();
+    assert!(el_text.contains("<a id=\"1\">one</a>"), "{el_text:?}");
+    let seq = entries[1].1.as_sequence().unwrap();
+    assert!(seq[0]
+        .as_str()
+        .unwrap_or_default()
+        .contains("<a id=\"1\">one</a>"));
+    assert_eq!(seq[1], XPath2Item::Number(2.0));
+
+    let array_options = XPath2Options::new().with_sequence_variable(
+        "arr",
+        [XPath2SequenceItem::Array(vec![XPath2SequenceItem::Node(
+            second,
+        )])],
+    );
+    let array_result = evaluate_with_options(&doc, "$arr", &ns(), &array_options).unwrap();
+    let members = array_result.item().and_then(XPath2Item::as_array).unwrap();
+    assert!(members[0]
+        .as_str()
+        .unwrap_or_default()
+        .contains("<a id=\"2\">two</a>"));
+
+    // A node from another document (out-of-range NodeId) is rejected.
+    let other = Document::parse(b"<x><b/><b/><b/><b/><b/><b/><b/><b/></x>").unwrap();
+    let foreign = evaluate_sequence(&other, "//b", &ns()).unwrap();
+    let foreign_id = foreign.last().unwrap().node_id().unwrap();
+    let bad_options =
+        XPath2Options::new().with_sequence_variable("bad", [XPath2SequenceItem::Node(foreign_id)]);
+    let error = evaluate_with_options(&doc, "$bad", &ns(), &bad_options).expect_err("foreign node");
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("source document")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn sequence_variables_replace_conflicting_bindings() {
+    let doc = Document::parse(b"<r/>").unwrap();
+    let eval = |expr: &str, options: &XPath2Options| {
+        evaluate_with_options(&doc, expr, &ns(), options)
+            .unwrap_or_else(|error| panic!("{expr}: {error}"))
+    };
+
+    // Later sequence binding replaces an earlier sequence binding.
+    let options = XPath2Options::new()
+        .with_sequence_variable("v", [XPath2SequenceItem::Integer(1)])
+        .with_sequence_variable("v", [XPath2SequenceItem::String("x".into())]);
+    assert_eq!(
+        eval("$v", &options),
+        XPath2Result::Item(XPath2Item::String("x".into()))
+    );
+
+    // Sequence binding replaces an earlier scalar binding.
+    let options = XPath2Options::new()
+        .with_variable("v", XPathVariable::Number(1.0))
+        .with_sequence_variable(
+            "v",
+            [
+                XPath2SequenceItem::Integer(2),
+                XPath2SequenceItem::Integer(3),
+            ],
+        );
+    assert_eq!(
+        eval("sum($v)", &options),
+        XPath2Result::Item(XPath2Item::Number(5.0))
+    );
+
+    // Scalar binding replaces an earlier sequence binding.
+    let options = XPath2Options::new()
+        .with_sequence_variable("v", [XPath2SequenceItem::Integer(2)])
+        .with_variable("v", XPathVariable::Number(1.0));
+    assert_eq!(
+        eval("$v", &options),
+        XPath2Result::Item(XPath2Item::Number(1.0))
+    );
+
+    // with_variables / with_sequence_variables resolve the same way.
+    let mut scalars = HashMap::new();
+    scalars.insert("v".to_string(), XPathVariable::Number(7.0));
+    let options = XPath2Options::new()
+        .with_sequence_variable("v", [XPath2SequenceItem::Integer(1)])
+        .with_variables(&scalars);
+    assert_eq!(
+        eval("$v", &options),
+        XPath2Result::Item(XPath2Item::Number(7.0))
+    );
+    let mut sequences = HashMap::new();
+    sequences.insert(
+        "v".to_string(),
+        vec![
+            XPath2SequenceItem::Integer(8),
+            XPath2SequenceItem::Integer(9),
+        ],
+    );
+    let options = XPath2Options::new()
+        .with_variable("v", XPathVariable::Number(7.0))
+        .with_sequence_variables(&sequences);
+    assert_eq!(
+        eval("sum($v)", &options),
+        XPath2Result::Item(XPath2Item::Number(17.0))
+    );
+}
+
+#[test]
+fn sequence_variable_errors_are_typed_and_cleaned_up() {
+    let doc = Document::parse(b"<r/>").unwrap();
+    let eval_err = |name: &str, items: Vec<XPath2SequenceItem>| {
+        let options = XPath2Options::new().with_sequence_variable(name, items);
+        evaluate_with_options(&doc, "$v", &ns(), &options).expect_err("expected error")
+    };
+
+    // NUL bytes and engine carrier markers in string items.
+    let error = eval_err("v", vec![XPath2SequenceItem::String("a\0b".into())]);
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("NUL")),
+        "{error:?}"
+    );
+    let error = eval_err("v", vec![XPath2SequenceItem::String("\u{3}N1".into())]);
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("carrier marker")),
+        "{error:?}"
+    );
+    let error = eval_err("v", vec![XPath2SequenceItem::String("\u{5}stale".into())]);
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("carrier marker")),
+        "{error:?}"
+    );
+
+    // Node pointer carriers are rejected; nodes go through Node(NodeId).
+    let error = eval_err(
+        "v",
+        vec![XPath2SequenceItem::Raw("\u{3}P0000000000000001".into())],
+    );
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("pointer carrier")),
+        "{error:?}"
+    );
+    let error = eval_err("v", vec![XPath2SequenceItem::Raw("x\0y".into())]);
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("NUL")),
+        "{error:?}"
+    );
+
+    // Map keys and values reject the engine's structural delimiters.
+    let error = eval_err(
+        "v",
+        vec![XPath2SequenceItem::Map(vec![(
+            "bad\u{1}key".into(),
+            XPath2SequenceItem::Integer(1),
+        )])],
+    );
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("delimiter")),
+        "{error:?}"
+    );
+    let error = eval_err(
+        "v",
+        vec![XPath2SequenceItem::Map(vec![(
+            "\u{3}N1".into(),
+            XPath2SequenceItem::Integer(1),
+        )])],
+    );
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("atomic marker")),
+        "{error:?}"
+    );
+    let error = eval_err(
+        "v",
+        vec![XPath2SequenceItem::Map(vec![(
+            "value".into(),
+            XPath2SequenceItem::String("\u{3}N1".into()),
+        )])],
+    );
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("carrier marker")),
+        "{error:?}"
+    );
+
+    let error = eval_err(
+        "v",
+        vec![XPath2SequenceItem::Map(vec![(
+            "k".into(),
+            XPath2SequenceItem::String("a\u{1}b".into()),
+        )])],
+    );
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("delimiter")),
+        "{error:?}"
+    );
+    let error = eval_err(
+        "v",
+        vec![XPath2SequenceItem::Map(vec![(
+            "a\u{e}k".into(),
+            XPath2SequenceItem::Integer(1),
+        )])],
+    );
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("delimiter")),
+        "{error:?}"
+    );
+
+    // An empty variable name is rejected by the engine.
+    let error = eval_err("", vec![XPath2SequenceItem::Integer(1)]);
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("sequence variable")),
+        "{error:?}"
+    );
+
+    // Deeply nested mapped sequences hit the recursion limit.
+    let mut nested = XPath2SequenceItem::Integer(1);
+    for _ in 0..100 {
+        nested = XPath2SequenceItem::Array(vec![nested]);
+    }
+    let error = eval_err("v", vec![nested]);
+    assert!(
+        matches!(error, moxml::document::Error::XPath(ref message) if message.contains("nesting exceeds")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn version_selectors_reject_40_string_templates_and_keep_1_0_alone() {
+    let doc = Document::parse(b"<r><a>1</a></r>").unwrap();
+    let v20 = XPath2Options::new().with_version(XPathVersion::V20);
+    let v30 = XPath2Options::new().with_version(XPathVersion::V30);
+    let v31 = XPath2Options::new().with_version(XPathVersion::V31);
+    for (options, needle) in [(&v20, "XPath 3.1"), (&v30, "XPath 3.1")] {
+        let error = evaluate_with_options(&doc, "`hello`", &ns(), options).expect_err("template");
+        assert!(
+            matches!(error, moxml::document::Error::XPath(ref message) if message.contains(needle)),
+            "{error:?}"
+        );
+    }
+    // The full grammar (V31) keeps the engine's unmodified behaviour.
+    let _ = evaluate_with_options(&doc, "`hello`", &ns(), &v31);
+
+    // The XPath 1.0 lane is untouched by the XPath2 version selectors.
+    let xpath1 = moxml::xpath::evaluate(&doc, "string(//a)", &ns()).unwrap();
+    assert_eq!(xpath1.to_string_value(), "1");
+    let xpath1 = moxml::xpath::evaluate(&doc, "count(//a)", &ns()).unwrap();
+    assert_eq!(xpath1.to_number(), 1.0);
 }

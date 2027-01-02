@@ -14,6 +14,7 @@ use std::ptr;
 use crate::document::{Document, Error, NodeId, NodeKind, Result, SerializeOptions};
 use crate::extension::{ExtensionFunctions, FunctionRegistration};
 use crate::leptris_ffi as ffi;
+use crate::xpath2::XPath2SequenceItem;
 
 /// The XPath node kind of a node-set entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -509,8 +510,10 @@ pub(crate) enum XPathEngineTypedItem {
 /// Evaluates an expression through the typed engine result view
 /// (`leptris_xpath_eval_with_options`, libleptris 1.10.44) for the
 /// `xpath2` lane. `version` is the engine language selector
-/// (`LEPTRIS_XPATH_31` for the full grammar; `xpath2` enforces the
-/// 2.0/3.0 construct levels itself).
+/// (`LEPTRIS_XPATH_20` / `LEPTRIS_XPATH_30` / `LEPTRIS_XPATH_31`;
+/// `xpath2` runs its own lexical gate first as a complement).
+/// `sequence_variables` binds sequence-valued external variables
+/// through `leptris_xpath_variable_set_sequence`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_raw_typed(
     doc: &Document,
@@ -518,6 +521,7 @@ pub(crate) fn evaluate_raw_typed(
     expression: &str,
     namespaces: &HashMap<String, String>,
     variables: &HashMap<String, XPathVariable>,
+    sequence_variables: &HashMap<String, Vec<XPath2SequenceItem>>,
     functions: Option<&ExtensionFunctions>,
     version: ffi::LeptrisXPathVersion,
     clock: Option<XPathEngineClock>,
@@ -527,7 +531,15 @@ pub(crate) fn evaluate_raw_typed(
     }
     let ctx = build_eval_context(doc, functions)?;
     evaluate_prepared_typed(
-        &ctx, doc, context, expression, namespaces, variables, version, clock,
+        &ctx,
+        doc,
+        context,
+        expression,
+        namespaces,
+        variables,
+        sequence_variables,
+        version,
+        clock,
     )
 }
 
@@ -714,16 +726,660 @@ fn build_ns_set(namespaces: &HashMap<String, String>) -> Result<*mut ffi::Leptri
     Ok(set)
 }
 
+/// Deepest Map/Array/Sequence nesting accepted in a sequence-valued
+/// variable (guards the recursive carrier encoder against stack
+/// exhaustion).
+const MAX_SEQUENCE_NESTING: usize = 128;
+
+fn status_reason(status: ffi::LeptrisStatus) -> &'static str {
+    match status {
+        ffi::LEPTRIS_ERROR_MEMORY => "memory allocation failed",
+        ffi::LEPTRIS_ERROR_NULL_ARG => "null argument",
+        ffi::LEPTRIS_ERROR_INVALID_ARG => "invalid argument",
+        ffi::LEPTRIS_ERROR_NOT_SUPPORTED => "not supported",
+        ffi::LEPTRIS_ERROR_NOT_IMPLEMENTED => "not implemented",
+        ffi::LEPTRIS_ERROR_NOT_FOUND => "not found",
+        ffi::LEPTRIS_ERROR_IO => "I/O error",
+        ffi::LEPTRIS_ERROR_XPATH => "XPath error",
+        ffi::LEPTRIS_ERROR_PARSE => "parse error",
+        _ => "engine error",
+    }
+}
+
+fn sequence_status(operation: &str, status: ffi::LeptrisStatus) -> Result<()> {
+    if status == ffi::LEPTRIS_OK {
+        Ok(())
+    } else {
+        Err(Error::XPath(format!(
+            "{operation}: {} (status {status})",
+            status_reason(status)
+        )))
+    }
+}
+
+fn check_sequence_depth(depth: usize) -> Result<()> {
+    if depth > MAX_SEQUENCE_NESTING {
+        return Err(Error::XPath(format!(
+            "sequence-valued variable nesting exceeds {MAX_SEQUENCE_NESTING} levels"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a plain string item's bytes: NUL is rejected (the C
+/// builder takes NUL-terminated strings) and a leading engine carrier
+/// marker (`\x03` / `\x05`) is rejected because the engine would
+/// reinterpret the string as a typed/aggregate/sequence carrier.
+fn sequence_string_bytes(value: &str, what: &str) -> Result<Vec<u8>> {
+    let bytes = value.as_bytes();
+    if bytes.contains(&0) {
+        return Err(Error::XPath(format!("NUL in {what}")));
+    }
+    if matches!(bytes.first(), Some(0x03) | Some(0x05)) {
+        return Err(Error::XPath(format!(
+            "{what} must not start with an engine carrier marker (U+0003 / U+0005); \
+             use XPath2SequenceItem::Raw for carrier bytes"
+        )));
+    }
+    Ok(bytes.to_vec())
+}
+
+/// Like [`sequence_string_bytes`], additionally rejecting the engine's
+/// map/array entry delimiters (`\x01`, `\x02`) and nested-aggregate
+/// escape byte (`\x0E`). A plain value containing one of those bytes
+/// would corrupt the enclosing `\x03MAP` / `\x03LST` entry scan.
+fn map_value_string_bytes(value: &str, what: &str) -> Result<Vec<u8>> {
+    let bytes = sequence_string_bytes(value, what)?;
+    if let Some(byte) = bytes
+        .iter()
+        .find(|byte| matches!(**byte, 0x01 | 0x02 | 0x0E))
+    {
+        return Err(Error::XPath(format!(
+            "{what} contains the engine carrier delimiter 0x{byte:02x}"
+        )));
+    }
+    Ok(bytes)
+}
+
+/// Validates a raw engine carrier passed through `add_raw`. Node
+/// pointer carriers (`\x03P<16 hex>`) would let safe Rust code forge
+/// an arbitrary node pointer; callers use `XPath2SequenceItem::Node`
+/// instead.
+fn validate_raw_carrier(raw: &str) -> Result<()> {
+    let bytes = raw.as_bytes();
+    if bytes.contains(&0) {
+        return Err(Error::XPath("NUL in sequence variable raw carrier".into()));
+    }
+    if bytes.len() == 18 && bytes.starts_with(b"\x03P") {
+        return Err(Error::XPath(
+            "sequence variable raw carrier cannot be a node pointer carrier; \
+             use XPath2SequenceItem::Node"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The engine carrier bytes retained by a decoded function item
+/// (`XPath2Function::raw_carrier`), validated for the C builder.
+fn function_carrier_bytes(function: &crate::xpath2::XPath2Function) -> Result<&[u8]> {
+    let carrier = function.raw_carrier().ok_or_else(|| {
+        Error::XPath("sequence variable function item has no engine carrier".into())
+    })?;
+    let bytes = carrier.as_bytes();
+    if bytes.contains(&0) {
+        return Err(Error::XPath(
+            "NUL in sequence variable function carrier".into(),
+        ));
+    }
+    if bytes.len() < 3 || bytes[0] != 0x03 || bytes[1] != b'F' {
+        return Err(Error::XPath(
+            "sequence variable function item carries no function-item carrier".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// The engine's inverse of `xp_marker_type_name` /
+/// `xpath_atomic_mark_for_type`: maps an XSD type name to the
+/// two-byte atomic carrier mark (string-family names have no mark and
+/// stay plain untyped strings, matching `leptris_xpath_seq_add_typed_string`).
+fn atomic_type_mark(type_name: &str) -> Option<char> {
+    let local = if let Some(rest) = type_name.strip_prefix("xs:") {
+        rest
+    } else if let Some(rest) = type_name.strip_prefix("Q{http://www.w3.org/2001/XMLSchema}") {
+        rest
+    } else {
+        type_name
+    };
+    match local {
+        "integer" | "int" | "long" | "short" | "byte" | "nonPositiveInteger"
+        | "negativeInteger" | "nonNegativeInteger" | "positiveInteger" | "unsignedLong"
+        | "unsignedInt" | "unsignedShort" | "unsignedByte" => Some('N'),
+        "decimal" => Some('D'),
+        "double" => Some('O'),
+        "float" => Some('F'),
+        "boolean" => Some('B'),
+        "dateTime" => Some('T'),
+        "date" => Some('E'),
+        "time" => Some('t'),
+        "gYear" => Some('Y'),
+        "gYearMonth" => Some('J'),
+        "gMonthDay" => Some('K'),
+        "gDay" => Some('Q'),
+        "gMonth" => Some('H'),
+        "hexBinary" => Some('X'),
+        "base64Binary" => Some('W'),
+        "QName" => Some('Z'),
+        "duration" | "yearMonthDuration" | "dayTimeDuration" => Some('d'),
+        "untypedAtomic" => Some('U'),
+        _ => None,
+    }
+}
+
+/// Encodes one typed atomic value as the engine's 2-byte mark carrier
+/// (`\x03<mark><lexical>`, boolean `\x03Bt`/`\x03Bf`); a string-family
+/// type name encodes as a plain untyped string.
+fn encoded_typed_atom(type_name: &str, lexical: &str, in_map_value: bool) -> Result<Vec<u8>> {
+    if type_name.as_bytes().contains(&0) {
+        return Err(Error::XPath(
+            "NUL in sequence variable atomic type name".into(),
+        ));
+    }
+    let bytes = lexical.as_bytes();
+    if bytes.contains(&0) {
+        return Err(Error::XPath(
+            "NUL in sequence variable atomic lexical value".into(),
+        ));
+    }
+    match atomic_type_mark(type_name) {
+        None => {
+            if in_map_value {
+                map_value_string_bytes(lexical, "sequence variable atomic lexical value")
+            } else {
+                sequence_string_bytes(lexical, "sequence variable atomic lexical value")
+            }
+        }
+        Some('B') => Ok(vec![
+            0x03,
+            b'B',
+            if lexical == "true" || lexical == "1" {
+                b't'
+            } else {
+                b'f'
+            },
+        ]),
+        Some(mark) => {
+            if in_map_value {
+                if let Some(byte) = bytes
+                    .iter()
+                    .find(|byte| matches!(**byte, 0x01 | 0x02 | 0x0E))
+                {
+                    return Err(Error::XPath(format!(
+                        "sequence variable atomic lexical value contains the engine carrier delimiter 0x{byte:02x}"
+                    )));
+                }
+            }
+            let mut out = Vec::with_capacity(bytes.len() + 2);
+            out.push(0x03);
+            out.push(mark as u8);
+            out.extend_from_slice(bytes);
+            Ok(out)
+        }
+    }
+}
+
+fn format_engine_number(value: f64) -> String {
+    if value.is_nan() {
+        "NaN".to_string()
+    } else if value.is_infinite() {
+        if value.is_sign_positive() {
+            "INF".to_string()
+        } else {
+            "-INF".to_string()
+        }
+    } else {
+        format!("{value}")
+    }
+}
+
+fn validate_map_key(key: &str) -> Result<()> {
+    let bytes = key.as_bytes();
+    if bytes.contains(&0) {
+        return Err(Error::XPath("NUL in sequence variable map key".into()));
+    }
+    if let Some(byte) = bytes
+        .iter()
+        .find(|byte| matches!(**byte, 0x01 | 0x02 | 0x0E))
+    {
+        return Err(Error::XPath(format!(
+            "sequence variable map key contains the engine entry delimiter 0x{byte:02x}"
+        )));
+    }
+    if bytes.first() == Some(&0x03) {
+        return Err(Error::XPath(
+            "sequence variable map key must not start with the engine atomic marker U+0003".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn is_aggregate_or_function_carrier(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x03MAP")
+        || bytes.starts_with(b"\x03LST")
+        || (bytes.len() >= 3
+            && bytes[0] == 0x03
+            && bytes[1] == b'F'
+            && matches!(bytes[2], b'N' | b'R' | b'P' | b'B'))
+}
+
+/// Engine nested-aggregate escaping: `\x02` -> `\x0E0`, `\x01` ->
+/// `\x0E1`, `\x0E` -> `\x0EE` (bijective at any nesting depth).
+fn escape_aggregate_into(bytes: &[u8], out: &mut Vec<u8>) {
+    for &byte in bytes {
+        match byte {
+            0x02 => out.extend_from_slice(&[0x0E, b'0']),
+            0x01 => out.extend_from_slice(&[0x0E, b'1']),
+            0x0E => out.extend_from_slice(&[0x0E, b'E']),
+            other => out.push(other),
+        }
+    }
+}
+
+fn lookup_raw_node(ctx: &EvaluationContext, node: NodeId) -> Result<usize> {
+    ctx.arena_to_raw.get(&node).copied().ok_or_else(|| {
+        Error::XPath(format!(
+            "sequence variable node {node:?} is not part of the source document"
+        ))
+    })
+}
+
+/// Encodes a source-document node as a map/array/sequence-entry value
+/// the way the engine's own constructors do: elements ride their
+/// serialized markup, other nodes their string value.
+fn encode_nested_node(
+    node_id: NodeId,
+    ctx: &EvaluationContext,
+    doc: &Document,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    let raw = lookup_raw_node(ctx, node_id)?;
+    let raw_node = raw as ffi::LeptrisNodeRef;
+    let node_type = unsafe { ffi::leptris_node_get_type(raw_node) };
+    if node_type == ffi::LEPTRIS_NODE_TYPE_ELEMENT {
+        let element = unsafe { ffi::leptris_node_as_element(raw_node) };
+        let serialized = unsafe { ffi::leptris_element_serialize(element, ptr::null()) };
+        let markup = unsafe { owned_c_string(serialized) }
+            .ok_or_else(|| Error::XPath("failed to serialize node for sequence variable".into()))?;
+        out.extend_from_slice(&sequence_string_bytes(&markup, "serialized node value")?);
+    } else {
+        let text = doc.content(node_id).map_err(|error| {
+            Error::XPath(format!(
+                "sequence variable node value could not be read: {error}"
+            ))
+        })?;
+        out.extend_from_slice(&sequence_string_bytes(&text, "node value")?);
+    }
+    Ok(())
+}
+
+fn encode_map(
+    entries: &[(String, XPath2SequenceItem)],
+    ctx: &EvaluationContext,
+    doc: &Document,
+    depth: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    check_sequence_depth(depth)?;
+    out.extend_from_slice(b"\x03MAP");
+    for (key, value) in entries {
+        validate_map_key(key)?;
+        out.push(0x02);
+        out.extend_from_slice(key.as_bytes());
+        out.push(0x01);
+        encode_sequence_value(value, ctx, doc, depth + 1, out, true)?;
+    }
+    Ok(())
+}
+
+fn encode_array(
+    items: &[XPath2SequenceItem],
+    ctx: &EvaluationContext,
+    doc: &Document,
+    depth: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    check_sequence_depth(depth)?;
+    out.extend_from_slice(b"\x03LST");
+    for (index, item) in items.iter().enumerate() {
+        out.push(0x02);
+        out.extend_from_slice((index + 1).to_string().as_bytes());
+        out.push(0x01);
+        encode_sequence_value(item, ctx, doc, depth + 1, out, true)?;
+    }
+    Ok(())
+}
+
+fn flatten_sequence_items<'a>(
+    items: &'a [XPath2SequenceItem],
+    out: &mut Vec<&'a XPath2SequenceItem>,
+) {
+    for item in items {
+        if let XPath2SequenceItem::Sequence(inner) = item {
+            flatten_sequence_items(inner, out);
+        } else {
+            out.push(item);
+        }
+    }
+}
+
+/// Encodes one item as the raw content stored in a `\x05` sequence
+/// frame (inner carriers unescaped; the frame encoder escapes them).
+fn encode_sequence_raw_item(
+    item: &XPath2SequenceItem,
+    ctx: &EvaluationContext,
+    doc: &Document,
+    depth: usize,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    check_sequence_depth(depth)?;
+    match item {
+        XPath2SequenceItem::Map(entries) => encode_map(entries, ctx, doc, depth + 1, out),
+        XPath2SequenceItem::Array(items) => encode_array(items, ctx, doc, depth + 1, out),
+        XPath2SequenceItem::Raw(raw) => {
+            validate_raw_carrier(raw)?;
+            out.extend_from_slice(raw.as_bytes());
+            Ok(())
+        }
+        XPath2SequenceItem::Function(function) => {
+            out.extend_from_slice(function_carrier_bytes(function)?);
+            Ok(())
+        }
+        XPath2SequenceItem::Sequence(inner) => {
+            let mut flat = Vec::new();
+            flatten_sequence_items(inner, &mut flat);
+            match flat.len() {
+                0 => {
+                    out.push(0x05);
+                    Ok(())
+                }
+                1 => encode_sequence_raw_item(flat[0], ctx, doc, depth + 1, out),
+                _ => {
+                    out.push(0x05);
+                    for (index, child) in flat.iter().enumerate() {
+                        let mut raw_item = Vec::new();
+                        encode_sequence_raw_item(child, ctx, doc, depth + 1, &mut raw_item)?;
+                        out.extend_from_slice(format!("\x0B{}\x0C", index + 1).as_bytes());
+                        for byte in raw_item {
+                            out.push(match byte {
+                                0x02 => 0x1E,
+                                0x01 => 0x1F,
+                                0x0B => 0x1C,
+                                0x0C => 0x1D,
+                                other => other,
+                            });
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        }
+        other => encode_sequence_value(other, ctx, doc, depth + 1, out, false),
+    }
+}
+
+/// Encodes a sequence value: `\x05` alone for the empty sequence, the
+/// bare item for a single-item sequence (matching the engine's own
+/// collapse), and `\x05` + `\x0B<index>\x0C<escaped item>` frames for
+/// two or more items.
+fn encode_sequence_frame(
+    items: &[XPath2SequenceItem],
+    ctx: &EvaluationContext,
+    doc: &Document,
+    depth: usize,
+    out: &mut Vec<u8>,
+    in_map_value: bool,
+) -> Result<()> {
+    check_sequence_depth(depth)?;
+    let mut flat = Vec::new();
+    flatten_sequence_items(items, &mut flat);
+    match flat.len() {
+        0 => {
+            out.push(0x05);
+            Ok(())
+        }
+        1 => encode_sequence_value(flat[0], ctx, doc, depth + 1, out, in_map_value),
+        _ => {
+            out.push(0x05);
+            for (index, item) in flat.iter().enumerate() {
+                let mut raw_item = Vec::new();
+                encode_sequence_raw_item(item, ctx, doc, depth + 1, &mut raw_item)?;
+                out.extend_from_slice(format!("\x0B{}\x0C", index + 1).as_bytes());
+                for byte in raw_item {
+                    out.push(match byte {
+                        0x02 => 0x1E,
+                        0x01 => 0x1F,
+                        0x0B => 0x1C,
+                        0x0C => 0x1D,
+                        other => other,
+                    });
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Encodes one item as a map-entry / array-member / sequence-entry
+/// value (nested aggregates escaped one level).
+fn encode_sequence_value(
+    item: &XPath2SequenceItem,
+    ctx: &EvaluationContext,
+    doc: &Document,
+    depth: usize,
+    out: &mut Vec<u8>,
+    in_map_value: bool,
+) -> Result<()> {
+    check_sequence_depth(depth)?;
+    match item {
+        XPath2SequenceItem::String(value) => {
+            let bytes = if in_map_value {
+                map_value_string_bytes(value, "sequence variable string")?
+            } else {
+                sequence_string_bytes(value, "sequence variable string")?
+            };
+            out.extend_from_slice(&bytes);
+        }
+        XPath2SequenceItem::TypedString { type_name, lexical } => {
+            out.extend_from_slice(&encoded_typed_atom(type_name, lexical, in_map_value)?);
+        }
+        XPath2SequenceItem::TypedAtom(atom) => {
+            out.extend_from_slice(&encoded_typed_atom(
+                atom.type_name(),
+                atom.lexical(),
+                in_map_value,
+            )?);
+        }
+        XPath2SequenceItem::Boolean(value) => {
+            out.push(0x03);
+            out.push(b'B');
+            out.push(if *value { b't' } else { b'f' });
+        }
+        XPath2SequenceItem::Integer(value) => {
+            out.push(0x03);
+            out.push(b'N');
+            out.extend_from_slice(value.to_string().as_bytes());
+        }
+        XPath2SequenceItem::Number(value) => {
+            out.push(0x03);
+            out.push(b'O');
+            out.extend_from_slice(format_engine_number(*value).as_bytes());
+        }
+        XPath2SequenceItem::Node(node_id) => encode_nested_node(*node_id, ctx, doc, out)?,
+        XPath2SequenceItem::Raw(raw) => {
+            validate_raw_carrier(raw)?;
+            let bytes = raw.as_bytes();
+            if is_aggregate_or_function_carrier(bytes) {
+                escape_aggregate_into(bytes, out);
+            } else {
+                if in_map_value && !bytes.starts_with(&[0x05]) {
+                    if let Some(byte) = bytes
+                        .iter()
+                        .find(|byte| matches!(**byte, 0x01 | 0x02 | 0x0E))
+                    {
+                        return Err(Error::XPath(format!(
+                            "sequence variable raw carrier contains the engine entry delimiter 0x{byte:02x}"
+                        )));
+                    }
+                }
+                out.extend_from_slice(bytes);
+            }
+        }
+        XPath2SequenceItem::Function(function) => {
+            escape_aggregate_into(function_carrier_bytes(function)?, out);
+        }
+        XPath2SequenceItem::Map(entries) => {
+            let mut carrier = Vec::new();
+            encode_map(entries, ctx, doc, depth + 1, &mut carrier)?;
+            escape_aggregate_into(&carrier, out);
+        }
+        XPath2SequenceItem::Array(items) => {
+            let mut carrier = Vec::new();
+            encode_array(items, ctx, doc, depth + 1, &mut carrier)?;
+            escape_aggregate_into(&carrier, out);
+        }
+        XPath2SequenceItem::Sequence(items) => {
+            encode_sequence_frame(items, ctx, doc, depth + 1, out, in_map_value)?;
+        }
+    }
+    Ok(())
+}
+
+fn add_raw_bytes(seq: *mut ffi::LeptrisXPathSeq, bytes: &[u8]) -> Result<()> {
+    let raw =
+        CString::new(bytes).map_err(|_| Error::XPath("NUL in sequence variable carrier".into()))?;
+    let status = unsafe { ffi::leptris_xpath_seq_add_raw(seq, raw.as_ptr()) };
+    sequence_status("sequence variable raw carrier", status)
+}
+
+/// Appends one top-level sequence item through the engine builder.
+/// Top-level nested `Sequence` values flatten into the variable's
+/// sequence; nodes use `leptris_xpath_seq_add_node`.
+fn push_sequence_item(
+    seq: *mut ffi::LeptrisXPathSeq,
+    item: &XPath2SequenceItem,
+    ctx: &EvaluationContext,
+    doc: &Document,
+    depth: usize,
+) -> Result<()> {
+    check_sequence_depth(depth)?;
+    match item {
+        XPath2SequenceItem::String(value) => {
+            let bytes = sequence_string_bytes(value, "sequence variable string")?;
+            let value = CString::new(bytes)
+                .map_err(|_| Error::XPath("NUL in sequence variable string".into()))?;
+            let status = unsafe { ffi::leptris_xpath_seq_add_string(seq, value.as_ptr()) };
+            sequence_status("sequence variable string", status)
+        }
+        XPath2SequenceItem::TypedString { type_name, lexical } => {
+            if type_name.as_bytes().contains(&0) {
+                return Err(Error::XPath(
+                    "NUL in sequence variable atomic type name".into(),
+                ));
+            }
+            if atomic_type_mark(type_name).is_none() {
+                sequence_string_bytes(lexical, "sequence variable typed string")?;
+            } else if lexical.as_bytes().contains(&0) {
+                return Err(Error::XPath(
+                    "NUL in sequence variable atomic lexical value".into(),
+                ));
+            }
+            let type_name = CString::new(type_name.as_bytes())
+                .map_err(|_| Error::XPath("NUL in sequence variable atomic type name".into()))?;
+            let lexical = CString::new(lexical.as_bytes()).map_err(|_| {
+                Error::XPath("NUL in sequence variable atomic lexical value".into())
+            })?;
+            let status = unsafe {
+                ffi::leptris_xpath_seq_add_typed_string(seq, type_name.as_ptr(), lexical.as_ptr())
+            };
+            sequence_status("sequence variable typed string", status)
+        }
+        XPath2SequenceItem::TypedAtom(atom) => {
+            let type_name = CString::new(atom.type_name())
+                .map_err(|_| Error::XPath("NUL in sequence variable atomic type name".into()))?;
+            let lexical = CString::new(atom.lexical()).map_err(|_| {
+                Error::XPath("NUL in sequence variable atomic lexical value".into())
+            })?;
+            let status = unsafe {
+                ffi::leptris_xpath_seq_add_typed_string(seq, type_name.as_ptr(), lexical.as_ptr())
+            };
+            sequence_status("sequence variable typed atom", status)
+        }
+        XPath2SequenceItem::Boolean(value) => {
+            let status = unsafe { ffi::leptris_xpath_seq_add_boolean(seq, *value as i32) };
+            sequence_status("sequence variable boolean", status)
+        }
+        XPath2SequenceItem::Integer(value) => {
+            let status =
+                unsafe { ffi::leptris_xpath_seq_add_int(seq, *value as std::os::raw::c_longlong) };
+            sequence_status("sequence variable integer", status)
+        }
+        XPath2SequenceItem::Number(value) => {
+            let status = unsafe { ffi::leptris_xpath_seq_add_number(seq, *value) };
+            sequence_status("sequence variable number", status)
+        }
+        XPath2SequenceItem::Node(node_id) => {
+            let raw = lookup_raw_node(ctx, *node_id)?;
+            let status =
+                unsafe { ffi::leptris_xpath_seq_add_node(seq, raw as ffi::LeptrisNodeRef) };
+            sequence_status("sequence variable node", status)
+        }
+        XPath2SequenceItem::Raw(raw) => {
+            validate_raw_carrier(raw)?;
+            let raw = CString::new(raw.as_bytes())
+                .map_err(|_| Error::XPath("NUL in sequence variable raw carrier".into()))?;
+            let status = unsafe { ffi::leptris_xpath_seq_add_raw(seq, raw.as_ptr()) };
+            sequence_status("sequence variable raw carrier", status)
+        }
+        XPath2SequenceItem::Function(function) => {
+            add_raw_bytes(seq, function_carrier_bytes(function)?)
+        }
+        XPath2SequenceItem::Map(entries) => {
+            let mut carrier = Vec::new();
+            encode_map(entries, ctx, doc, depth + 1, &mut carrier)?;
+            add_raw_bytes(seq, &carrier)
+        }
+        XPath2SequenceItem::Array(items) => {
+            let mut carrier = Vec::new();
+            encode_array(items, ctx, doc, depth + 1, &mut carrier)?;
+            add_raw_bytes(seq, &carrier)
+        }
+        XPath2SequenceItem::Sequence(inner) => {
+            for child in inner {
+                push_sequence_item(seq, child, ctx, doc, depth + 1)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 fn build_var_set(
     variables: &HashMap<String, XPathVariable>,
+    sequence_variables: &HashMap<String, Vec<XPath2SequenceItem>>,
+    ctx: &EvaluationContext,
+    doc: &Document,
 ) -> Result<*mut ffi::LeptrisXPathVariableSet> {
-    if variables.is_empty() {
+    if variables.is_empty() && sequence_variables.is_empty() {
         return Ok(ptr::null_mut());
     }
     let set = unsafe { ffi::leptris_xpath_variable_set_new() };
     if set.is_null() {
         return Err(Error::XPath("failed to allocate variable set".into()));
     }
+    // Scalar bindings first; sequence bindings follow so
+    // `leptris_xpath_variable_set_sequence` can replace a same-name
+    // scalar binding (the engine setter removes a differing-type
+    // entry before rebinding).
     for (name, value) in variables {
         let n = match CString::new(name.as_str()) {
             Ok(n) => n,
@@ -751,7 +1407,42 @@ fn build_var_set(
         };
         if status != ffi::LEPTRIS_OK {
             unsafe { ffi::leptris_xpath_variable_set_free(set) };
-            return Err(Error::XPath(format!("invalid variable {name}")));
+            return Err(Error::XPath(format!(
+                "invalid variable {name}: {} (status {status})",
+                status_reason(status)
+            )));
+        }
+    }
+    for (name, items) in sequence_variables {
+        let bound = (|| -> Result<()> {
+            let c_name = CString::new(name.as_str())
+                .map_err(|_| Error::XPath("NUL in variable name".into()))?;
+            let seq = unsafe { ffi::leptris_xpath_seq_new() };
+            if seq.is_null() {
+                return Err(Error::XPath(
+                    "failed to allocate XPath sequence builder".into(),
+                ));
+            }
+            let result = (|| -> Result<()> {
+                for item in items {
+                    push_sequence_item(seq, item, ctx, doc, 0)?;
+                }
+                let status =
+                    unsafe { ffi::leptris_xpath_variable_set_sequence(set, c_name.as_ptr(), seq) };
+                if status != ffi::LEPTRIS_OK {
+                    return Err(Error::XPath(format!(
+                        "invalid sequence variable {name}: {} (status {status})",
+                        status_reason(status)
+                    )));
+                }
+                Ok(())
+            })();
+            unsafe { ffi::leptris_xpath_seq_free(seq) };
+            result
+        })();
+        if let Err(error) = bound {
+            unsafe { ffi::leptris_xpath_variable_set_free(set) };
+            return Err(error);
         }
     }
     Ok(set)
@@ -774,6 +1465,7 @@ fn evaluate_prepared_typed(
     expression: &str,
     namespaces: &HashMap<String, String>,
     variables: &HashMap<String, XPathVariable>,
+    sequence_variables: &HashMap<String, Vec<XPath2SequenceItem>>,
     version: ffi::LeptrisXPathVersion,
     clock: Option<XPathEngineClock>,
 ) -> Result<Vec<XPathEngineTypedItem>> {
@@ -792,7 +1484,7 @@ fn evaluate_prepared_typed(
         }
     }
     let ns_set = build_ns_set(namespaces)?;
-    let var_set = match build_var_set(variables) {
+    let var_set = match build_var_set(variables, sequence_variables, ctx, doc) {
         Ok(set) => set,
         Err(err) => {
             if !ns_set.is_null() {

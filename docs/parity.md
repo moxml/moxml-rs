@@ -49,12 +49,17 @@ remaining gap:
    leptris 1.10.47 added the typed result view, function-item
    introspection, injected evaluation clock/timezone and base-URI
    resolution for relative `xsl:include`/`xsl:import`/`document()`, plus
-   the native `xsl:result-document` output-sink registry (moxml-rs now
-   binds all of these). The lane side decodes top-level/sequence typed
-   atoms, maps/arrays, function items, map keys, document base URI
-   functions and `current_datetime`, with lexical 2.0/3.0/3.1 version
-   enforcement. Remaining engine gaps (sequence-valued variables,
-   2.0/3.0 grammar selectors, map leaf typed atoms) are listed in
+   the native `xsl:result-document` output-sink registry; libleptris
+   1.10.45 / leptris 1.10.48 added sequence-valued external variables
+   (`LeptrisXPathSeq` / `leptris_xpath_variable_set_sequence`) and the
+   `LEPTRIS_XPATH_20`/`_30` grammar selectors (moxml-rs now binds all of
+   these). The lane side decodes top-level/sequence typed atoms,
+   maps/arrays, function items, map keys, document base URI functions
+   and `current_datetime`, binds sequence-valued external variables and
+   passes the 2.0/3.0/3.1 selector to the engine versioned entry point
+   alongside its lexical construct gate. Remaining engine gaps (map leaf
+   typed atoms, numeric subtype collapse, untyped `implicit-timezone()`,
+   runtime `map:*`/`array:*` lexical gating) are listed in
    `docs/xpath2.md`.
 2. **Pure-Rust reference lane**: port the Ruby XPath2/XSLT2 engine subset
    to Rust (large; would give wasm parity and typed exports, but duplicates
@@ -95,7 +100,7 @@ remaining gap:
 | moxml-ruby face | moxml-rs face | Status | Notes |
 |---|---|---|---|
 | `XPath` (XPath 1.0), `XPath::Engine`, `XPath::Compiler`, cache | `xpath::{evaluate, evaluate_from, evaluate_with_variables, evaluate_with_functions, XPathEvaluator, XPathValue, XPathNode, XPathVariable}`, `Document::xpath*` | present | Namespaces, variables, extension functions, cached `XPathEvaluator`; C engine lanes. |
-| `XPath2` (XPath 2.0/3.1), `XPath.evaluate(..., version: 2.0)` | `xpath2::{evaluate, evaluate_sequence, evaluate_from*, evaluate_with_variables, evaluate_with_options, XPath2Result, XPath2Item, XPath2Function, XPath2FunctionKind, XPath2Atom, XPath2AtomKind, XPath2Options, XPath2CurrentDateTime, XPathVersion}`, capability `xpath2: true` (PR #135, #136) | partial | Engine-evaluated XPath 3.1 expression lane, not a pure-Rust port of the Ruby reference lane (`#897` design context above). Served: sequences, FLWOR, quantified/conditional, comparisons, constructors, function library, maps/arrays, extension functions, URI functions against the document base URI; leptris 1.10.47 bindings add typed result items (single and top-level sequence members: booleans, numbers, strings, typed atoms date/dateTime/time/duration/QName/binary, map/array/sequence carriers, map key lexical decoding), engine function-item introspection (`bound_values()`), injected `current_datetime`/timezone, and lexical version enforcement for 2.0/3.0/3.1. Remaining engine-boundary gaps: sequence-valued external variables (`leptris#2766`), 2.0/3.0 engine grammar selectors (`leptris#2767`), scalar map leaf typed atoms and parse-json numeric leaves, numeric subtype collapse to `Number(f64)`, untyped `implicit-timezone()` — tracked in `#136` and `docs/xpath2.md`; the capability reports lane presence, not full typed parity. |
+| `XPath2` (XPath 2.0/3.1), `XPath.evaluate(..., version: 2.0)` | `xpath2::{evaluate, evaluate_sequence, evaluate_from*, evaluate_with_variables, evaluate_with_sequence_variables, evaluate_with_options, XPath2Result, XPath2Item, XPath2Function, XPath2FunctionKind, XPath2Atom, XPath2AtomKind, XPath2Options, XPath2CurrentDateTime, XPath2Sequence, XPath2SequenceItem, XPathVersion}`, capability `xpath2: true` (PR #135, #136) | partial | Engine-evaluated XPath 3.1 expression lane, not a pure-Rust port of the Ruby reference lane (`#897` design context above). Served: sequences, FLWOR, quantified/conditional, comparisons, constructors, function library, maps/arrays, extension functions, URI functions against the document base URI; leptris 1.10.47 bindings add typed result items (single and top-level sequence members: booleans, numbers, strings, typed atoms date/dateTime/time/duration/QName/binary, map/array/sequence carriers, map key lexical decoding), engine function-item introspection (`bound_values()` and `raw_carrier()`), injected `current_datetime`/timezone, and lexical version enforcement for 2.0/3.0/3.1; leptris 1.10.48 bindings add sequence-valued external variables (`XPath2SequenceItem`/`XPath2Sequence` via `LeptrisXPathSeq` / `leptris_xpath_variable_set_sequence`: strings, typed strings/atoms, booleans, integers, doubles, source-document nodes, raw carriers, mapped maps/arrays/function items/nested sequences, binding replacement and error cleanup) and engine 2.0/3.0/3.1 grammar selectors (`LEPTRIS_XPATH_20`/`_30`/`_31`, rejecting 3.0+ at 2.0 and 3.1+/4.0 string templates at 3.0). Remaining engine-boundary gaps: scalar map leaf typed atoms and parse-json numeric leaves, numeric subtype collapse to `Number(f64)`, untyped `implicit-timezone()`, and runtime `map:*`/`array:*` lexical gating — tracked in `#136` and `docs/xpath2.md`; the capability reports lane presence, not full typed parity. |
 | `Css` | `css::{to_xpath, ...}`, `Document::css*`, `at_css` | present | |
 | `XSLT` 1.0 native engine surface (`Stylesheet`, params, apply/apply_to/apply_to_string, `supported?`) | `xslt::{Stylesheet, supported, capabilities, TransformOptions, ExtensionFunction(s), TypedExtensionFunction(s), Arity, ExtensionError}`, `apply/apply_with_params/apply_to*/apply_to_string*`, `apply_to_string_with_documents`, `apply_to_string_with_typed_functions`, `apply_with_typed_functions` (PR #132 adds aliases; #139 adds typed/result-document faces) | present | Engine-backed XSLT 1.0–3.0; params, per-transform string and typed extension functions, `xsl:result-document` secondary-output collection (`href => serialized`) over the engine's native catch-all output-sink registry (libleptris 1.10.44 / #2760: AVT hrefs, merged output properties, native serializer incl. cdata-section-elements/item-separator, engine- and moxml-resolved modules, no file writes), `RecordStreamer` (forwards string and typed functions); `CompileOptions::base_uri`/`catalog` resolve relative `xsl:include`/`xsl:import`, `schema-location` and (libleptris 1.10.44 / #2762) relative `document()` hrefs and `file://` URIs; Document base URIs drive `base-uri()`/`document-uri()`/`static-base-uri()`; `document()` still does not consult the catalog — see `docs/xslt.md`. |
 | `XSLT` XSLT 2.0/3.0 pure-Ruby lane (`XSLT2`, `XSLT.compile`) | Engine-backed `xslt::Stylesheet` evaluates XSLT 2.0/3.0 stylesheets (probed: `sum`, `string-join`, FLWOR; tests); `apply_to_string_with_documents` collects `xsl:result-document` outputs | partial | No pure-Rust XSLT2 lane (`#897` design context above): `moxml::xslt` is native-only (no engine in the moxml-rs wasm bundle), whereas Ruby's pure-Ruby lane runs on every adapter; engine supports XSLT 2.0/3.0 semantics through libleptris. Wasm XSLT is served by the engine wasm bundle and bound by moxml-ts (`moxml-ts#88`). Result-document capture uses the engine's native output-sink registry (engine- and moxml-resolved modules included; native serializer output properties; `apply_stream*`/`RecordStreamer` do not collect secondary documents), documented in `docs/xslt.md`. |
@@ -192,12 +197,18 @@ Ordered by parity impact (all tracked as focused issues):
    result view (top-level and sequence-member atoms, typed
    date/time/duration/QName/binary atoms, maps/arrays/sequences, map
    keys), engine function-item introspection, injected
-   `current_datetime`/timezone, document base URI functions and enforces
-   2.0/3.0/3.1 construct levels lexically. Remaining: sequence-valued
-   variables (`leptris#2766`), 2.0/3.0 engine grammar selectors
-   (`leptris#2767`), scalar map leaf typed atoms/parse-json numeric
-   leaves, numeric subtype collapse to `Number(f64)`, untyped
-   `implicit-timezone()` (or a pure-Rust value layer).
+   `current_datetime`/timezone and document base URI functions; leptris
+   1.10.48 adds sequence-valued external variables (`XPath2SequenceItem`
+   / `XPath2Sequence` over `LeptrisXPathSeq`, including typed atoms,
+   source-document nodes, raw carriers, mapped maps/arrays/function
+   items/nested sequences and binding replacement) and passes the
+   requested 2.0/3.0/3.1 selector to `leptris_xpath_eval_with_options`
+   (`LEPTRIS_XPATH_20`/`_30`/`_31`, with the lane lexical gate as
+   complement and valid sequence-type `?` occurrences falling back to
+   the full grammar). Remaining: scalar map leaf typed atoms/parse-json
+   numeric leaves, numeric subtype collapse to `Number(f64)`, untyped
+   `implicit-timezone()`, runtime `map:*`/`array:*` lexical gating (or a
+   pure-Rust value layer).
 4. **XSLT surface completion (`#139`)** — delivered: typed/focus/state/typed-return
    extension callbacks over `leptris_xslt_register_function_ex`,
    `xsl:result-document` documents collection over the native engine
@@ -233,15 +244,19 @@ Ordered by parity impact (all tracked as focused issues):
   relative `xsl:include`/`xsl:import` with typed functions; absolute
   `document()` + `document('')`; relative `document()`/`file://` against the
   base URI; Document base URI visible to XSLT/XPath URI functions).
-- `cargo test --test xpath2` — 13 passed (typed top-level/sequence items,
-  typed atoms, map keys, function introspection `bound_values()`, injected
-  clock/timezone, document base URI functions, version gate);
-  `--test capabilities` — 2 passed (PR #135/#136).
-- `cargo test --all-targets` — 73 test binaries, 586 tests passed (leptris
-  1.10.47 bindings, default features); `cargo +1.85.0 check --all-targets`
+- `cargo test --test xpath2` — 19 passed (typed top-level/sequence items,
+  typed atoms, map keys, function introspection `bound_values()` and
+  `raw_carrier()`, sequence-valued external variables incl. typed
+  values/maps/arrays/function items/source-document nodes/nested
+  sequences, binding replacement and error paths, engine 2.0/3.0/3.1
+  selectors and 4.0 string-template rejection, injected clock/timezone,
+  document base URI functions, version gate); `--test capabilities` —
+  2 passed (PR #135/#136).
+- `cargo test --all-targets` — 73 test binaries, 594 tests passed (leptris
+  1.10.48 bindings, default features); `cargo +1.85.0 check --all-targets`
   clean; `cargo test --all-features --test xpath2 --test
   xslt_result_documents --test xslt_base_uri_document --test
-  xslt_typed_extensions` — 46 passed.
+  xslt_typed_extensions` — 52 passed.
 - `cargo test --test xml_encryption --test xml_encryption_ciphers --test
   xml_encryption_ecdh_mlkem --test xml_encryption_interop` — 40 passed
   (11 + 16 + 10 + 3, PR #161): NIST AES-GCM/CBC and RFC 3394 vectors,

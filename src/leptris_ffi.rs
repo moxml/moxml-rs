@@ -9,6 +9,15 @@ use std::os::raw::{c_char, c_int, c_longlong, c_uint, c_void};
 
 pub type LeptrisStatus = c_int;
 pub const LEPTRIS_OK: c_int = 0;
+pub const LEPTRIS_ERROR_MEMORY: LeptrisStatus = -1;
+pub const LEPTRIS_ERROR_PARSE: LeptrisStatus = -2;
+pub const LEPTRIS_ERROR_XPATH: LeptrisStatus = -3;
+pub const LEPTRIS_ERROR_NULL_ARG: LeptrisStatus = -4;
+pub const LEPTRIS_ERROR_INVALID_ARG: LeptrisStatus = -5;
+pub const LEPTRIS_ERROR_NOT_FOUND: LeptrisStatus = -6;
+pub const LEPTRIS_ERROR_IO: LeptrisStatus = -7;
+pub const LEPTRIS_ERROR_NOT_IMPLEMENTED: LeptrisStatus = -8;
+pub const LEPTRIS_ERROR_NOT_SUPPORTED: LeptrisStatus = -9;
 
 #[repr(C)]
 pub struct LeptrisDocument {
@@ -36,6 +45,13 @@ pub struct LeptrisXPathCompiled {
 }
 #[repr(C)]
 pub struct LeptrisXPathVariableSet {
+    _private: [u8; 0],
+}
+/// Opaque item-sequence builder for external XPath variable values
+/// (`leptris_xpath_seq_*` / `leptris_xpath_variable_set_sequence`,
+/// libleptris 1.10.45 / leptris#2766).
+#[repr(C)]
+pub struct LeptrisXPathSeq {
     _private: [u8; 0],
 }
 #[repr(C)]
@@ -84,12 +100,16 @@ pub const LEPTRIS_XPATH_STRING: c_int = 3;
 /// one-member synthetic node whose content is a `\x03F*` carrier.
 pub const LEPTRIS_XPATH_FUNCTION: c_int = 4;
 
-/// XPath language version selector for `leptris_xpath_eval_with_options`
-/// (`LeptrisXPathVersion` in libleptris types.h). The engine
-/// distinguishes strict XPath 1.0 from the full 3.1 grammar only.
+/// XPath language version selector for `leptris_xpath_eval_versioned`
+/// / `leptris_xpath_eval_with_options` (`LeptrisXPathVersion` in
+/// libleptris types.h): strict 1.0, 2.0 grammar, 3.0 grammar or the
+/// full 3.1 grammar (libleptris 1.10.45 / leptris#2767 adds the
+/// 2.0/3.0 selectors).
 pub type LeptrisXPathVersion = c_int;
 pub const LEPTRIS_XPATH_10: LeptrisXPathVersion = 1;
+pub const LEPTRIS_XPATH_20: LeptrisXPathVersion = 2;
 pub const LEPTRIS_XPATH_31: LeptrisXPathVersion = 3;
+pub const LEPTRIS_XPATH_30: LeptrisXPathVersion = 4;
 
 /// Kind of one item in the typed result view
 /// (`leptris_xpath_result_item_kind`, libleptris 1.10.44 / moxml #136).
@@ -366,6 +386,42 @@ extern "C" {
         value: *const c_char,
     ) -> LeptrisStatus;
 
+    /// Sequence-valued external variable builder (libleptris 1.10.45 /
+    /// leptris#2766): `leptris_xpath_seq_new` creates an item builder,
+    /// the `add_*` calls append items, and
+    /// `leptris_xpath_variable_set_sequence` copies the sequence into
+    /// the variable set (replacing any previous binding of that name);
+    /// the builder is freed with `leptris_xpath_seq_free`.
+    pub fn leptris_xpath_seq_new() -> *mut LeptrisXPathSeq;
+    pub fn leptris_xpath_seq_free(seq: *mut LeptrisXPathSeq);
+    pub fn leptris_xpath_seq_count(seq: *const LeptrisXPathSeq) -> usize;
+    pub fn leptris_xpath_seq_add_string(
+        seq: *mut LeptrisXPathSeq,
+        value: *const c_char,
+    ) -> LeptrisStatus;
+    pub fn leptris_xpath_seq_add_typed_string(
+        seq: *mut LeptrisXPathSeq,
+        type_name: *const c_char,
+        lexical: *const c_char,
+    ) -> LeptrisStatus;
+    pub fn leptris_xpath_seq_add_boolean(seq: *mut LeptrisXPathSeq, value: c_int) -> LeptrisStatus;
+    pub fn leptris_xpath_seq_add_int(seq: *mut LeptrisXPathSeq, value: c_longlong)
+        -> LeptrisStatus;
+    pub fn leptris_xpath_seq_add_number(seq: *mut LeptrisXPathSeq, value: f64) -> LeptrisStatus;
+    pub fn leptris_xpath_seq_add_node(
+        seq: *mut LeptrisXPathSeq,
+        node: LeptrisNodeRef,
+    ) -> LeptrisStatus;
+    pub fn leptris_xpath_seq_add_raw(
+        seq: *mut LeptrisXPathSeq,
+        raw: *const c_char,
+    ) -> LeptrisStatus;
+    pub fn leptris_xpath_variable_set_sequence(
+        set: *mut LeptrisXPathVariableSet,
+        name: *const c_char,
+        seq: *const LeptrisXPathSeq,
+    ) -> LeptrisStatus;
+
     pub fn leptris_xslt_parse(stylesheet_xml: *const c_char, len: usize) -> *mut LeptrisXslt;
     pub fn leptris_xslt_free(xslt: *mut LeptrisXslt);
     pub fn leptris_xslt_apply(
@@ -594,6 +650,13 @@ pub struct LeptrisAttribute {
 
 extern "C" {
     pub fn leptris_element_name(elem: *mut LeptrisElement) -> *const c_char;
+    // Node serialization (used by the map/array carrier encoder for
+    // element members, matching the engine's ctor_member_markup).
+    pub fn leptris_element_serialize(
+        elem: *mut LeptrisElement,
+        options: *const c_void,
+    ) -> *mut c_char;
+
     pub fn leptris_element_text(elem: *mut LeptrisElement) -> *const c_char;
     pub fn leptris_text_node_get_content(node: LeptrisNodeRef) -> *const c_char;
     pub fn leptris_comment_node_get_content(node: LeptrisNodeRef) -> *const c_char;
