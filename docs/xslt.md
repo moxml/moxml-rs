@@ -377,12 +377,18 @@ sheet.apply_stream(
   enforces it for streamable modes.
 - Sink write failures (or panics) surface as `Error::Xslt` naming the
   write error; no panic crosses the C ABI.
-- Supported instructions: literal result elements + AVTs,
+- Streaming constructs: literal result elements + AVTs,
   `xsl:text`/`value-of`/`sequence`, `xsl:if`/`choose`, grounded
   `xsl:variable/@select`, `xsl:copy`/`copy-of`, comment/PI,
   `xsl:call-template`, `xsl:apply-templates`/`xsl:for-each` on
-  child-axis paths and `xsl:message`. Whole-document / tree-construction
-  instructions are rejected by the grounded check or the walker.
+  child-axis paths and `xsl:message`. Engine v1.10.38 completes the
+  XSLT 3.0 streaming subset (#2691 closed): `xsl:stream` /
+  `xsl:source-document`, postfix `copy-of`/`snapshot`, streaming
+  accumulators (per-mode `use-accumulators`, rule phases and tree-path
+  parity) and serializer `xsl:output` handling (html/text/XML
+  declaration/encoding, `cdata-section-elements`, character maps).
+  Non-grounded whole-document / tree-construction instructions are
+  rejected by the grounded check or the walker.
 
 ### Record-window streaming (`RecordStreamer`)
 
@@ -432,8 +438,8 @@ let result = streamer.run(reader, writer)?; // reader: Read, writer: Write
 
 The engine supports `xsl:import-schema` (inline schemas or a schema
 resolver), schema-aware compilation and PSVI-lite source validation, and
-(libleptris 1.10.40 / leptris crate 1.10.43, engine #2685/#2692) the
-schema-aware instruction/pattern/type subset below.
+(engine v1.10.38+, #2685/#2692 closed) the schema-aware
+instruction/pattern/type surface below.
 
 ```rust
 use moxml::document::Document;
@@ -491,21 +497,17 @@ let out = sheet.apply_to_string(&doc)?;
   `xsl:copy-of`. Invalid strict operands fail with `XTTE1510` (the
   `@type` path uses `XTTE1540`); `validation="lax"` leaves undeclared
   operands untyped. The operand's declaration is resolved against the
-  imported schema's **global** element/attribute declarations: a
-  globally declared element or attribute validates, while a nested local
-  element/attribute declaration (e.g. `/r/item`, `/r/@code` when
-  `code` is declared locally) is not found yet.
+  imported schema's element/attribute declarations, including nested
+  local declarations (engine v1.10.38, #2692).
 - **`schema-element()` template patterns** match annotated elements and
   resolve substitution groups in the imported schema: a template
   `match="schema-element(base)"` matches `<derived>` declared in
   `substitutionGroup="base"`.
-- **`schema-attribute()` node tests** match annotated attributes in
-  XPath expressions and predicates (e.g.
-  `count(/r/@*[self::schema-attribute(code)])` or
-  `/r/@schema-attribute(code)`). A template rule
-  `match="schema-attribute(code)"` does **not** match yet (the engine
-  pattern compiler treats it as an element test); use an XPath
-  predicate/step in the template's `select` instead.
+- **`schema-attribute()` node tests and template patterns** match
+  annotated attributes in XPath expressions, predicates and template
+  rules (e.g. `count(/r/@*[self::schema-attribute(code)])`,
+  `/r/@schema-attribute(code)` and `match="schema-attribute(code)"`;
+  engine v1.10.38, #2692).
 - **Typed atomization and casts**: source annotation populates
   `data()`/`instance of`, `cast as`, `castable as` and typed arithmetic
   over schema-typed elements/attributes (e.g. `data(/r/item[1])
@@ -516,12 +518,12 @@ let out = sheet.apply_to_string(&doc)?;
   `TypedExtensionFunction` callbacks see engine atomic-carrier type names
   via `FunctionCall::arg_type_name` (for example `xs:date`/`xs:decimal`
   cast results; schema-annotated node arguments arrive as node-sets).
-- **Remaining engine gaps** (leptris/leptris#2692): local element/
-  attribute declaration lookup for `xsl:validate`; `schema-attribute()`
-  template match patterns; `element(name, type)` pattern syntax in
-  template rules (the engine reports `Unknown function: element`);
-  wider schema-defined-type atomization/casts beyond the annotated
-  built-in subset above.
+- **Remaining engine gaps** (repro reported to leptris): typed
+  `element(name, type)` / `attribute(name, type)` pattern and kind-test
+  matching — the engine currently checks only the name/kind, and
+  `element(name, type)` in a template match pattern reports `Unknown
+  function: element`; wider schema-defined-type atomization/casts
+  beyond the annotated built-in subset above.
 
 ## Capability report
 
@@ -576,8 +578,8 @@ leptris are recorded here and are not simulated:
 |---|---|---|
 | Extension functions | String-valued per-transform `leptris_xpath_register_function` wrapping (`ExtensionFunction` / `TransformOptions`) **and** typed transform-scoped `leptris_xslt_register_function_ex` wrapping (`TypedExtensionFunction`: typed args/returns, node-set/sequence accessors, focus/`current()`, namespace URI resolution, per-transform state, `xsl:try`-catchable coded failures, `XPTY0004` arity errors, RecordStreamer forwarding) | Engine-side remaining items: typed XPath (non-XSLT) registration face; XSLT sequence literals delivered as node-set carriers with opaque atomic nodes; the output-sink registry is used internally for result-document capture and the extension-instruction registry remains engine ABI (neither is a public moxml-rs API); typed extension functions not in the wasm face; Xalan `nodeset`/EXSLT aliases |
 | Result documents | `apply_to_string_with_documents` / `apply_to_string_with_options_and_documents` (`href => serialized`, in-memory capture, no file writes) over the engine's native output-sink registry (catch-all scheme, libleptris 1.10.44 / #2760): AVT hrefs, merged output properties (unnamed/named `xsl:output` + instruction attrs), method xml/text/html, omit-xml-declaration, indent, declaration version/encoding/standalone, cdata-section-elements, item-separator and character maps are applied by the engine serializer; imported/included modules (engine- or moxml-resolved) are captured | `apply_stream*` and `RecordStreamer` do not collect secondary documents; the documents map stores UTF-8 `String` values (declared-encoding decode on non-UTF-8 output); `redirect:write` also targets the catch-all sink |
-| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level, forwards string and typed functions), automatic engine result-tree streaming (`result_streaming: true`) and XSLT 3.0 streaming mode (`apply_stream`/`apply_stream_file`/`apply_to_writer`, `StreamOptions`, `check_streamable`; `streaming_mode: true`) | engine gaps tracked by leptris/leptris#2691: `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators |
-| Schema-aware XSLT | `schema_aware: true`; `SchemaAwareStylesheet`, `CompileOptions`, `SchemaResolver`, `is_schema_aware`, `validate_source*`, `xsl:validate` instruction, `schema-element()` patterns with substitution groups, `schema-attribute()` XPath node tests, typed `data()`/`instance of`/`cast as`/`castable as`, `xsl:mode typed="strict"` (XTTE0590) | engine follow-ups tracked by leptris/leptris#2692: local element/attribute declaration lookup in `xsl:validate`; `schema-attribute()` template match patterns; `element(name, type)` pattern syntax; wider schema-defined-type atomization/casts |
+| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level, forwards string and typed functions), automatic engine result-tree streaming (`result_streaming: true`) and XSLT 3.0 streaming mode (`apply_stream`/`apply_stream_file`/`apply_to_writer`, `StreamOptions`, `check_streamable`; `streaming_mode: true`) | Core XSLT 3.0 streaming subset complete in engine v1.10.38 (#2691 closed): `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators and streaming `xsl:output` serialization reachable through the same engine walker; `apply_stream*`/`RecordStreamer` still do not collect secondary result documents (see Result documents row) |
+| Schema-aware XSLT | `schema_aware: true`; `SchemaAwareStylesheet`, `CompileOptions`, `SchemaResolver`, `is_schema_aware`, `validate_source*`, `xsl:validate` instruction (incl. local declarations), `schema-element()` and `schema-attribute()` patterns with substitution groups, typed `data()`/`instance of`/`cast as`/`castable as`, `xsl:mode typed="strict"` (XTTE0590) | Engine #2692 closed in engine v1.10.38; remaining engine gap is typed `element(name, type)`/`attribute(name, type)` matching (name/kind only; `element(name, type)` pattern reports `Unknown function: element`) and wider schema-defined-type atomization/casts |
 | WebAssembly | `moxml::xslt` native-only; model-face wasm bundle (no engine link); wasm XSLT served by the engine bundle (leptris-rs v1.10.42+ wasmface, XSLT 1.0–3.0 compile/apply/params/streaming/string extension functions/schema-aware validation) and bound by moxml-ts (`moxml-ts#88`) | Engine wasmface gaps: record-window streaming native-only; string-only extension callbacks (no typed args/node-set/current()/namespace/state); no result-document capture; schema resolver replaced by `register_file`; `moxml-rs` wasm bundle does not link the engine |
 | Bindings | moxml-py #31, moxml-c ABI, moxml-ts #81, moxml-ruby #1006 (pure-Ruby XSLT 2.0/3.0 lane) | Ruby native XSLT 1.0 extension functions need a safe registration surface in leptris-ruby; typed/event-stream parity follows the engine issues above |
 
