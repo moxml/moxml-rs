@@ -47,6 +47,10 @@ remaining gap:
 1. **Upstream engine result API (`#136`)**: add typed XPath sequence/item,
    map/array, function-item and variable accessors to libleptris and
    enforce versioned grammar; extends `moxml::xpath2` to full typed parity.
+   The lane side of #136 is in: function-item decoding, sequence-valued
+   map/array entries, typed carrier markers and lexical 2.0/3.0/3.1
+   version enforcement; the remaining typed-result/variable/clock gaps
+   are listed in `docs/xpath2.md`.
 2. **Pure-Rust reference lane**: port the Ruby XPath2/XSLT2 engine subset
    to Rust (large; would give wasm parity and typed exports, but duplicates
    engine logic).
@@ -86,7 +90,7 @@ remaining gap:
 | moxml-ruby face | moxml-rs face | Status | Notes |
 |---|---|---|---|
 | `XPath` (XPath 1.0), `XPath::Engine`, `XPath::Compiler`, cache | `xpath::{evaluate, evaluate_from, evaluate_with_variables, evaluate_with_functions, XPathEvaluator, XPathValue, XPathNode, XPathVariable}`, `Document::xpath*` | present | Namespaces, variables, extension functions, cached `XPathEvaluator`; C engine lanes. |
-| `XPath2` (XPath 2.0/3.1), `XPath.evaluate(..., version: 2.0)` | `xpath2::{evaluate, evaluate_sequence, evaluate_from*, evaluate_with_variables, evaluate_with_options, XPath2Result, XPath2Item, XPath2Options, XPathVersion}`, capability `xpath2: true` (PR #135) | partial | Engine-evaluated XPath 3.1 expression lane, not a pure-Rust port of the Ruby reference lane (`#897` design context above). Served: sequences, FLWOR, quantified/conditional, comparisons, constructors, function library, maps/arrays, extension functions. Value-model gaps at engine result boundary: sequence atomic types erased to strings, function items unmapped, map/array carrier leaf types, version-specific rejection, typed date/time/QName atoms, `current_datetime` injection, sequence-valued variables — tracked in `#136` and `docs/xpath2.md`; the capability reports lane presence, not full typed parity. |
+| `XPath2` (XPath 2.0/3.1), `XPath.evaluate(..., version: 2.0)` | `xpath2::{evaluate, evaluate_sequence, evaluate_from*, evaluate_with_variables, evaluate_with_options, XPath2Result, XPath2Item, XPath2Function, XPath2FunctionKind, XPath2Atom, XPath2AtomKind, XPath2Options, XPathVersion}`, capability `xpath2: true` (PR #135, #136) | partial | Engine-evaluated XPath 3.1 expression lane, not a pure-Rust port of the Ruby reference lane (`#897` design context above). Served: sequences, FLWOR, quantified/conditional, comparisons, constructors, function library, maps/arrays, extension functions; #136 adds function-item decoding (named/inline/partial/builtin metadata), sequence-valued map/array entries (`\x05` framing) and typed carrier markers (`TypedAtom`, `Number`, `Boolean`), and lexical version enforcement for 2.0/3.0/3.1. Remaining engine-boundary gaps: top-level sequence atomic types erased to strings, single typed date/time/duration/QName atoms and scalar map leaf/key types unmarked, top-level builtin closure classification, sequence-valued variables, `current_datetime` injection — tracked in `#136` and `docs/xpath2.md`; the capability reports lane presence, not full typed parity. |
 | `Css` | `css::{to_xpath, ...}`, `Document::css*`, `at_css` | present | |
 | `XSLT` 1.0 native engine surface (`Stylesheet`, params, apply/apply_to/apply_to_string, `supported?`) | `xslt::{Stylesheet, supported, capabilities, TransformOptions, ExtensionFunction(s), Arity, ExtensionError}`, `apply/apply_with_params/apply_to*/apply_to_string*` (PR #132 adds aliases) | present | Engine-backed XSLT 1.0–3.0; params, per-transform extension functions (string-valued callbacks), `RecordStreamer`. |
 | `XSLT` XSLT 2.0/3.0 pure-Ruby lane (`XSLT2`, `XSLT.compile`) | Engine-backed `xslt::Stylesheet` evaluates XSLT 2.0/3.0 stylesheets (probed: `sum`, `string-join`, FLWOR; tests) | partial | No pure-Rust XSLT2 lane (`#897` design context above): XSLT is native-only (no wasm export), whereas Ruby's pure-Ruby lane runs on every adapter; engine supports XSLT 2.0/3.0 semantics through libleptris. `xsl:result-document` secondary-output collection (`documents:`) is not exposed. Tracked in `#139`. |
@@ -172,10 +176,13 @@ Ordered by parity impact (all tracked as focused issues):
 3. **XPath 2.0/3.1 typed value fidelity (`#136`)** — engine-backed lane
    present (`xpath2: true` reports lane presence per #135), not a pure-Rust
    port of Ruby's `XPath2` reference lane (`#897` context and options
-   above). Sequence atomic types, function items, typed date/time/QName
-   atoms, map/array leaf types, version-specific rejection,
-   `current_datetime` and sequence-valued variables need the upstream
-   leptris typed-result/variable API (or a pure-Rust value layer).
+   above). #136 decodes function items, sequence-valued map/array entries,
+   typed carrier markers and enforces 2.0/3.0/3.1 construct levels in the
+   lane. Top-level sequence atomic types, single typed date/time/QName
+   atoms, scalar map leaf/key types, top-level builtin closures,
+   sequence-valued variables and `current_datetime` still need the
+   upstream leptris typed-result/variable/clock API (or a pure-Rust value
+   layer).
 4. **XSLT surface completion (`#139`)** — typed/focus/state extension
    callbacks (engine `_ex` API), `xsl:result-document` documents collection,
    pure-lane/wasm parity, schema-aware engine follow-ups.
@@ -194,8 +201,8 @@ Ordered by parity impact (all tracked as focused issues):
 - `cargo test --test catalog_xinclude` — 18 passed (PR #131).
 - `cargo test --test xslt_schema_streaming` — 8 passed; `--test xslt_extensions`
   — 14 passed; `--lib xslt` — 6 passed (PR #132).
-- `cargo test --test xpath2` — 6 passed; `--test capabilities` — 2 passed
-  (PR #135).
+- `cargo test --test xpath2` — 10 passed; `--test capabilities` — 2 passed
+  (PR #135/#136).
 - `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`,
   `bash scripts/check-assurance.sh`, `cargo check --target
   wasm32-unknown-unknown` (no-default-features and default) — clean on each

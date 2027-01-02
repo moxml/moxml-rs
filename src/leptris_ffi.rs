@@ -79,6 +79,10 @@ pub const LEPTRIS_XPATH_NODESET: c_int = 0;
 pub const LEPTRIS_XPATH_BOOLEAN: c_int = 1;
 pub const LEPTRIS_XPATH_NUMBER: c_int = 2;
 pub const LEPTRIS_XPATH_STRING: c_int = 3;
+/// XPath 3.0 function item (closure, named reference, partial
+/// application or builtin closure): carried internally as a
+/// one-member synthetic node whose content is a `\x03F*` carrier.
+pub const LEPTRIS_XPATH_FUNCTION: c_int = 4;
 
 pub type LeptrisXPathNodeKind = c_int;
 pub const LEPTRIS_XPATH_NODE_ELEMENT: c_int = 0;
