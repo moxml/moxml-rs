@@ -652,28 +652,278 @@ impl NodeKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(pub(crate) usize);
 
+/// Reference to an element's provenance record in `Document::sources`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceId(u32);
+
+impl SourceId {
+    /// Index of a new provenance record (stored biased by one so `0` is
+    /// never a valid id). Returns `None` past the `u32` capacity.
+    pub(crate) fn new(index: usize) -> Option<SourceId> {
+        u32::try_from(index.checked_add(1)?).ok().map(SourceId)
+    }
+
+    pub(crate) fn index(self) -> usize {
+        (self.0 - 1) as usize
+    }
+}
+
+/// Compact parent pointer: `0` means "no parent" (document-level nodes and
+/// roots); otherwise it stores `NodeId(index)` as `index + 1`. Documents
+/// cannot approach `u32::MAX` nodes (each node is over a hundred bytes).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ParentSlot(u32);
+
+impl ParentSlot {
+    pub(crate) fn new(parent: Option<NodeId>) -> ParentSlot {
+        parent
+            .and_then(|id| u32::try_from(id.0).ok())
+            .and_then(|index| index.checked_add(1))
+            .map_or(ParentSlot(0), ParentSlot)
+    }
+
+    pub(crate) fn get(self) -> Option<NodeId> {
+        self.0.checked_sub(1).map(|index| NodeId(index as usize))
+    }
+}
+
+/// Ordered child node list, stored inline while it has zero or one child.
+///
+/// Most elements in parsed markup hold a single text child or a handful of
+/// element children; replacing `Vec<NodeId>` with this enum removes the
+/// per-element heap allocation in the common one-child case without
+/// changing the 24-byte footprint of the field.
+#[derive(Debug, Clone, Default)]
+pub(crate) enum Children {
+    #[default]
+    Empty,
+    One(NodeId),
+    Many(Vec<NodeId>),
+}
+
+impl Children {
+    pub(crate) fn new() -> Children {
+        Children::Empty
+    }
+
+    pub(crate) fn push(&mut self, id: NodeId) {
+        match self {
+            Children::Empty => *self = Children::One(id),
+            Children::One(first) => {
+                // Match `Vec`'s first-growth capacity (4 elements) so an
+                // element with up to four children allocates once.
+                let first = *first;
+                let mut children = Vec::with_capacity(4);
+                children.push(first);
+                children.push(id);
+                *self = Children::Many(children);
+            }
+            Children::Many(children) => children.push(id),
+        }
+    }
+
+    pub(crate) fn insert(&mut self, pos: usize, id: NodeId) {
+        match self {
+            Children::Empty => {
+                assert_eq!(pos, 0, "children insertion index out of bounds");
+                *self = Children::One(id);
+            }
+            Children::One(first) => {
+                assert!(pos <= 1, "children insertion index out of bounds");
+                let first = *first;
+                let mut children = Vec::with_capacity(4);
+                if pos == 0 {
+                    children.push(id);
+                    children.push(first);
+                } else {
+                    children.push(first);
+                    children.push(id);
+                }
+                *self = Children::Many(children);
+            }
+            Children::Many(children) => children.insert(pos, id),
+        }
+    }
+
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&NodeId) -> bool) {
+        match self {
+            Children::Empty => {}
+            Children::One(id) => {
+                if !keep(id) {
+                    *self = Children::Empty;
+                }
+            }
+            Children::Many(children) => {
+                children.retain(&mut keep);
+                match children.len() {
+                    0 => *self = Children::Empty,
+                    1 => *self = Children::One(children[0]),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Children::Empty;
+    }
+}
+
+impl std::ops::Deref for Children {
+    type Target = [NodeId];
+
+    fn deref(&self) -> &[NodeId] {
+        match self {
+            Children::Empty => &[],
+            Children::One(id) => std::slice::from_ref(id),
+            Children::Many(children) => children.as_slice(),
+        }
+    }
+}
+
+impl From<Vec<NodeId>> for Children {
+    fn from(children: Vec<NodeId>) -> Children {
+        match children.len() {
+            0 => Children::Empty,
+            1 => Children::One(children[0]),
+            _ => Children::Many(children),
+        }
+    }
+}
+
+pub(crate) enum ChildrenIntoIter {
+    Empty,
+    One(Option<NodeId>),
+    Many(std::vec::IntoIter<NodeId>),
+}
+
+impl Iterator for ChildrenIntoIter {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        match self {
+            ChildrenIntoIter::Empty => None,
+            ChildrenIntoIter::One(slot) => slot.take(),
+            ChildrenIntoIter::Many(iter) => iter.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            ChildrenIntoIter::Empty => (0, Some(0)),
+            ChildrenIntoIter::One(slot) => {
+                let n = usize::from(slot.is_some());
+                (n, Some(n))
+            }
+            ChildrenIntoIter::Many(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl IntoIterator for Children {
+    type Item = NodeId;
+    type IntoIter = ChildrenIntoIter;
+
+    fn into_iter(self) -> ChildrenIntoIter {
+        match self {
+            Children::Empty => ChildrenIntoIter::Empty,
+            Children::One(id) => ChildrenIntoIter::One(Some(id)),
+            Children::Many(children) => ChildrenIntoIter::Many(children.into_iter()),
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a Children {
+    type Item = &'a NodeId;
+    type IntoIter = std::slice::Iter<'a, NodeId>;
+
+    fn into_iter(self) -> std::slice::Iter<'a, NodeId> {
+        self.iter()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ElementData {
     pub name: QName,
     pub namespaces: Vec<(Option<String>, String)>,
     pub attributes: Vec<Attribute>,
-    pub children: Vec<NodeId>,
-    pub parent: Option<NodeId>,
-    /// Lazily built expanded-name -> position index over `attributes`,
-    /// used by `set_attribute` once an element has many attributes.
-    /// `None` means "not built"; every in-place edit of `attributes`
-    /// either keeps it in sync or resets it.
-    pub attr_index: Option<HashMap<AttrKey, usize>>,
+    pub children: Children,
     /// Source provenance for a parsed element; `None` for built elements.
-    pub source: Option<Box<ElementSource>>,
+    /// The record lives in `Document::sources`.
+    pub source: Option<SourceId>,
 }
 
 /// Parse-source provenance for one element: the element span and the
 /// literal value ranges of its attributes (aligned with `attributes`).
 #[derive(Debug, Clone)]
 pub(crate) struct ElementSource {
-    pub span: SourceSpan,
-    pub attribute_value_spans: Vec<Option<Range<usize>>>,
+    /// Qualified start tag `<a ...>` / `<a .../>`.
+    pub start_tag: Range<usize>,
+    /// Start of the end tag `</a>`; [`usize::MAX`] while open or for a
+    /// self-closing element.
+    pub end_tag_start: usize,
+    /// End of the end tag `</a>` (meaningful only when
+    /// `end_tag_start != usize::MAX`).
+    pub end_tag_end: usize,
+    /// Literal value ranges of the element's non-`xmlns` attributes. An
+    /// empty slice for elements without attributes (no allocation); boxed
+    /// to exact length so the record stays small.
+    pub attribute_value_spans: Box<[Option<Range<usize>>]>,
+}
+
+impl ElementSource {
+    /// The whole element: the start tag for a self-closing element, or
+    /// from the first `<` of the start tag to the end of the end tag.
+    pub(crate) fn full(&self) -> Range<usize> {
+        if self.end_tag_start == usize::MAX {
+            self.start_tag.clone()
+        } else {
+            self.start_tag.start..self.end_tag_end
+        }
+    }
+
+    /// Materializes the public [`SourceSpan`]. A parsed element has no
+    /// end-tag range exactly when it was written self-closing.
+    pub(crate) fn span(&self) -> SourceSpan {
+        SourceSpan {
+            full: self.full(),
+            start_tag: self.start_tag.clone(),
+            end_tag: self.end_tag(),
+            self_closing: self.end_tag_start == usize::MAX,
+        }
+    }
+
+    fn end_tag(&self) -> Option<Range<usize>> {
+        (self.end_tag_start != usize::MAX).then_some(self.end_tag_start..self.end_tag_end)
+    }
+
+    fn span_at(&self, index: usize) -> Option<Range<usize>> {
+        self.attribute_value_spans.get(index).cloned().flatten()
+    }
+
+    fn set_span_none(&mut self, index: usize) {
+        if let Some(slot) = self.attribute_value_spans.get_mut(index) {
+            *slot = None;
+        }
+    }
+
+    fn push_span_none(&mut self) {
+        let mut spans = std::mem::take(&mut self.attribute_value_spans).into_vec();
+        spans.push(None);
+        self.attribute_value_spans = spans.into_boxed_slice();
+    }
+
+    fn remove_span(&mut self, index: usize) {
+        let mut spans = std::mem::take(&mut self.attribute_value_spans).into_vec();
+        if index < spans.len() {
+            spans.remove(index);
+        }
+        self.attribute_value_spans = spans.into_boxed_slice();
+    }
+
+    fn clear_spans(&mut self) {
+        self.attribute_value_spans = Box::new([]);
+    }
 }
 
 pub(crate) type AttrKey = (Option<Arc<str>>, String);
@@ -716,7 +966,14 @@ pub struct Document {
     /// (or, for keep-mode documents, by a later expansion pass).
     pub(crate) entity_expansion_limit: usize,
     /// Parent of every node in `nodes` (document-level nodes have None).
-    pub(crate) parents: Vec<Option<NodeId>>,
+    pub(crate) parents: Vec<ParentSlot>,
+    /// Parse-source provenance records for parsed elements, addressed by
+    /// `ElementData::source`.
+    pub(crate) sources: Vec<ElementSource>,
+    /// Lazily built expanded-name -> position indexes for elements with
+    /// many attributes (see [`ATTR_INDEX_MIN`]). Kept out of
+    /// `ElementData` so it does not inflate every arena node.
+    pub(crate) attr_indices: HashMap<NodeId, HashMap<AttrKey, usize>>,
 }
 
 // ---- the batch read plane --------------------------------------------
@@ -1121,8 +1378,8 @@ impl Document {
                     .enumerate()
                     .map(|(i, _)| {
                         e.source
-                            .as_ref()
-                            .and_then(|s| s.attribute_value_spans.get(i).cloned().flatten())
+                            .and_then(|s| self.sources.get(s.index()))
+                            .and_then(|s| s.span_at(i))
                     })
                     .collect();
                 ElementRow {
@@ -1140,7 +1397,10 @@ impl Document {
                         .collect(),
                     attributes: e.attributes.clone(),
                     content,
-                    span: e.source.as_ref().map(|s| s.span.full.clone()),
+                    span: e
+                        .source
+                        .and_then(|s| self.sources.get(s.index()))
+                        .map(|s| s.full()),
                     attribute_spans,
                 }
             })
@@ -1157,9 +1417,7 @@ impl Document {
                 name,
                 namespaces: vec![],
                 attributes: vec![],
-                children: vec![],
-                parent: None,
-                attr_index: None,
+                children: Children::new(),
                 source: None,
             })],
             root: NodeId(0),
@@ -1171,7 +1429,9 @@ impl Document {
             diagnostics: Vec::new(),
             entities: HashMap::new(),
             entity_expansion_limit: ParserPolicy::default().max_entity_expansion,
-            parents: vec![None],
+            parents: vec![ParentSlot::default()],
+            sources: Vec::new(),
+            attr_indices: HashMap::new(),
         })
     }
 
@@ -1182,23 +1442,25 @@ impl Document {
     /// Recomputes the parent map from the element tree (document-level
     /// nodes and the root have no parent).
     pub(crate) fn sync_parents(&mut self) {
-        self.parents = vec![None; self.nodes.len()];
+        self.parents = vec![ParentSlot::default(); self.nodes.len()];
         for (index, node) in self.nodes.iter().enumerate() {
             if let Node::Element(e) = node {
                 let parent = NodeId(index);
                 for child in &e.children {
                     if let Some(slot) = self.parents.get_mut(child.0) {
-                        *slot = Some(parent);
+                        *slot = ParentSlot::new(Some(parent));
                     }
                 }
             }
         }
-        for index in 0..self.nodes.len() {
-            let parent = self.parents[index];
-            if let Node::Element(e) = &mut self.nodes[index] {
-                e.parent = parent;
-            }
-        }
+    }
+
+    /// Provenance record for a parsed element, if any.
+    fn element_source(&self, id: NodeId) -> Option<&ElementSource> {
+        let Node::Element(e) = self.nodes.get(id.0)? else {
+            return None;
+        };
+        self.sources.get(e.source?.index())
     }
 
     /// The XML declaration of a parsed document, when present.
@@ -1246,7 +1508,7 @@ impl Document {
         let wrapped = format!("<{CONTAINER}>{src}</{CONTAINER}>");
         let doc = Document::parse(wrapped.as_bytes())?;
         let container = doc.root();
-        let nodes = doc.element(container)?.children.clone();
+        let nodes = doc.element(container)?.children.to_vec();
         Ok(Fragment {
             document: doc,
             container,
@@ -1267,10 +1529,7 @@ impl Document {
             };
             for child in children {
                 let dst_child = self.clone_shallow(source, child)?;
-                self.parents[dst_child.0] = Some(dst_id);
-                if let Some(Node::Element(e)) = self.nodes.get_mut(dst_child.0) {
-                    e.parent = Some(dst_id);
-                }
+                self.parents[dst_child.0] = ParentSlot::new(Some(dst_id));
                 if let Some(Node::Element(parent)) = self.nodes.get_mut(dst_id.0) {
                     parent.children.push(dst_child);
                 }
@@ -1288,9 +1547,7 @@ impl Document {
                 name: e.name.clone(),
                 namespaces: e.namespaces.clone(),
                 attributes: e.attributes.clone(),
-                children: Vec::new(),
-                parent: None,
-                attr_index: None,
+                children: Children::new(),
                 source: None,
             }),
             Node::Text(t) => Node::Text(t.clone()),
@@ -1360,7 +1617,7 @@ impl Document {
 
     pub fn parent(&self, id: NodeId) -> Result<Option<NodeId>> {
         self.node_exists(id)?;
-        Ok(self.parents.get(id.0).copied().flatten())
+        Ok(self.parents.get(id.0).copied().and_then(ParentSlot::get))
     }
 
     fn node_exists(&self, id: NodeId) -> Result<()> {
@@ -1629,21 +1886,24 @@ impl Document {
     }
 
     pub fn remove_attribute(&mut self, id: NodeId, name: &str) -> Result<Option<Attribute>> {
-        let e = self.element_mut(id)?;
-        let pos = e
-            .attributes
-            .iter()
-            .position(|a| attribute_name_matches(&a.name, name));
-        let Some(pos) = pos else {
-            return Ok(None);
+        let (removed, source, pos) = {
+            let e = self.element_mut(id)?;
+            let pos = e
+                .attributes
+                .iter()
+                .position(|a| attribute_name_matches(&a.name, name));
+            let Some(pos) = pos else {
+                return Ok(None);
+            };
+            let removed = e.attributes.remove(pos);
+            (removed, e.source, pos)
         };
-        let removed = e.attributes.remove(pos);
-        if let Some(source) = e.source.as_mut() {
-            if pos < source.attribute_value_spans.len() {
-                source.attribute_value_spans.remove(pos);
+        self.attr_indices.remove(&id);
+        if let Some(source) = source {
+            if let Some(record) = self.sources.get_mut(source.index()) {
+                record.remove_span(pos);
             }
         }
-        e.attr_index = None;
         Ok(Some(removed))
     }
 
@@ -1669,12 +1929,10 @@ impl Document {
             name,
             namespaces: Vec::new(),
             attributes: Vec::new(),
-            children: Vec::new(),
-            parent: None,
-            attr_index: None,
+            children: Children::new(),
             source: None,
         }));
-        self.parents.push(None);
+        self.parents.push(ParentSlot::default());
         Ok(id)
     }
 
@@ -1717,22 +1975,19 @@ impl Document {
     fn push_detached(&mut self, node: Node) -> NodeId {
         let id = NodeId(self.nodes.len());
         self.nodes.push(node);
-        self.parents.push(None);
+        self.parents.push(ParentSlot::default());
         id
     }
 
     pub(crate) fn detach(&mut self, id: NodeId) -> Result<()> {
-        let Some(parent) = self.parents.get(id.0).copied().flatten() else {
+        let Some(parent) = self.parents.get(id.0).copied().and_then(ParentSlot::get) else {
             return Ok(());
         };
         if let Some(Node::Element(e)) = self.nodes.get_mut(parent.0) {
             e.children.retain(|c| *c != id);
         }
         if let Some(slot) = self.parents.get_mut(id.0) {
-            *slot = None;
-        }
-        if let Some(Node::Element(e)) = self.nodes.get_mut(id.0) {
-            e.parent = None;
+            *slot = ParentSlot::default();
         }
         Ok(())
     }
@@ -1758,10 +2013,7 @@ impl Document {
         self.detach(child)?;
         self.element_mut(parent)?.children.push(child);
         if let Some(slot) = self.parents.get_mut(child.0) {
-            *slot = Some(parent);
-        }
-        if let Some(Node::Element(e)) = self.nodes.get_mut(child.0) {
-            e.parent = Some(parent);
+            *slot = ParentSlot::new(Some(parent));
         }
         Ok(())
     }
@@ -1792,10 +2044,7 @@ impl Document {
         };
         e.children.insert(pos, node);
         if let Some(slot) = self.parents.get_mut(node.0) {
-            *slot = Some(parent);
-        }
-        if let Some(Node::Element(e)) = self.nodes.get_mut(node.0) {
-            e.parent = Some(parent);
+            *slot = ParentSlot::new(Some(parent));
         }
         Ok(())
     }
@@ -1826,10 +2075,7 @@ impl Document {
         };
         e.children.insert(pos + 1, node);
         if let Some(slot) = self.parents.get_mut(node.0) {
-            *slot = Some(parent);
-        }
-        if let Some(Node::Element(e)) = self.nodes.get_mut(node.0) {
-            e.parent = Some(parent);
+            *slot = ParentSlot::new(Some(parent));
         }
         Ok(())
     }
@@ -1870,12 +2116,17 @@ impl Document {
 
     /// Removes all attributes of an element.
     pub fn clear_attributes(&mut self, id: NodeId) -> Result<()> {
-        let e = self.element_mut(id)?;
-        e.attributes.clear();
-        if let Some(src) = e.source.as_mut() {
-            src.attribute_value_spans.clear();
+        let source = {
+            let e = self.element_mut(id)?;
+            e.attributes.clear();
+            e.source
+        };
+        self.attr_indices.remove(&id);
+        if let Some(source) = source {
+            if let Some(src) = self.sources.get_mut(source.index()) {
+                src.clear_spans();
+            }
         }
-        e.attr_index = None;
         Ok(())
     }
 
@@ -1892,9 +2143,9 @@ impl Document {
                     }
                 } else {
                     self.nodes.push(Node::Text(content.into()));
-                    self.parents.push(Some(id));
+                    self.parents.push(ParentSlot::new(Some(id)));
                     if let Node::Element(e) = self.nodes.get_mut(id.0).ok_or(Error::InvalidNode)? {
-                        e.children = vec![NodeId(child_index)];
+                        e.children = Children::One(NodeId(child_index));
                     }
                 }
                 Ok(())
@@ -2224,19 +2475,13 @@ impl Document {
     /// Full source byte range of a parsed element (`<a/>` or
     /// `<a ...>...</a>`), or `None` for a built element or invalid handle.
     pub fn node_span(&self, id: NodeId) -> Option<Range<usize>> {
-        let Node::Element(e) = self.nodes.get(id.0)? else {
-            return None;
-        };
-        e.source.as_ref().map(|s| s.span.full.clone())
+        self.element_source(id).map(ElementSource::full)
     }
 
     /// Complete source byte ranges of a parsed element (full range,
     /// start tag, end tag, self-closing form); `None` for a built element.
     pub fn node_source_span(&self, id: NodeId) -> Option<SourceSpan> {
-        let Node::Element(e) = self.nodes.get(id.0)? else {
-            return None;
-        };
-        e.source.as_ref().map(|s| s.span.clone())
+        self.element_source(id).map(ElementSource::span)
     }
 
     /// Source byte range of a parsed element's qualified start tag
@@ -2257,12 +2502,9 @@ impl Document {
     /// attributes set on the handle layer).
     pub fn attribute_spans(&self, id: NodeId) -> Result<Vec<Option<Range<usize>>>> {
         let e = self.element(id)?;
+        let source = e.source.and_then(|s| self.sources.get(s.index()));
         Ok((0..e.attributes.len())
-            .map(|i| {
-                e.source
-                    .as_ref()
-                    .and_then(|s| s.attribute_value_spans.get(i).cloned().flatten())
-            })
+            .map(|i| source.and_then(|s| s.span_at(i)))
             .collect())
     }
 
@@ -2274,9 +2516,7 @@ impl Document {
             .attributes
             .iter()
             .position(|a| a.name.qualified() == name)?;
-        e.source
-            .as_ref()
-            .and_then(|s| s.attribute_value_spans.get(index).cloned().flatten())
+        self.sources.get(e.source?.index())?.span_at(index)
     }
 
     /// Borrowed raw source slice of an unchanged parsed attribute's literal
@@ -2304,12 +2544,7 @@ impl Document {
             .attributes
             .iter()
             .position(|a| attribute_name_matches(&a.name, name))?;
-        let span = e
-            .source
-            .as_ref()?
-            .attribute_value_spans
-            .get(index)?
-            .clone()?;
+        let span = self.sources.get(e.source?.index())?.span_at(index)?;
         utf8_source_slice(source, span)
     }
 
@@ -2334,16 +2569,12 @@ impl Document {
     /// are not moved by later child edits (attribute spans are cleared by
     /// attribute edits), so only rely on the result for unmodified elements.
     pub fn inner_source_ref<'a>(&self, source: &'a [u8], id: NodeId) -> Option<&'a str> {
-        let Node::Element(e) = self.nodes.get(id.0)? else {
-            return None;
-        };
-        let span = &e.source.as_ref()?.span;
-        if span.self_closing {
-            source.get(span.full.clone())?;
+        let record = self.element_source(id)?;
+        if record.end_tag_start == usize::MAX {
+            source.get(record.start_tag.clone())?;
             return Some("");
         }
-        let end_tag = span.end_tag.as_ref()?;
-        utf8_source_slice(source, span.start_tag.end..end_tag.start)
+        utf8_source_slice(source, record.start_tag.end..record.end_tag_start)
     }
 
     pub fn append_element(&mut self, parent: NodeId, name: QName) -> Result<NodeId> {
@@ -2354,13 +2585,11 @@ impl Document {
             name,
             namespaces: vec![],
             attributes: vec![],
-            children: vec![],
-            parent: Some(parent),
-            attr_index: None,
+            children: Children::new(),
             source: None,
         }));
         self.element_mut(parent)?.children.push(id);
-        self.parents.push(Some(parent));
+        self.parents.push(ParentSlot::new(Some(parent)));
         Ok(id)
     }
 
@@ -2368,7 +2597,7 @@ impl Document {
         self.element(parent)?;
         let id = NodeId(self.nodes.len());
         self.nodes.push(node);
-        self.parents.push(Some(parent));
+        self.parents.push(ParentSlot::new(Some(parent)));
         self.element_mut(parent)?.children.push(id);
         Ok(id)
     }
@@ -2458,16 +2687,10 @@ impl Document {
         }
         self.detach(id)?;
         if let Some(parent) = self.parents.get_mut(id.0) {
-            *parent = None;
-        }
-        if let Some(Node::Element(e)) = self.nodes.get_mut(id.0) {
-            e.parent = None;
+            *parent = ParentSlot::default();
         }
         if let Some(parent) = self.parents.get_mut(old.0) {
-            *parent = None;
-        }
-        if let Some(Node::Element(e)) = self.nodes.get_mut(old.0) {
-            e.parent = None;
+            *parent = ParentSlot::default();
         }
         self.root = id;
         Ok(())
@@ -2475,7 +2698,7 @@ impl Document {
 
     /// Direct child node handles of an element, in order.
     pub fn child_ids(&self, id: NodeId) -> Result<Vec<NodeId>> {
-        Ok(self.element(id)?.children.clone())
+        Ok(self.element(id)?.children.to_vec())
     }
 
     /// Moves an existing node handle into the document prolog.
@@ -2539,7 +2762,14 @@ impl Document {
     /// Sets (or replaces, keeping position) an attribute by expanded name.
     pub fn set_attribute(&mut self, id: NodeId, name: QName, value: &str) -> Result<()> {
         check_qname(&name)?;
-        let e = self.element_mut(id)?;
+        let source = match self.nodes.get(id.0) {
+            Some(Node::Element(e)) => e.source,
+            _ => return Err(Error::InvalidNode),
+        };
+        let mut source_record = source.and_then(|s| self.sources.get_mut(s.index()));
+        let Some(Node::Element(e)) = self.nodes.get_mut(id.0) else {
+            return Err(Error::InvalidNode);
+        };
         if e.attributes.len() < ATTR_INDEX_MIN {
             let key = (&name.namespace, &name.local);
             if let Some(i) = e
@@ -2549,44 +2779,42 @@ impl Document {
             {
                 e.attributes[i].name = name;
                 e.attributes[i].value = value.into();
-                if let Some(src) = e.source.as_mut() {
-                    if let Some(slot) = src.attribute_value_spans.get_mut(i) {
-                        *slot = None;
-                    }
+                if let Some(src) = source_record.as_deref_mut() {
+                    src.set_span_none(i);
                 }
             } else {
                 e.attributes.push(Attribute::new(name, value));
-                if let Some(src) = e.source.as_mut() {
-                    src.attribute_value_spans.push(None);
+                if let Some(src) = source_record.as_deref_mut() {
+                    src.push_span_none();
                 }
             }
             return Ok(());
         }
-        let attrs = &e.attributes;
-        let index = e.attr_index.get_or_insert_with(|| {
-            attrs
-                .iter()
-                .enumerate()
-                .map(|(i, a)| ((a.name.namespace.clone(), a.name.local.clone()), i))
-                .collect()
-        });
+        let index = match self.attr_indices.entry(id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                e.attributes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| ((a.name.namespace.clone(), a.name.local.clone()), i))
+                    .collect(),
+            ),
+        };
         let key = (name.namespace.clone(), name.local.clone());
         match index.get(&key).copied() {
             Some(i) => {
                 let a = &mut e.attributes[i];
                 a.name = name;
                 a.value = value.into();
-                if let Some(src) = e.source.as_mut() {
-                    if let Some(slot) = src.attribute_value_spans.get_mut(i) {
-                        *slot = None;
-                    }
+                if let Some(src) = source_record.as_deref_mut() {
+                    src.set_span_none(i);
                 }
             }
             None => {
                 index.insert(key, e.attributes.len());
                 e.attributes.push(Attribute::new(name, value));
-                if let Some(src) = e.source.as_mut() {
-                    src.attribute_value_spans.push(None);
+                if let Some(src) = source_record {
+                    src.push_span_none();
                 }
             }
         }
@@ -2600,7 +2828,14 @@ impl Document {
         for a in &attrs {
             check_qname(&a.name)?;
         }
-        let e = self.element_mut(id)?;
+        let source = match self.nodes.get(id.0) {
+            Some(Node::Element(e)) => e.source,
+            _ => return Err(Error::InvalidNode),
+        };
+        let mut source_record = source.and_then(|s| self.sources.get_mut(s.index()));
+        let Some(Node::Element(e)) = self.nodes.get_mut(id.0) else {
+            return Err(Error::InvalidNode);
+        };
         let mut index: HashMap<(Option<Arc<str>>, String), usize> = e
             .attributes
             .iter()
@@ -2612,22 +2847,20 @@ impl Document {
             match index.get(&key).copied() {
                 Some(i) => {
                     e.attributes[i] = a;
-                    if let Some(src) = e.source.as_mut() {
-                        if let Some(slot) = src.attribute_value_spans.get_mut(i) {
-                            *slot = None;
-                        }
+                    if let Some(src) = source_record.as_deref_mut() {
+                        src.set_span_none(i);
                     }
                 }
                 None => {
                     index.insert(key, e.attributes.len());
                     e.attributes.push(a);
-                    if let Some(src) = e.source.as_mut() {
-                        src.attribute_value_spans.push(None);
+                    if let Some(src) = source_record.as_deref_mut() {
+                        src.push_span_none();
                     }
                 }
             }
         }
-        e.attr_index = None;
+        self.attr_indices.remove(&id);
         Ok(())
     }
 
