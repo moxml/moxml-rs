@@ -427,6 +427,8 @@ fn capabilities_report_schema_aware_and_streaming_faces() {
     assert!(xslt::supported());
     assert!(caps.transform);
     assert!(caps.extension_functions);
+    assert!(caps.typed_extension_functions);
+    assert!(caps.result_documents);
     assert!(caps.result_streaming);
     assert!(caps.record_window_streaming);
     assert!(caps.schema_aware);

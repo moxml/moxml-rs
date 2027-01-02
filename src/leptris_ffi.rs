@@ -424,3 +424,176 @@ pub struct LeptrisXsltStreamOptions {
     pub output_chunk: usize,
     pub capture_limit: usize,
 }
+
+// ---- Node read accessors for typed extension-function node handles ---
+
+#[repr(C)]
+pub struct LeptrisAttribute {
+    _private: [u8; 0],
+}
+
+extern "C" {
+    pub fn leptris_element_name(elem: *mut LeptrisElement) -> *const c_char;
+    pub fn leptris_element_text(elem: *mut LeptrisElement) -> *const c_char;
+    pub fn leptris_text_node_get_content(node: LeptrisNodeRef) -> *const c_char;
+    pub fn leptris_comment_node_get_content(node: LeptrisNodeRef) -> *const c_char;
+    pub fn leptris_cdata_node_get_content(node: LeptrisNodeRef) -> *const c_char;
+    pub fn leptris_pi_node_get_target(node: LeptrisNodeRef) -> *const c_char;
+    pub fn leptris_pi_node_get_data(node: LeptrisNodeRef) -> *const c_char;
+    pub fn leptris_attribute_get_name(attr: *mut LeptrisAttribute) -> *const c_char;
+    pub fn leptris_attribute_get_value(
+        elem: *mut LeptrisElement,
+        attr: *mut LeptrisAttribute,
+    ) -> *const c_char;
+    pub fn leptris_node_parent(node: LeptrisNodeRef) -> *mut LeptrisElement;
+}
+
+// ---- XSLT transform-scoped extension functions (leptris#2686 /
+// leptris#2693, libleptris 1.10.35+ public XSLT extension ABI) ----------
+
+#[repr(C)]
+pub struct leptris_xslt_fn_call {
+    _private: [u8; 0],
+}
+pub type LeptrisXsltFnCall = *mut leptris_xslt_fn_call;
+
+pub type LeptrisXsltFnArgKind = c_int;
+pub const LEPTRIS_XSLT_FN_ARG_STRING: c_int = 0;
+pub const LEPTRIS_XSLT_FN_ARG_NUMBER: c_int = 1;
+pub const LEPTRIS_XSLT_FN_ARG_BOOLEAN: c_int = 2;
+pub const LEPTRIS_XSLT_FN_ARG_NODESET: c_int = 3;
+pub const LEPTRIS_XSLT_FN_ARG_SEQUENCE: c_int = 4;
+pub const LEPTRIS_XSLT_FN_ARG_OTHER: c_int = 5;
+
+pub type LeptrisXsltFnCallback =
+    Option<unsafe extern "C" fn(call: LeptrisXsltFnCall, user_data: *mut c_void) -> c_int>;
+pub type LeptrisXsltFnFreeUserData = Option<unsafe extern "C" fn(user_data: *mut c_void)>;
+pub type LeptrisXsltFnInitState =
+    Option<unsafe extern "C" fn(user_data: *mut c_void) -> *mut c_void>;
+pub type LeptrisXsltFnFreeState =
+    Option<unsafe extern "C" fn(state: *mut c_void, user_data: *mut c_void)>;
+
+#[repr(C)]
+pub struct LeptrisXsltFnHooks {
+    pub struct_size: usize,
+    pub free_user_data: LeptrisXsltFnFreeUserData,
+    pub init_state: LeptrisXsltFnInitState,
+    pub free_state: LeptrisXsltFnFreeState,
+    pub flags: c_uint,
+}
+
+extern "C" {
+    pub fn leptris_xslt_register_function_ex(
+        xslt: *mut LeptrisXslt,
+        ns_uri: *const c_char,
+        local_name: *const c_char,
+        min_args: c_int,
+        max_args: c_int,
+        callback: LeptrisXsltFnCallback,
+        user_data: *mut c_void,
+        hooks: *const LeptrisXsltFnHooks,
+    ) -> LeptrisStatus;
+    pub fn leptris_xslt_unregister_function(
+        xslt: *mut LeptrisXslt,
+        ns_uri: *const c_char,
+        local_name: *const c_char,
+    ) -> LeptrisStatus;
+    pub fn leptris_xslt_fn_arg_count(call: LeptrisXsltFnCall) -> usize;
+    pub fn leptris_xslt_fn_arg_kind(call: LeptrisXsltFnCall, index: usize) -> LeptrisXsltFnArgKind;
+    pub fn leptris_xslt_fn_arg_string(call: LeptrisXsltFnCall, index: usize) -> *const c_char;
+    pub fn leptris_xslt_fn_arg_number(
+        call: LeptrisXsltFnCall,
+        index: usize,
+        out: *mut f64,
+    ) -> c_int;
+    pub fn leptris_xslt_fn_arg_boolean(
+        call: LeptrisXsltFnCall,
+        index: usize,
+        out: *mut c_int,
+    ) -> c_int;
+    pub fn leptris_xslt_fn_arg_type_name(call: LeptrisXsltFnCall, index: usize) -> *const c_char;
+    pub fn leptris_xslt_fn_arg_node_count(call: LeptrisXsltFnCall, index: usize) -> usize;
+    pub fn leptris_xslt_fn_arg_node(
+        call: LeptrisXsltFnCall,
+        index: usize,
+        node_index: usize,
+    ) -> LeptrisNodeRef;
+    pub fn leptris_xslt_fn_arg_item_count(call: LeptrisXsltFnCall, index: usize) -> usize;
+    pub fn leptris_xslt_fn_arg_item_string(
+        call: LeptrisXsltFnCall,
+        index: usize,
+        item_index: usize,
+    ) -> *const c_char;
+    pub fn leptris_xslt_fn_context_node(call: LeptrisXsltFnCall) -> LeptrisNodeRef;
+    pub fn leptris_xslt_fn_current_node(call: LeptrisXsltFnCall) -> LeptrisNodeRef;
+    pub fn leptris_xslt_fn_context_position(call: LeptrisXsltFnCall) -> f64;
+    pub fn leptris_xslt_fn_context_size(call: LeptrisXsltFnCall) -> f64;
+    pub fn leptris_xslt_fn_namespace_uri(
+        call: LeptrisXsltFnCall,
+        prefix: *const c_char,
+    ) -> *const c_char;
+    pub fn leptris_xslt_fn_user_data(call: LeptrisXsltFnCall) -> *mut c_void;
+    pub fn leptris_xslt_fn_state(call: LeptrisXsltFnCall) -> *mut c_void;
+    pub fn leptris_xslt_fn_fail(
+        call: LeptrisXsltFnCall,
+        code: *const c_char,
+        message: *const c_char,
+    );
+    pub fn leptris_xslt_fn_return_string(call: LeptrisXsltFnCall, value: *const c_char);
+    pub fn leptris_xslt_fn_return_number(call: LeptrisXsltFnCall, value: f64);
+    pub fn leptris_xslt_fn_return_boolean(call: LeptrisXsltFnCall, value: c_int);
+    pub fn leptris_xslt_fn_return_nodes(
+        call: LeptrisXsltFnCall,
+        nodes: *const LeptrisNodeRef,
+        count: usize,
+    );
+}
+
+// ---- XSLT extension instructions (used for moxml's result-document
+// capture layer; libleptris #2693 ABI) ----------------------------------
+
+#[repr(C)]
+pub struct leptris_xslt_ext_instr_call {
+    _private: [u8; 0],
+}
+pub type LeptrisXsltExtInstrCall = *mut leptris_xslt_ext_instr_call;
+
+pub type LeptrisXsltExtInstrCallback =
+    Option<unsafe extern "C" fn(call: LeptrisXsltExtInstrCall, user_data: *mut c_void) -> c_int>;
+
+#[repr(C)]
+pub struct LeptrisXsltExtInstrHooks {
+    pub struct_size: usize,
+    pub free_user_data: LeptrisXsltFnFreeUserData,
+    pub flags: c_uint,
+}
+
+extern "C" {
+    pub fn leptris_xslt_register_extension_instruction_ex(
+        xslt: *mut LeptrisXslt,
+        ns_uri: *const c_char,
+        local_name: *const c_char,
+        callback: LeptrisXsltExtInstrCallback,
+        user_data: *mut c_void,
+        hooks: *const LeptrisXsltExtInstrHooks,
+    ) -> LeptrisStatus;
+    pub fn leptris_xslt_unregister_extension_instruction(
+        xslt: *mut LeptrisXslt,
+        ns_uri: *const c_char,
+        local_name: *const c_char,
+    ) -> LeptrisStatus;
+    pub fn leptris_xslt_ext_instr_attribute(
+        call: LeptrisXsltExtInstrCall,
+        qname: *const c_char,
+    ) -> *const c_char;
+    pub fn leptris_xslt_ext_instr_attribute_avt(
+        call: LeptrisXsltExtInstrCall,
+        qname: *const c_char,
+    ) -> *const c_char;
+    pub fn leptris_xslt_ext_instr_content(call: LeptrisXsltExtInstrCall) -> *const c_char;
+    pub fn leptris_xslt_ext_instr_fail(
+        call: LeptrisXsltExtInstrCall,
+        code: *const c_char,
+        message: *const c_char,
+    );
+}

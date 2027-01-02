@@ -3,9 +3,11 @@
 Status: native targets only (`#![cfg(not(target_arch = "wasm32"))]`).
 The engine is libleptris's XSLT processor (XSLT 1.0–3.0 stylesheets);
 moxml-rs owns the Rust-safe surface: compilation, transformation,
-per-transform extension functions, XSLT 3.0 streaming mode, bounded-memory
-record-window streaming, schema-aware XSLT 3.0 (`xsl:import-schema` and
-source validation), and a typed capability report.
+per-transform string and typed extension functions, `xsl:result-document`
+secondary-output collection, XSLT 3.0 streaming mode, bounded-memory
+record-window streaming, schema-aware XSLT 3.0 (`xsl:import-schema`,
+source validation, `xsl:validate`, schema-aware patterns and typed
+atomization/casts), and a typed capability report.
 
 ## Quick start
 
@@ -50,7 +52,11 @@ let output = sheet.apply_to_string_with_options(&doc, &options)?;
 ```
 
 Convenience forms: `apply_to_string_with_functions(&doc, &functions)`,
-`apply_with_functions(&doc, &functions)`, `apply_to_with_options`.
+`apply_with_functions(&doc, &functions)`,
+`apply_to_string_with_typed_functions(&doc, &typed_functions)`,
+`apply_with_typed_functions(&doc, &typed_functions)`,
+`apply_to_with_options`, `apply_to_string_with_documents(&doc, &mut documents)`
+and `apply_to_string_with_options_and_documents(&doc, &options, &mut documents)`.
 
 ## Extension functions
 
@@ -105,6 +111,136 @@ let value = evaluate_with_functions(&doc, None, "shout(//item)", &HashMap::new()
   without a registration sees the function as unknown.
 - **No `unsafe` in the public API**: the callback trampoline and the
   libc-allocated return buffer are internal to `moxml::extension`.
+
+### Typed extension functions (XSLT 3.0, `leptris_xslt_register_function_ex`)
+
+`TypedExtensionFunction` exposes the engine's typed transform-scoped
+extension face. Typed functions are resolved by **namespace URI + local
+name** (not by the prefix spelling): a prefixed call `prefix:local(...)`
+resolves `prefix` through the calling instruction's in-scope bindings and
+matches `(namespace_uri, local_name)`; an unprefixed call matches a
+registration made with an empty namespace URI
+(`TypedExtensionFunction::unqualified`). A later insert of the same
+expanded name replaces the earlier one in place.
+
+```rust
+use moxml::xslt::{Arity, FunctionValue, TransformOptions, TypedExtensionFunction};
+
+let double = TypedExtensionFunction::new("urn:my", "double", |call| {
+    let n = call.arg_number(0).unwrap_or(0.0);
+    Ok(FunctionValue::number(n * 2.0))
+})
+.with_arity(Arity::exact(1));
+let options = TransformOptions::new().with_typed_function(double);
+// Typed functions on the Document-returning face:
+// sheet.apply_to_string_with_options(&doc, &options)?;
+// sheet.apply_to_with_options(&doc, &options)?;
+```
+
+`FunctionCall` (valid only inside the callback) exposes:
+
+| Accessor | Meaning |
+|---|---|
+| `arg_count()`, `arg_kind(i)` | argument count and `FunctionArgKind` (`String`, `Number`, `Boolean`, `NodeSet`, `Sequence`, `Other`) |
+| `arg_string(i)` | XPath string value (numbers/booleans/node-sets convert per XPath rules) |
+| `arg_number(i)`, `arg_boolean(i)` | XPath number / boolean conversion |
+| `arg_type_name(i)` | atomic type name when the engine marks the carrier (e.g. `xs:decimal`, `xs:date` cast results); `None` when untyped/unmarked |
+| `arg_node_count(i)`, `arg_node(i, n)`, `arg_nodes(i)` | node handles of a node-set argument |
+| `arg_item_count(i)`, `arg_item_string(i, n)` | item count and per-item string for sequence carriers |
+| `context_node()`, `context_position()`, `context_size()` | XPath focus at the call site |
+| `current_node()` | XSLT `current()` node of the template / `xsl:for-each` in flight |
+| `namespace_uri(prefix)` | resolve a prefix in the calling instruction's stylesheet bindings (pre-bound `fn`/`xs`/`math`/`map`/`array`/`err` honored; `""` resolves the default namespace) |
+
+- **Returns**: the callback returns `Result<FunctionValue, ExtensionError>`;
+  `FunctionValue` is `String`, `Number`, `Boolean`, `Nodes(Vec<FunctionNode>)`
+  or `Empty` (empty string). `FunctionNode` exposes `kind()`
+  (`FunctionNodeKind`), `name()` and `text()`; node handles are borrowed
+  from the call and cannot outlive the callback (the compiler ties their
+  lifetime to the call view, so they cannot be retained in state).
+- **Per-transform state**: `TypedExtensionFunction::with_state(namespace,
+  local, init, callback)` creates a fresh state value per transform; the
+  callback mutates `&mut S`, and the state is dropped when the transform
+  ends (each transform starts clean).
+- **Errors and `xsl:try`**: an `Err(ExtensionError)` fails the transform
+  unless caught by `xsl:try`/`xsl:catch` (`$err:description` carries the
+  message, which names the function). `ExtensionError::with_code(code,
+  message)` attaches an XPath/XSLT error code; the default is
+  `FOER0000`. Arity mismatches are reported as `XPTY0004` with the same
+  function-naming and arity-description shape as the string-valued face.
+  Panics are caught at the FFI boundary and become errors.
+- **Validation**: local names must be XML NCNames; unqualified
+  declarations may not shadow a standard XPath 1.0 function; arity bounds
+  follow [`Arity`] (0–32). Declarations are validated before any engine
+  registration happens.
+- **Scoping**: registrations live on the compiled stylesheet handle for
+  the one transform and are unregistered when it returns (success or
+  error); nothing leaks into the next transform.
+- **Record-window streaming**: `RecordStreamer` forwards typed functions
+  to each record transform through `with_typed_function` /
+  `with_typed_functions`.
+- **Engine limits (libleptris 1.10.40)**: the typed API is XSLT-scoped
+  only (the engine exposes no typed XPath registration face, so
+  `Document::xpath_with_functions` stays string-valued); XSLT literal
+  sequence arguments arrive as node-set carriers of opaque atomic nodes
+  (`arg_kind` reports `NodeSet`, `arg_item_count`/`arg_node_count` give
+  the length, `arg_string` gives the first item; per-item
+  `arg_item_string` is populated only for engine `\x03SEQ` carriers).
+  Typed extension functions are not exposed in the wasm engine face (see
+  WebAssembly below).
+
+## Result documents (`xsl:result-document`)
+
+`Stylesheet::apply_to_string_with_documents(&doc, &mut documents)` and
+`Stylesheet::apply_to_string_with_options_and_documents(&doc, &options,
+&mut documents)` collect secondary results into `documents` as
+`href => serialized` entries (moxml-ruby's
+`Stylesheet#apply_to_string(documents:)` parity). The principal result is
+returned as usual; `SchemaAwareStylesheet` has the same methods.
+
+```rust
+use std::collections::HashMap;
+let mut documents = HashMap::new();
+let output = sheet.apply_to_string_with_documents(&doc, &mut documents)?;
+// output: principal serialized result; documents["part.xml"] = "<p/>"
+```
+
+- **Supported**: static and AVT (`{expr}`) `href`; AVT output properties
+  on `xsl:result-document`; `format` naming an `xsl:output` declaration
+  (properties are defaults → unnamed `xsl:output` → named format → the
+  instruction's own attributes, matching moxml-ruby); `method="xml"`
+  (default), `method="text"` (text content of the result tree) and
+  `method="html"` (XML body with the html declaration rule);
+  `omit-xml-declaration` (xml includes the declaration unless `yes`,
+  matching moxml-ruby; html only when explicitly `no`; text never);
+  `indent="yes"` (two-space element-only indentation); `version`,
+  `encoding` and `standalone` in the declaration; duplicate `href`
+  keeps the last result; bodies may call string and typed extension
+  functions. Collection is in memory — the `href` file is not written.
+- **Ordinary transforms are unchanged**: without a documents map the
+  original engine handle runs, preserving libleptris's native
+  `xsl:result-document` behaviour (static href file write). The capture
+  handle is compiled only when the stylesheet source contains a literal
+  `xsl:result-document`.
+- **Engine gap (libleptris 1.10.40)**: the engine's `op_result_document`
+  writes a static `href` directly with `fopen`, ignores AVTs, and exposes
+  no capture/virtual-output hook (tracked by leptris/leptris#2691).
+  moxml's layer rewrites literal `xsl:result-document` instructions into
+  an engine extension instruction (with a private payload wrapper so
+  rootless text bodies still serialize) and captures the extension
+  content view; the engine-side virtual output remains the upstream gap.
+- **Limitations of the moxml capture layer**: only literal
+  `xsl:result-document` instructions in the compiled stylesheet source
+  are captured — instructions in `xsl:include`/`xsl:import` modules keep
+  the engine's native file-writing behaviour and are absent from the
+  map; `cdata-section-elements`, `item-separator`, per-result-document
+  `use-character-maps` overrides (the engine applies the stylesheet's
+  character maps during capture), doctype/media-type synthesis, and
+  non-UTF-8 body transcoding (encoding appears in the declaration only)
+  are not applied; `method="html"` is not the full HTML serializer;
+  `apply_stream*` and `RecordStreamer` do not collect secondary
+  documents. Compiling a stylesheet that contains `xsl:result-document`
+  builds a second capture handle, so a `CompileOptions` schema resolver
+  is consulted once per handle.
 
 ## Streaming
 
@@ -196,8 +332,9 @@ let result = streamer.run(reader, writer)?; // reader: Read, writer: Write
   steps are rejected at parse time). Records are the outermost matches.
 - Each record fragment is rebuilt as standalone XML with its in-scope
   namespace bindings injected on the record root.
-- Each fragment is transformed with `TransformOptions` (params and
-  extension functions registered per record). The leading XML
+- Each fragment is transformed with `TransformOptions` (params, string
+  extension functions and typed extension functions registered per
+  record; `with_typed_function` / `with_typed_functions`). The leading XML
   declaration is stripped by default
   (`with_omit_xml_declaration(false)` keeps it).
 - `with_prolog` / `with_epilog` / `with_separator` frame the records
@@ -213,7 +350,9 @@ let result = streamer.run(reader, writer)?; // reader: Read, writer: Write
 ## Schema-aware XSLT 3.0
 
 The engine supports `xsl:import-schema` (inline schemas or a schema
-resolver), schema-aware compilation and PSVI-lite source validation.
+resolver), schema-aware compilation and PSVI-lite source validation, and
+(libleptris 1.10.40 / leptris crate 1.10.43, engine #2685/#2692) the
+schema-aware instruction/pattern/type subset below.
 
 ```rust
 use moxml::document::Document;
@@ -252,31 +391,94 @@ let out = sheet.apply_to_string(&doc)?;
   `Error::Xslt` carrying the engine diagnostic; a stylesheet without an
   imported schema is rejected too.
 - The transform surface mirrors `Stylesheet`: `apply_to_string*`,
-  `apply_to*`, `apply`, `apply_with_params`, `stream_records`,
-  `apply_stream*`, `apply_to_writer`, `check_streamable`.
+  `apply_to*`, `apply`, `apply_with_params`, `apply_with_typed_functions`,
+  `apply_to_string_with_documents`, `stream_records`, `apply_stream*`,
+  `apply_to_writer`, `check_streamable`.
 - `capabilities().schema_aware` and `schema_aware_supported()` are
   `true`.
+
+### Schema-aware instruction, patterns and typed values
+
+- **`xsl:validate`** (engine instruction, #2692): operand is `@select` or
+  the sequence-constructor content; default `validation="strict"`,
+  also `lax`/`preserve`/`strip`; validated copies are emitted like
+  `xsl:copy-of`. Invalid strict operands fail with `XTTE1510` (the
+  `@type` path uses `XTTE1540`); `validation="lax"` leaves undeclared
+  operands untyped. The operand's declaration is resolved against the
+  imported schema's **global** element/attribute declarations: a
+  globally declared element or attribute validates, while a nested local
+  element/attribute declaration (e.g. `/r/item`, `/r/@code` when
+  `code` is declared locally) is not found yet.
+- **`schema-element()` template patterns** match annotated elements and
+  resolve substitution groups in the imported schema: a template
+  `match="schema-element(base)"` matches `<derived>` declared in
+  `substitutionGroup="base"`.
+- **`schema-attribute()` node tests** match annotated attributes in
+  XPath expressions and predicates (e.g.
+  `count(/r/@*[self::schema-attribute(code)])` or
+  `/r/@schema-attribute(code)`). A template rule
+  `match="schema-attribute(code)"` does **not** match yet (the engine
+  pattern compiler treats it as an element test); use an XPath
+  predicate/step in the template's `select` instead.
+- **Typed atomization and casts**: source annotation populates
+  `data()`/`instance of`, `cast as`, `castable as` and typed arithmetic
+  over schema-typed elements/attributes (e.g. `data(/r/item[1])
+  instance of xs:integer`, `data(/r/@when) instance of xs:date`,
+  `data(/r/@code) castable as xs:integer`). `xsl:mode typed="strict"`
+  rejects an invalid source at transform time with `XTTE0590`;
+  `typed="lax"`/`yes`/`no` follow the engine's source-annotation rules.
+  `TypedExtensionFunction` callbacks see engine atomic-carrier type names
+  via `FunctionCall::arg_type_name` (for example `xs:date`/`xs:decimal`
+  cast results; schema-annotated node arguments arrive as node-sets).
+- **Remaining engine gaps** (leptris/leptris#2692): local element/
+  attribute declaration lookup for `xsl:validate`; `schema-attribute()`
+  template match patterns; `element(name, type)` pattern syntax in
+  template rules (the engine reports `Unknown function: element`);
+  wider schema-defined-type atomization/casts beyond the annotated
+  built-in subset above.
 
 ## Capability report
 
 ```rust
 let caps = moxml::xslt::capabilities();
 // transform: true, params: true, extension_functions: true,
+// typed_extension_functions: true, result_documents: true,
 // result_streaming: true, record_window_streaming: true,
 // schema_aware: true, streaming_mode: true
 ```
 
 ## WebAssembly
 
-`moxml::xslt` is native-only (`#![cfg(not(target_arch = "wasm32"))]`)
-and the `moxml-wasm` bundle exports no XSLT. The wasm engine bundles
-(leptris-rs's wasm build and leptris-ts's `leptris_wasm.c`) compile
-libleptris's XSLT C sources, but neither wasm bridge exports a
-`leptris_xslt_*` wrapper, and extension-function callbacks would need
-wasm-bindgen wrappers. Enabling wasm XSLT needs those wrappers and a
-bundle release; meanwhile `moxml-ts` exposes the API surface and
-reports the capability unsupported with a typed error (see
-`moxml-ts` README and `docs/acceptance-gap.md`).
+The wasm lane is split between the engine bundle and moxml-rs's model
+bundle:
+
+- **Engine wasm bundle (leptris-rs v1.10.42+ / leptris crate 1.10.43
+  `wasmface`)** now exports XSLT 1.0–3.0: `compile_xslt`,
+  `compile_xslt_with_options` (`base_uri`, XSD 1.1 dialect),
+  `WasmStylesheet` apply (string/document, params), XSLT 3.0 streaming
+  (`check_streamable`, `apply_stream`, `apply_stream_with_options`,
+  `apply_stream_to_sink`), transform-scoped extension functions
+  (`register_function(ns_uri, local_name, min, max, callback)`; string
+  arguments plus 1-based `position` and focus `size`, string/number/
+  boolean returns, errors catchable by `xsl:try`),
+  `is_schema_aware`/`validate_source`, and `register_file` for schema
+  documents.
+- **moxml-ts** binds that engine wasm XSLT face (`moxml-ts#88`:
+  `Stylesheet.compile`, `applyToString`/`applyTo`, params, extension
+  function table with stylesheet namespace resolution, streaming,
+  schema-aware validation); its capability report serves `xslt: true`.
+- **moxml-rs's own wasm bundle** remains the pure-logic model faces
+  (lexical table, XSD-regex translation, wildcards, entity registry,
+  parser policy, rows, C14N) and does not link the engine;
+  `moxml::xslt` is native-only and `capabilities()` reports `xslt: false`
+  on wasm32.
+
+Remaining wasm-lane gaps (engine wasmface, not moxml-rs): record-window
+streaming is native-only; extension callbacks are string-valued only
+(no typed arg kinds, node-set/current() handles, namespace resolution or
+per-transform state hooks); `xsl:result-document` capture and extension
+instructions are not exported; schema-aware compile takes virtual files
+via `register_file` rather than a schema resolver callback.
 
 ## Tracking and upstream blockers (SOTA 2027)
 
@@ -286,18 +488,19 @@ leptris are recorded here and are not simulated:
 
 | Area | Current moxml-rs slice | Upstream blocker |
 |---|---|---|
-| Extension functions | Per-transform `leptris_xpath_register_function` wrapping (string-valued callbacks, arity, panic containment, errors naming the function) via `ExtensionFunction` / `TransformOptions` | leptris/leptris#2693: expanded-QName + arity engine API, typed XPath values/sequences, focus/context item/params/namespaces, engine-managed per-transform user state, `xsl:try`-catchable errors, extension instructions, output-sink registry, Xalan `nodeset`/EXSLT aliases, wasm/native parity |
-| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level), automatic engine result-tree streaming (`result_streaming: true`) and XSLT 3.0 streaming mode (`apply_stream`/`apply_stream_file`/`apply_to_writer`, `StreamOptions`, `check_streamable`; `streaming_mode: true`) | engine gaps tracked by leptris/leptris#2691: `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators, virtual `xsl:result-document` output |
-| Schema-aware XSLT | `schema_aware: true`; `SchemaAwareStylesheet`, `CompileOptions`, `SchemaResolver`, `is_schema_aware`, `validate_source*` (inline/schema-location/resolver imports, XSD 1.1 dialect flag, strict/lax validation) | engine follow-ups tracked by leptris/leptris#2692: `xsl:validate`, schema-element/schema-attribute patterns, full typed atomization/casts and schema-aware XPath functions beyond the engine's current schema-aware subset |
-| WebAssembly | XSLT API surface in moxml-ts reports `XsltUnsupportedError`; wasm build documented | leptris/leptris#2693 wasm acceptance + wasm-bindgen/export wrappers in the wasm engine bundle, then moxml-ts binding; moxml-rs `xslt` remains native-only |
+| Extension functions | String-valued per-transform `leptris_xpath_register_function` wrapping (`ExtensionFunction` / `TransformOptions`) **and** typed transform-scoped `leptris_xslt_register_function_ex` wrapping (`TypedExtensionFunction`: typed args/returns, node-set/sequence accessors, focus/`current()`, namespace URI resolution, per-transform state, `xsl:try`-catchable coded failures, `XPTY0004` arity errors, RecordStreamer forwarding) | Engine-side remaining items: typed XPath (non-XSLT) registration face; XSLT sequence literals delivered as node-set carriers with opaque atomic nodes; extension-instruction/output-sink registries not exposed as public moxml-rs API (used internally for result-document capture); typed extension functions not in the wasm face; Xalan `nodeset`/EXSLT aliases |
+| Result documents | `apply_to_string_with_documents` / `apply_to_string_with_options_and_documents` (`href => serialized`, AVT href/output attrs, named `xsl:output` formats, method xml/text/html, omit-xml-declaration, indent, declaration version/encoding/standalone; in-memory capture, no file writes) via a rewrite into engine extension instructions | libleptris 1.10.40 `op_result_document` writes a static href file and has no virtual-output/capture API (leptris/leptris#2691); moxml capture limitations: literal instructions in the compiled stylesheet source only (imports/includes not captured), no `cdata-section-elements`/`item-separator`/per-result character-map override/body transcoding |
+| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level, forwards string and typed functions), automatic engine result-tree streaming (`result_streaming: true`) and XSLT 3.0 streaming mode (`apply_stream`/`apply_stream_file`/`apply_to_writer`, `StreamOptions`, `check_streamable`; `streaming_mode: true`) | engine gaps tracked by leptris/leptris#2691: `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators, engine-side virtual `xsl:result-document` output |
+| Schema-aware XSLT | `schema_aware: true`; `SchemaAwareStylesheet`, `CompileOptions`, `SchemaResolver`, `is_schema_aware`, `validate_source*`, `xsl:validate` instruction, `schema-element()` patterns with substitution groups, `schema-attribute()` XPath node tests, typed `data()`/`instance of`/`cast as`/`castable as`, `xsl:mode typed="strict"` (XTTE0590) | engine follow-ups tracked by leptris/leptris#2692: local element/attribute declaration lookup in `xsl:validate`; `schema-attribute()` template match patterns; `element(name, type)` pattern syntax; wider schema-defined-type atomization/casts |
+| WebAssembly | `moxml::xslt` native-only; model-face wasm bundle (no engine link); wasm XSLT served by the engine bundle (leptris-rs v1.10.42+ wasmface, XSLT 1.0–3.0 compile/apply/params/streaming/string extension functions/schema-aware validation) and bound by moxml-ts (`moxml-ts#88`) | Engine wasmface gaps: record-window streaming native-only; string-only extension callbacks (no typed args/node-set/current()/namespace/state); no result-document capture; schema resolver replaced by `register_file`; `moxml-rs` wasm bundle does not link the engine |
 | Bindings | moxml-py #31, moxml-c ABI, moxml-ts #81, moxml-ruby #1006 (pure-Ruby XSLT 2.0/3.0 lane) | Ruby native XSLT 1.0 extension functions need a safe registration surface in leptris-ruby; typed/event-stream parity follows the engine issues above |
 
 ## Cross-runtime status
 
-| Runtime | Extension functions | Params | Record-window streaming | Schema-aware |
-|---|---|---|---|---|
-| moxml-rs | `ExtensionFunction` / `TransformOptions`, per-transform | yes | `RecordStreamer`, `apply_stream*` (streaming mode) | `SchemaAwareStylesheet` / `validate_source` (engine-backed) |
-| moxml-py | `functions=` mapping / `ExtensionFunction` | yes | `xslt_stream_records` | `xslt_capabilities()["schema_aware"] == False` |
-| moxml-c | `moxml_xslt_options` + `*_with_options` | — | `moxml_stylesheet_stream_records` | `moxml_stylesheet_compile_schema_aware` reports unsupported; capabilities query |
-| moxml-ts | API surface (`ExtensionFunctionTable` validation); wasm reports unsupported | — | API surface reports unsupported | capability `false` |
-| moxml-ruby | `Moxml::XSLT::ExtensionFunction` + `functions:` on compile/apply/context/stream_records for the pure-Ruby XSLT 2.0/3.0 lane; native XSLT 1.0 lane raises typed unsupported | yes | `Moxml::XSLT::RecordStreamer` (functions forwarded) | `capabilities[:schema_aware] == false`; `SchemaAwareStylesheet.compile` raises |
+| Runtime | Extension functions | Params | Result documents | Record-window streaming | Schema-aware |
+|---|---|---|---|---|---|
+| moxml-rs | `ExtensionFunction` (string) + `TypedExtensionFunction` (typed XSLT) / `TransformOptions`, per-transform | yes | `apply_to_string_with_documents` (`href => serialized`) | `RecordStreamer` (string + typed functions), `apply_stream*` (streaming mode) | `SchemaAwareStylesheet` / `validate_source` (engine-backed), `xsl:validate`, schema-aware patterns, typed atomization/casts |
+| moxml-py | `functions=` mapping / `ExtensionFunction` | yes | — | `xslt_stream_records` | `xslt_capabilities()["schema_aware"] == False` |
+| moxml-c | `moxml_xslt_options` + `*_with_options` | — | — | `moxml_stylesheet_stream_records` | `moxml_stylesheet_compile_schema_aware` reports unsupported; capabilities query |
+| moxml-ts | `ExtensionFunctionTable` (string callbacks, stylesheet namespace resolution, arity) over engine wasm | yes | — | API surface reports unsupported (`XsltUnsupportedError`); result streaming via `streamToString`/`streamToSink` | `isSchemaAware` / `validateSource` over engine wasm; capability `true` |
+| moxml-ruby | `Moxml::XSLT::ExtensionFunction` + `functions:` on compile/apply/context/stream_records for the pure-Ruby XSLT 2.0/3.0 lane; native XSLT 1.0 lane raises typed unsupported | yes | `apply_to_string(documents:)` (Ruby lane) | `Moxml::XSLT::RecordStreamer` (functions forwarded) | `capabilities[:schema_aware] == false`; `SchemaAwareStylesheet.compile` raises |

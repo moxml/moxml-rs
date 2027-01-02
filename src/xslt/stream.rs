@@ -27,7 +27,9 @@ use std::fmt;
 use std::io::{Read, Write};
 
 use crate::document::{Document, Error};
-use crate::extension::{ExtensionFunction, ExtensionFunctions};
+use crate::extension::{
+    ExtensionFunction, ExtensionFunctions, TypedExtensionFunction, TypedExtensionFunctions,
+};
 use crate::pipeline::{EventSink, FilterSink, Pipeline, PipelineError, Selector, StartElement};
 
 use super::Stylesheet;
@@ -138,6 +140,7 @@ pub struct RecordStreamer<'a> {
     selector: Selector,
     params: HashMap<String, String>,
     functions: ExtensionFunctions,
+    typed_functions: TypedExtensionFunctions,
     prolog: Option<String>,
     epilog: Option<String>,
     separator: Option<String>,
@@ -154,6 +157,7 @@ impl<'a> RecordStreamer<'a> {
             selector,
             params: HashMap::new(),
             functions: ExtensionFunctions::new(),
+            typed_functions: TypedExtensionFunctions::new(),
             prolog: None,
             epilog: None,
             separator: None,
@@ -187,6 +191,21 @@ impl<'a> RecordStreamer<'a> {
     pub fn with_functions(mut self, functions: &ExtensionFunctions) -> Self {
         for function in functions {
             self.functions.insert(function.clone());
+        }
+        self
+    }
+
+    /// Adds one typed extension function (registered per record
+    /// transform; a later insert of the same expanded name wins).
+    pub fn with_typed_function(mut self, function: TypedExtensionFunction) -> Self {
+        self.typed_functions.insert(function);
+        self
+    }
+
+    /// Adds all typed extension functions in `functions`.
+    pub fn with_typed_functions(mut self, functions: &TypedExtensionFunctions) -> Self {
+        for function in functions {
+            self.typed_functions.insert(function.clone());
         }
         self
     }
@@ -241,6 +260,7 @@ impl<'a> RecordStreamer<'a> {
             stylesheet: self.stylesheet,
             params: &self.params,
             functions: &self.functions,
+            typed_functions: &self.typed_functions,
             separator: self.separator.as_deref(),
             max_record_bytes: self.max_record_bytes,
             omit_xml_declaration: self.omit_xml_declaration,
@@ -293,6 +313,7 @@ struct FragmentSink<'a, W: Write> {
     stylesheet: &'a Stylesheet,
     params: &'a HashMap<String, String>,
     functions: &'a ExtensionFunctions,
+    typed_functions: &'a TypedExtensionFunctions,
     separator: Option<&'a str>,
     max_record_bytes: usize,
     omit_xml_declaration: bool,
@@ -324,7 +345,13 @@ impl<W: Write> FragmentSink<'_, W> {
         let document = Document::parse(fragment.as_bytes()).map_err(PipelineError::Xml)?;
         let mut output = self
             .stylesheet
-            .apply_to_string_inner(&document, self.params, self.functions)
+            .apply_to_string_inner(
+                &document,
+                self.params,
+                self.functions,
+                self.typed_functions,
+                None,
+            )
             .map_err(PipelineError::Xml)?;
         if self.omit_xml_declaration {
             output = strip_xml_declaration(output);
