@@ -100,6 +100,15 @@ pub const LEPTRIS_NODE_TYPE_ATTRIBUTE: c_int = 6;
 pub const LEPTRIS_NODE_TYPE_DOCUMENT: c_int = 9;
 pub const LEPTRIS_NODE_TYPE_ENTITY_REF: c_int = 10;
 
+/// Subtree digest flags (`LeptrisDigestFlags` in libleptris types.h).
+pub type LeptrisDigestFlags = c_int;
+pub const LEPTRIS_DIGEST_DEFAULT: LeptrisDigestFlags = 0;
+/// Skip whitespace-only text nodes entirely.
+pub const LEPTRIS_DIGEST_DROP_WS_TEXT: LeptrisDigestFlags = 1;
+/// Hash attributes in document order instead of the sorted canonical
+/// order.
+pub const LEPTRIS_DIGEST_ATTR_ORDER: LeptrisDigestFlags = 2;
+
 extern "C" {
     pub fn leptris_version_components(major: *mut c_int, minor: *mut c_int, patch: *mut c_int);
     pub fn leptris_parse_string(
@@ -127,6 +136,12 @@ extern "C" {
     pub fn leptris_node_get_type(node: LeptrisNodeRef) -> c_int;
     pub fn leptris_node_first_child(node: LeptrisNodeRef) -> LeptrisNodeRef;
     pub fn leptris_node_next_sibling(node: LeptrisNodeRef) -> LeptrisNodeRef;
+    /// Content-defined 64-bit Merkle digest of a subtree's content
+    /// (libleptris #869): element name/prefix/resolved namespace URI,
+    /// attributes sorted by (namespace URI, local name) and
+    /// first-wins deduplicated, children hashed in document order;
+    /// text/CDATA/comment/PI hash their content. NULL hashes to 0.
+    pub fn leptris_node_digest(node: LeptrisNodeRef, flags: LeptrisDigestFlags) -> u64;
     pub fn leptris_element_as_node(elem: *mut LeptrisElement) -> LeptrisNodeRef;
     pub fn leptris_node_as_element(node: LeptrisNodeRef) -> *mut LeptrisElement;
     pub fn leptris_last_error() -> *const c_char;
@@ -310,6 +325,16 @@ extern "C" {
     ) -> *mut LeptrisXsdSchema;
     pub fn leptris_xsd_free(schema: *mut LeptrisXsdSchema);
     pub fn leptris_xsd_validate(schema: *mut LeptrisXsdSchema, doc: *mut LeptrisDocument) -> c_int;
+    /// Content-model check for one element's child sequence: 1 valid,
+    /// 0 invalid, -1 unknown element declaration. `child_ns` may be
+    /// NULL (all children unqualified).
+    pub fn leptris_xsd_content_valid(
+        schema: *mut LeptrisXsdSchema,
+        element_name: *const c_char,
+        child_names: *const *const c_char,
+        child_ns: *const *const c_char,
+        child_count: usize,
+    ) -> c_int;
     pub fn leptris_xsd_error(schema: *mut LeptrisXsdSchema) -> *const c_char;
     pub fn leptris_xsd_error_count(schema: *mut LeptrisXsdSchema) -> usize;
     pub fn leptris_xsd_error_at(schema: *mut LeptrisXsdSchema, i: usize) -> *const c_char;
