@@ -29,17 +29,23 @@
 //! read only when `allow_local_files` is enabled.
 //!
 //! Unlike moxml-ruby, moxml-rs ships no HTTP client: `no_network` defaults
-//! to `true` (remote schemes are refused) and remote reads with
-//! `no_network(false)` return a typed `UnsupportedScheme` error telling
-//! the host to supply the resource; the resolver never performs network
-//! I/O behind the caller's back.
+//! to `true` (remote schemes are refused) and the resolver never performs
+//! network I/O behind the caller's back. With `no_network(false)` remote
+//! reads are handed to the host-supplied [`Resolver::with_resource_loader`]
+//! hook (returning bytes or a typed [`CatalogError`], panics contained); without
+//! a loader they return a typed `UnsupportedScheme` error telling the host
+//! to supply the resource.
 
+pub mod composition;
 pub mod document;
+pub mod preprocessor;
 pub mod resolver;
 pub mod uri;
 
+pub use composition::{Composition, PreparedXsd};
 pub use document::{CatalogDocument, Entry, EntryKind};
-pub use resolver::Resolver;
+pub use preprocessor::Preprocessor;
+pub use resolver::{Resolver, ResourceLoader};
 pub use uri::URIUtils;
 
 pub use uri::Prefer;

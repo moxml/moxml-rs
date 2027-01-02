@@ -240,8 +240,13 @@ let out = sheet.apply_to_string(&doc)?;
   `compile_file_with_options(path, &options)` compile a stylesheet that
   already declares `xsl:import-schema` with an explicit base URI, a
   `SchemaResolver` callback (receiving `schema-location` and base URI;
-  returning `None` fails the compile with XTSE0215), and the XSD 1.1
-  dialect flag (`CompileOptions::xsd11(true)`).
+  returning `None` fails the compile with XTSE0215), the XSD 1.1
+  dialect flag (`CompileOptions::xsd11(true)`), and an OASIS XML Catalog
+  resolver (`CompileOptions::catalog(&resolver)`) for `xsl:include` /
+  `xsl:import` hrefs (modules are fetched through the resolver or
+  relative to the base URI / file path and inlined before compilation).
+  `Stylesheet::compile_file(path)` resolves relative module hrefs
+  against the file's path.
 - `Stylesheet::is_schema_aware()` reports whether the compiled
   stylesheet imported at least one schema (or declares `xsl:mode
   typed="yes"`); `Stylesheet::into_schema_aware()` converts a compiled

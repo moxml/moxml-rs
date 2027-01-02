@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::catalog::CatalogError;
+
 /// Failure of a parse, build or serialize call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -44,6 +46,11 @@ pub enum Error {
     /// Engine selection or an engine contract check failed (the engine
     /// registry, moxml-rs#106).
     Engine(String),
+    /// OASIS XML Catalogs resolution or resource access failed (the
+    /// catalog-aware parse, XSD or XSLT face).
+    Catalog(CatalogError),
+    /// XInclude processing requested during parse failed.
+    XInclude(String),
 }
 
 impl Error {
@@ -88,7 +95,15 @@ impl fmt::Display for Error {
             Error::RelaxNg(m) => write!(f, "RELAX NG error: {m}"),
             Error::Schematron(m) => write!(f, "Schematron error: {m}"),
             Error::Engine(m) => write!(f, "engine error: {m}"),
+            Error::Catalog(error) => write!(f, "catalog error: {error}"),
+            Error::XInclude(m) => write!(f, "XInclude error: {m}"),
         }
+    }
+}
+
+impl From<CatalogError> for Error {
+    fn from(error: CatalogError) -> Error {
+        Error::Catalog(error)
     }
 }
 

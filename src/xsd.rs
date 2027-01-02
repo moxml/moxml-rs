@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
+use crate::catalog::{Composition, Resolver, URIUtils};
 use crate::document::{line_column, Child, Document, Error, NodeId, ParserPolicy, QName, Result};
 use crate::lexical;
 use crate::wildcard::{Namespace as WildcardNamespace, Wildcard};
@@ -179,6 +180,40 @@ impl Drop for NativeSchema {
     }
 }
 
+/// Compile options for the XSD file/set faces: the schema version
+/// selection and an optional OASIS XML Catalog resolver.
+///
+/// With a catalog resolver, `xs:include` / `xs:import` /
+/// `xs:redefine` / `xs:override` `schemaLocation` references (and the
+/// schema inputs themselves) are resolved through the catalog,
+/// mirroring moxml-ruby's `Context#xsd_file(..., catalog:)` and
+/// `#xsd_set(..., catalog:)`.
+#[derive(Debug, Clone, Default)]
+pub struct CompileOptions {
+    schema_version: SchemaVersion,
+    catalog: Option<Resolver>,
+}
+
+impl CompileOptions {
+    /// Default options: automatic schema version, no catalog.
+    pub fn new() -> CompileOptions {
+        CompileOptions::default()
+    }
+
+    /// Sets the schema version selection.
+    pub fn schema_version(mut self, version: SchemaVersion) -> CompileOptions {
+        self.schema_version = version;
+        self
+    }
+
+    /// Sets the catalog resolver used for schema inputs and
+    /// `schemaLocation` references.
+    pub fn catalog(mut self, resolver: Resolver) -> CompileOptions {
+        self.catalog = Some(resolver);
+        self
+    }
+}
+
 /// A compiled XSD schema.
 #[derive(Debug, Clone)]
 pub struct Schema {
@@ -275,11 +310,63 @@ impl Schema {
         path: P,
         schema_version: SchemaVersion,
     ) -> Result<Schema> {
+        Schema::compile_file_with_options(
+            path,
+            &CompileOptions::new().schema_version(schema_version),
+        )
+    }
+
+    /// Compiles an XSD schema from a file path (or URI) with compile
+    /// options.
+    ///
+    /// With a catalog resolver, the input path/URI and every
+    /// `xs:include` / `xs:import` / `xs:redefine` / `xs:override`
+    /// `schemaLocation` resolve through the catalog; the schema graph
+    /// is prepared in a private temporary directory and compiled from
+    /// the rewritten root. Without a catalog the path is compiled
+    /// directly by the engine, exactly as before.
+    pub fn compile_file_with_options<P: AsRef<Path>>(
+        path: P,
+        options: &CompileOptions,
+    ) -> Result<Schema> {
+        let path_ref = path.as_ref();
+        if let Some(resolver) = &options.catalog {
+            let input = path_ref.to_string_lossy().into_owned();
+            let composition = Composition::new(resolver.clone());
+            let prepared = composition.prepare_xsd(std::slice::from_ref(&input))?;
+            let root_path = prepared.root_paths()[0].clone();
+            let root_source = prepared.root_sources()[0].clone();
+            let schema_path = if path_ref.exists() {
+                Some(path_ref.to_path_buf())
+            } else {
+                URIUtils::to_path(&prepared.root_locations()[0]).map(PathBuf::from)
+            };
+            return Schema::compile_file_prepared(
+                &root_path,
+                Some(&root_source),
+                options.schema_version,
+                schema_path,
+            );
+        }
+        let source = std::fs::read_to_string(path_ref).ok();
+        Schema::compile_file_prepared(
+            path_ref,
+            source.as_deref(),
+            options.schema_version,
+            Some(path_ref.to_path_buf()),
+        )
+    }
+
+    fn compile_file_prepared(
+        path_ref: &Path,
+        structural_source: Option<&str>,
+        schema_version: SchemaVersion,
+        schema_path: Option<PathBuf>,
+    ) -> Result<Schema> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use crate::leptris_ffi as ffi;
             use std::ffi::CString;
-            let path_ref = path.as_ref();
             let path_str = path_ref.to_string_lossy();
             let cs = CString::new(path_str.as_ref())
                 .map_err(|_| Error::InvalidContent("NUL in schema path".into()))?;
@@ -322,9 +409,8 @@ impl Schema {
                 .map(String::from)
                 .unwrap_or(engine_version);
             let declarations = unsafe { ffi::leptris_xsd_declaration_count(ptr) };
-            let structural = std::fs::read_to_string(path_ref)
-                .ok()
-                .and_then(|source| Schema::compile_structural(&source).ok());
+            let structural =
+                structural_source.and_then(|source| Schema::compile_structural(source).ok());
             let mut schema = match structural {
                 Some(mut schema) => {
                     schema.version = version;
@@ -346,16 +432,21 @@ impl Schema {
                     native_declarations: 0,
                 },
             };
-            schema.path = Some(path_ref.to_path_buf());
+            schema.path = schema_path;
             schema.native = Some(Arc::new(NativeSchema { ptr }));
             schema.native_declarations = declarations;
             Ok(schema)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let source = std::fs::read_to_string(path.as_ref())
-                .map_err(|e| Error::InvalidContent(format!("cannot read schema: {e}")))?;
-            Schema::compile_with_version(&source, schema_version)
+            let source = match structural_source {
+                Some(source) => source.to_string(),
+                None => std::fs::read_to_string(path_ref)
+                    .map_err(|e| Error::InvalidContent(format!("cannot read schema: {e}")))?,
+            };
+            let mut schema = Schema::compile_with_version(&source, schema_version)?;
+            schema.path = schema_path;
+            Ok(schema)
         }
     }
 
@@ -371,19 +462,75 @@ impl Schema {
         paths: &[P],
         schema_version: SchemaVersion,
     ) -> Result<Schema> {
+        Schema::compile_set_with_options(
+            paths,
+            &CompileOptions::new().schema_version(schema_version),
+        )
+    }
+
+    /// Compiles a set of schema documents (paths or URIs) into one
+    /// schema with compile options.
+    ///
+    /// With a catalog resolver, every set member and every
+    /// `schemaLocation` reference resolves through the catalog and the
+    /// graph is prepared in a private temporary directory.
+    pub fn compile_set_with_options<P: AsRef<Path>>(
+        paths: &[P],
+        options: &CompileOptions,
+    ) -> Result<Schema> {
         if paths.is_empty() {
             return Err(Error::InvalidContent(
                 "schema set needs at least one path".into(),
             ));
         }
+        if let Some(resolver) = &options.catalog {
+            let inputs: Vec<String> = paths
+                .iter()
+                .map(|path| path.as_ref().to_string_lossy().into_owned())
+                .collect();
+            let composition = Composition::new(resolver.clone());
+            let prepared = composition.prepare_xsd(&inputs)?;
+            let engine_paths: Vec<PathBuf> = prepared.root_paths().to_vec();
+            let root_source = prepared.root_sources()[0].clone();
+            let schema_path = if paths[0].as_ref().exists() {
+                Some(paths[0].as_ref().to_path_buf())
+            } else {
+                URIUtils::to_path(&prepared.root_locations()[0]).map(PathBuf::from)
+            };
+            return Schema::compile_set_prepared(
+                &engine_paths,
+                Some(&root_source),
+                options.schema_version,
+                schema_path,
+            );
+        }
+        let engine_paths: Vec<PathBuf> = paths
+            .iter()
+            .map(|path| path.as_ref().to_path_buf())
+            .collect();
+        let source = std::fs::read_to_string(&engine_paths[0]).ok();
+        Schema::compile_set_prepared(
+            &engine_paths,
+            source.as_deref(),
+            options.schema_version,
+            Some(engine_paths[0].clone()),
+        )
+    }
+
+    fn compile_set_prepared(
+        engine_paths: &[PathBuf],
+        structural_source: Option<&str>,
+        schema_version: SchemaVersion,
+        schema_path: Option<PathBuf>,
+    ) -> Result<Schema> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use crate::leptris_ffi as ffi;
             use std::ffi::CString;
-            let c_paths: Vec<CString> = paths
+            let c_paths: Vec<CString> = engine_paths
                 .iter()
                 .map(|p| {
-                    CString::new(p.as_ref().to_string_lossy().as_ref())
+                    CString::new(p.to_string_lossy().as_ref())
                         .map_err(|_| Error::InvalidContent("NUL in schema path".into()))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -405,11 +552,10 @@ impl Schema {
                     )));
                 }
             }
-            let paths_vec: Vec<PathBuf> = paths.iter().map(|p| p.as_ref().to_path_buf()).collect();
             let findings = crate::xsd_constraints::check_schema(
                 None,
                 None,
-                &paths_vec,
+                engine_paths,
                 schema_version.explicit(),
             );
             if let Some(first) = findings.first() {
@@ -429,9 +575,8 @@ impl Schema {
                 .map(String::from)
                 .unwrap_or(engine_version);
             let declarations = unsafe { ffi::leptris_xsd_declaration_count(ptr) };
-            let structural = std::fs::read_to_string(paths[0].as_ref())
-                .ok()
-                .and_then(|source| Schema::compile_structural(&source).ok());
+            let structural =
+                structural_source.and_then(|source| Schema::compile_structural(source).ok());
             let mut schema = match structural {
                 Some(mut schema) => {
                     schema.version = version;
@@ -453,16 +598,21 @@ impl Schema {
                     native_declarations: 0,
                 },
             };
-            schema.path = Some(paths[0].as_ref().to_path_buf());
+            schema.path = schema_path;
             schema.native = Some(Arc::new(NativeSchema { ptr }));
             schema.native_declarations = declarations;
             Ok(schema)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let source = std::fs::read_to_string(paths[0].as_ref())
-                .map_err(|e| Error::InvalidContent(format!("cannot read schema: {e}")))?;
-            Schema::compile_with_version(&source, schema_version)
+            let source = match structural_source {
+                Some(source) => source.to_string(),
+                None => std::fs::read_to_string(&engine_paths[0])
+                    .map_err(|e| Error::InvalidContent(format!("cannot read schema: {e}")))?,
+            };
+            let mut schema = Schema::compile_with_version(&source, schema_version)?;
+            schema.path = schema_path;
+            Ok(schema)
         }
     }
 

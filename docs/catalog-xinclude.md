@@ -5,10 +5,12 @@ Parity slice for `moxml/moxml-rs#130`: the Rust mirror of moxml-ruby's
 
 | Face | moxml-rs | Notes |
 |---|---|---|
-| OASIS XML Catalogs 1.1 resolver | `moxml::catalog` | full entry set, `group`/`prefer`/`xml:base`, `nextCatalog`, delegates, cache |
+| OASIS XML Catalogs 1.1 resolver | `moxml::catalog` | full entry set, `group`/`prefer`/`xml:base`, `nextCatalog`, delegates, cache, host resource loader |
 | Catalog document model | `moxml::catalog::CatalogDocument` | parsed over the moxml XML document arena; invalid/non-catalog resources ignored (§8) |
-| XInclude 1.0 | `moxml::xinclude` (native) | `parse="xml"|"text"`, `encoding`, `xpointer` (`element()`, `xpointer()`, `xpath()`, `xmlns()`), `xi:fallback`, `xml:base` fixup, namespace fixup, loop detection, catalog integration |
-| Namespace fixup | `moxml::namespace_fixup` | `markup`, `markup_for`, `copy`, `needed_bindings`, `in_scope_bindings` |
+| Catalog composition | `moxml::catalog::Composition` | XSD `include`/`import`/`redefine`/`override` schema graph preparation and XSLT `include`/`import` inlining |
+| External DTD/entity preprocessor | `moxml::catalog::Preprocessor` | folds external subsets into the DOCTYPE, expands external general/parameter entities, keeps remote content isolated from local files |
+| XInclude 1.0 | `moxml::xinclude` (native) | `parse="xml"|"text"`, `encoding`, `xpointer` (`element()`, `xpointer()`, `xpath()`, `xmlns()`), `xi:fallback`, `xml:base` fixup, namespace fixup, loop detection, catalog integration, `ParseConfig` activation |
+| Namespace fixup | `moxml::namespace_fixup` | `markup`, `markup_all`, `markup_for`, `copy`, `needed_bindings`, `in_scope_bindings` |
 
 ## OASIS XML Catalogs 1.1
 
@@ -27,6 +29,17 @@ resolver.resolve_uri("http://example.com/schema.xsd", None);
 resolver.resolve_uri("inc.xsd", Some("http://example.com/base/doc.xml"));
 resolver.read("file:///tmp/doc.dtd");        // honours posture
 resolver.read_local("file:///tmp/doc.dtd");  // local files only
+
+// Host-supplied remote loader (used only with no_network(false)):
+let resolver = Resolver::with_catalogs(["catalog.xml"])
+    .with_no_network(false)
+    .with_resource_loader(|uri| {
+        // return Ok(bytes) for http(s) URIs, or a typed CatalogError
+        Err(moxml::catalog::CatalogError::new(
+            moxml::catalog::CatalogErrorReason::ResourceError,
+            format!("not found: {uri}"),
+        ))
+    });
 ```
 
 * `Resolver::new()` / `Resolver::from_env()` read the whitespace-separated
@@ -56,9 +69,13 @@ resolver.read_local("file:///tmp/doc.dtd");  // local files only
   `with_cache(false)` builds an uncached resolver.
 * Local reads follow `allow_local_files`; remote reads follow `no_network`.
   moxml-rs ships no HTTP client: with `no_network = true` (default) remote
-  reads return `NetworkDisabled`; with `no_network = false` they return
-  `UnsupportedScheme` telling the host to supply the resource. The
-  resolver never performs network I/O behind the caller's back.
+  reads return `NetworkDisabled` and never call a loader; with
+  `no_network = false` remote reads are handed to the host loader supplied
+  through `with_resource_loader`/`ResourceLoader` (bytes or a typed
+  `CatalogError`; a panic is contained as `ResourceError`). Without a
+  loader, `no_network = false` reads return `UnsupportedScheme` telling the
+  host to supply the resource. The resolver never performs network I/O
+  behind the caller's back.
 * `with_policy(Some(&ParserPolicy))` applies the untrusted-document posture:
   catalogs disabled, local files and network refused.
 * Errors are `CatalogError { reason, uri, message }` with reason codes
@@ -70,6 +87,77 @@ resolver.read_local("file:///tmp/doc.dtd");  // local files only
 `unwrap_publicid_urn`, `resolve`, `path_to_file_uri`, `file_uri_to_path`,
 `to_path`, `canonical_location`, `normalize_location`, `base_uri_for`,
 `relative_reference`, `same_location`.
+
+## Catalog integration (XSD, XSLT, external DTD/entities)
+
+The resolver is wired into the schema, stylesheet and external-reference
+faces (mirroring moxml-ruby's `Context#parse(..., catalog:)`,
+`#xsd_file(..., catalog:)`, `#xsd_set(..., catalog:)`,
+`#xslt(..., catalog:)` and `#xslt_file(..., catalog:)`). Safe parser
+defaults are preserved: catalogs are opt-in, `DOCTYPE` stays rejected by
+default, and the untrusted-document profile keeps catalogs and XInclude
+inert.
+
+```rust
+use moxml::catalog::Resolver;
+use moxml::document::{Document, ParseConfig};
+use moxml::xsd::{CompileOptions as XsdOptions, Schema};
+use moxml::xslt::{CompileOptions as XsltOptions, Stylesheet};
+
+// External DTD subset and external entities through the catalog:
+let config = ParseConfig {
+    allow_doctype: true,
+    catalog: Some(Resolver::with_catalogs(["catalog.xml"])),
+    ..ParseConfig::default()
+};
+let doc = Document::parse_with_config(
+    b"<!DOCTYPE r SYSTEM \"urn:test:dtd\"><r>&ext;</r>", &config)?;
+
+// XSD include/import/redefine/override through the catalog:
+let xsd = Schema::compile_file_with_options(
+    "main.xsd",
+    &XsdOptions::new().catalog(Resolver::with_catalogs(["catalog.xml"])),
+)?;
+let set = Schema::compile_set_with_options(
+    &["a.xsd", "b.xsd"],
+    &XsdOptions::new().catalog(Resolver::with_catalogs(["catalog.xml"])),
+)?;
+
+// XSLT include/import through the catalog (or relative to a base URI):
+let resolver = Resolver::with_catalogs(["catalog.xml"]);
+let sheet = Stylesheet::compile_file_with_options(
+    "style.xsl",
+    &XsltOptions::new().catalog(&resolver),
+)?;
+```
+
+* `ParseConfig` gains `catalog`, `resolve_external` (`Option<bool>`:
+  `None` resolves when `catalog` is set; `Some(true)` resolves through an
+  empty resolver against `base_uri`), `xinclude` and `untrusted_profile`.
+  External resolution runs only when `allow_doctype` is true and the
+  profile is not in force; the untrusted profile skips it and leaves
+  XInclude inert.
+* External DTD/entity resolution mirrors `Moxml::Catalog::Preprocessor`:
+  the external subset named by `DOCTYPE PUBLIC`/`SYSTEM` is resolved
+  through the catalog (or the document base URI), read through the
+  resolver, and its general entity declarations are folded into the
+  internal subset; external general entities are spliced with loop and
+  size bounds; parameter entities (including external modules and
+  conditional sections) expand with the same guards. Remote content is
+  tracked separately so a network-fetched DTD can never route a later
+  read to a local file (`LocalFileDisabled`). Errors surface as
+  `Error::Catalog(CatalogError)` with reasons `unresolved_dtd`,
+  `network_disabled`, `local_file_disabled`, `resource_error`, etc.
+* XSD compilation prepares the schema graph (`xs:include`, `xs:import`,
+  `xs:redefine`, `xs:override`) in a private temporary directory with
+  `schemaLocation` rewritten to sibling names, then compiles from the
+  rewritten root; unresolved schema inputs fail with `Error::Catalog`.
+* XSLT compilation resolves `xsl:include` / `xsl:import` through the
+  catalog (or against the stylesheet base URI) and inlines the modules in
+  document order with namespace fixup; failures are `Error::Xslt`
+  (`cannot resolve`, `stylesheet inclusion loop`, ...).
+* `Resolver` is `PartialEq`/`Eq` (loader identity by pointer) so
+  `ParseConfig` keeps its derived equality.
 
 ## XInclude 1.0
 
@@ -91,8 +179,12 @@ xinclude::process_with_options(
 ```
 
 Processing is opt-in: calling `xinclude::process` /
-`process_with_options` is the activation; nothing is resolved or fetched
-otherwise.
+`process_with_options` is the activation, or setting `xinclude: true` on
+`ParseConfig` (which runs `process_with_options` after parse with the
+config's `catalog` resolver and `base_uri`). Nothing is resolved or
+fetched otherwise, and XInclude stays inert under
+`ParseConfig::untrusted_profile` (which `ParseConfig::from_policy` sets)
+or when a policy-disabled resolver is supplied.
 
 * `parse="xml"` (default): the resource (or XPointer selection) is parsed,
   recursively processed for nested `xi:include`, and merged into the tree.
