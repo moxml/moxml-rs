@@ -1,8 +1,10 @@
 #![cfg(feature = "crypto")]
 
 //! XML Encryption 1.1 model/parser/serializer and RSA key transport
-//! (RSA-OAEP, RSAES-PKCS1-v1_5) parity tests. AES/ECDH/ML-KEM arms are
-//! recorded as blocked on owner-gated dependencies (#137).
+//! (RSA-OAEP, RSAES-PKCS1-v1_5) parity tests. Content ciphers, AES
+//! KeyWrap, CipherReference, element in-place encryption, ECDH-ES and
+//! ML-KEM are covered by `xml_encryption_ciphers.rs` and
+//! `xml_encryption_ecdh_mlkem.rs`.
 
 use moxml::document::Document;
 use moxml::encryption::{
@@ -11,16 +13,17 @@ use moxml::encryption::{
     wrap_key, AgreementMethod, CipherReference, ConcatKdfParams, EncryptedData, EncryptedKey,
     EncryptedType, EncryptionError, EncryptionMethod, KeyDerivationMethod, KeyInfo, ReferenceList,
     AES128_GCM_URI, AES256_CBC_URI, AES256_GCM_URI, CONCAT_KDF_URI, DSIG_NS, ECDH_ES_URI,
-    ENC_ELEMENT_TYPE, KW_AES256_URI, MGF1_SHA1_URI, MGF1_SHA256_URI, ML_KEM_768_URI,
-    RSA_OAEP_MGF1P_URI, RSA_OAEP_URI, RSA_PKCS1_URI, SHA256_URI, SHA3_256_URI,
+    ENC_ELEMENT_TYPE, MGF1_SHA1_URI, MGF1_SHA256_URI, ML_KEM_768_URI, RSA_OAEP_MGF1P_URI,
+    RSA_OAEP_URI, RSA_PKCS1_URI, SHA256_URI, SHA3_256_URI,
 };
 use moxml::signature::{Key, KeyValue, RsaKeyValue};
+use rand::SeedableRng;
 use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
 
-// rand 0.8's ThreadRng bridged onto rand_core 0.10's TryCryptoRng.
-struct ThreadRng10(rand::rngs::ThreadRng);
+// rand 0.8 RNGs bridged onto rand_core 0.10's TryCryptoRng.
+struct ThreadRng10<T: rand::RngCore>(T);
 
-impl rsa::rand_core::TryRng for ThreadRng10 {
+impl<T: rand::RngCore> rsa::rand_core::TryRng for ThreadRng10<T> {
     type Error = core::convert::Infallible;
 
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
@@ -37,7 +40,7 @@ impl rsa::rand_core::TryRng for ThreadRng10 {
     }
 }
 
-impl rsa::rand_core::TryCryptoRng for ThreadRng10 {}
+impl<T: rand::RngCore> rsa::rand_core::TryCryptoRng for ThreadRng10<T> {}
 
 fn rsa_keypair() -> (Key, Key) {
     let mut rng = ThreadRng10(rand::thread_rng());
@@ -328,14 +331,17 @@ fn rsa_oaep_sha256_and_label_round_trip() {
         .with_digest_method(SHA256_URI)
         .with_mgf_algorithm(MGF1_SHA256_URI)
         .with_oaep_params(b"label");
-    // custom label/MGF needs a caller RNG (no RNG dependency in the crate)
-    let err = wrap_key(&cek, &method, &public).unwrap_err();
-    assert!(
-        matches!(err, EncryptionError::Unsupported(ref m) if m.contains("wrap_key_with_rng")),
-        "{err}"
-    );
+    // labels and digest/MGF mismatches work through both the OS RNG
+    // convenience path and the caller-RNG path
+    let wrapped = wrap_key(&cek, &method, &public).unwrap();
+    assert_eq!(unwrap_key(&wrapped, &method, &private).unwrap(), cek);
     let mut rng = ThreadRng10(rand::thread_rng());
     let model = encrypt_key_with_rng(&cek, &method, &public, &mut rng).unwrap();
+    let mut rng = ThreadRng10(rand::rngs::StdRng::seed_from_u64(11));
+    let first = encrypt_key_with_rng(&cek, &method, &public, &mut rng).unwrap();
+    let mut rng = ThreadRng10(rand::rngs::StdRng::seed_from_u64(11));
+    let second = encrypt_key_with_rng(&cek, &method, &public, &mut rng).unwrap();
+    assert_eq!(first, second, "seeded RNG must be deterministic");
     let xml = to_xml_key(&model).unwrap();
     assert!(xml.contains("<ds:DigestMethod"), "{xml}");
     assert!(xml.contains("<xenc11:MGF"), "{xml}");
@@ -371,8 +377,8 @@ fn rsa_oaep_default_digest_mismatch_and_sha3_round_trip() {
     let cek = vec![0x5au8; 32];
     // rsa-oaep with digest SHA3-256 and default MGF1-SHA1 (no label)
     let method = EncryptionMethod::new(RSA_OAEP_URI).with_digest_method(SHA3_256_URI);
-    let err = wrap_key(&cek, &method, &public).unwrap_err();
-    assert!(matches!(err, EncryptionError::Unsupported(_)), "{err}");
+    let wrapped = wrap_key(&cek, &method, &public).unwrap();
+    assert_eq!(unwrap_key(&wrapped, &method, &private).unwrap(), cek);
     let mut rng = ThreadRng10(rand::thread_rng());
     let wrapped = encrypt_key_with_rng(&cek, &method, &public, &mut rng).unwrap();
     assert_eq!(
@@ -439,29 +445,41 @@ fn rsa_pkcs1_v1_5_key_transport_round_trip() {
 }
 
 #[test]
-fn blocked_algorithm_arms_report_unsupported() {
+fn wrap_key_rejects_non_key_transport_algorithms() {
     let (private, public) = rsa_keypair();
     for uri in [AES256_GCM_URI, AES256_CBC_URI] {
         let method = EncryptionMethod::new(uri);
         let err = wrap_key(&[0u8; 32], &method, &public).unwrap_err();
         assert!(
-            matches!(err, EncryptionError::Unsupported(ref m) if m.contains("#137")),
+            matches!(err, EncryptionError::UnknownAlgorithm { ref category, .. } if category == "key_transport"),
             "{uri}: {err}"
         );
         let err = unwrap_key(&[0u8; 32], &method, &private).unwrap_err();
         assert!(
-            matches!(err, EncryptionError::Unsupported(ref m) if m.contains("#137")),
+            matches!(err, EncryptionError::UnknownAlgorithm { ref category, .. } if category == "key_transport"),
             "{uri}: {err}"
         );
     }
-    for uri in [ECDH_ES_URI, KW_AES256_URI, ML_KEM_768_URI] {
-        let method = EncryptionMethod::new(uri);
-        let err = wrap_key(&[0u8; 32], &method, &public).unwrap_err();
-        assert!(
-            matches!(err, EncryptionError::Unsupported(ref m) if m.contains("#137")),
-            "{uri}: {err}"
-        );
-    }
+    // ECDH-ES is a key agreement, not a bare key wrap
+    let method = EncryptionMethod::new(ECDH_ES_URI);
+    let err = wrap_key(&[0u8; 32], &method, &public).unwrap_err();
+    assert!(
+        matches!(err, EncryptionError::Encryption(ref m) if m.contains("key agreement")),
+        "{err}"
+    );
+    // ML-KEM is a direct key transport: wrap_key refuses, unwrap_key
+    // decapsulates with an ML-KEM key
+    let method = EncryptionMethod::new(ML_KEM_768_URI);
+    let err = wrap_key(&[0u8; 32], &method, &public).unwrap_err();
+    assert!(
+        matches!(err, EncryptionError::Encryption(ref m) if m.contains("ML-KEM")),
+        "{err}"
+    );
+    let err = unwrap_key(&[0u8; 32], &method, &private).unwrap_err();
+    assert!(
+        matches!(err, EncryptionError::Key(ref m) if m.contains("ML-KEM-768")),
+        "{err}"
+    );
     let method = EncryptionMethod::new("urn:example:unknown-transport");
     let err = wrap_key(&[0u8; 32], &method, &public).unwrap_err();
     assert!(

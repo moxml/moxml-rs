@@ -1,6 +1,22 @@
-//! XML Encryption 1.1 key transport algorithms over the existing `rsa`
-//! 0.10 dependency (RSA-OAEP and RSAES-PKCS1-v1_5). AES/ECDH/ML-KEM
-//! arms report a typed unsupported error (owner-gated dependencies).
+//! XML Encryption 1.1 algorithm implementations.
+//!
+//! * RSA key transport (RSAES-OAEP, RSAES-PKCS1-v1_5) over `rsa` 0.10;
+//! * AES-GCM and AES-CBC content ciphers ([`aes_gcm`], [`aes_cbc`]);
+//! * AES KeyWrap (RFC 3394) ([`aes_key_wrap`]);
+//! * ECDH-ES key agreement ([`ecdh_es`]) with ConcatKDF ([`concat_kdf`]);
+//! * direct ML-KEM key transport ([`ml_kem`]).
+//!
+//! The top-level `wrap_key` / `unwrap_key` helpers cover the raw key
+//! transport/wrap operations; content encryption lives in
+//! [`encrypt_content`] / [`decrypt_content`] and the `EncryptedData`
+//! facade in the parent module.
+
+pub mod aes_cbc;
+pub mod aes_gcm;
+pub mod aes_key_wrap;
+pub mod concat_kdf;
+pub mod ecdh_es;
+pub mod ml_kem;
 
 use rsa::oaep::{DecryptingKey, EncryptingKey};
 use rsa::rand_core::{TryCryptoRng, TryRng};
@@ -11,12 +27,13 @@ use rsa::{PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
 use crate::signature::Key;
 
 use super::model::EncryptionMethod;
+use super::rng::OsRng;
 use super::{
-    blocked_algorithm_error, is_blocked_algorithm_uri, is_content_cipher_uri, EncryptionError,
-    EncryptionResult, CONCAT_KDF_URI, ECDH_ES_URI, KW_AES128_URI, KW_AES192_URI, KW_AES256_URI,
-    MGF1_SHA1_URI, MGF1_SHA224_URI, MGF1_SHA256_URI, MGF1_SHA384_URI, MGF1_SHA512_URI,
-    RSA_OAEP_MGF1P_URI, RSA_OAEP_URI, RSA_PKCS1_URI, SHA1_URI, SHA224_URI, SHA256_URI, SHA384_URI,
-    SHA3_256_URI, SHA3_512_URI, SHA512_URI,
+    EncryptionError, EncryptionResult, CONCAT_KDF_URI, ECDH_ES_URI, KW_AES128_URI, KW_AES192_URI,
+    KW_AES256_URI, MGF1_SHA1_URI, MGF1_SHA224_URI, MGF1_SHA256_URI, MGF1_SHA384_URI,
+    MGF1_SHA512_URI, ML_KEM_1024_URI, ML_KEM_512_URI, ML_KEM_768_URI, RSA_OAEP_MGF1P_URI,
+    RSA_OAEP_URI, RSA_PKCS1_URI, SHA1_URI, SHA224_URI, SHA256_URI, SHA384_URI, SHA3_256_URI,
+    SHA3_512_URI, SHA512_URI,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,17 +134,6 @@ fn rsa_private<'a>(key: &'a Key, algorithm: &str) -> EncryptionResult<&'a RsaPri
     })
 }
 
-/// OS-RNG OAEP encrypt path (same digest for label and MGF1, empty
-/// label): `rsa::PublicKey::oaep_encrypt` uses the OS RNG internally.
-fn oaep_encrypt_os<D>(public: &RsaPublicKey, data: &[u8]) -> EncryptionResult<Vec<u8>>
-where
-    D: Digest + FixedOutputReset,
-{
-    public
-        .oaep_encrypt::<D>(data)
-        .map_err(|err| EncryptionError::Encryption(format!("RSA-OAEP encryption failed: {err}")))
-}
-
 #[derive(Debug)]
 struct RngError(String);
 
@@ -186,17 +192,6 @@ where
         .map_err(|err| EncryptionError::Encryption(format!("RSA-OAEP encryption failed: {err}")))
 }
 
-fn same_hash(digest: DigestKind, mgf: MgfKind) -> bool {
-    matches!(
-        (digest, mgf),
-        (DigestKind::Sha1, MgfKind::Sha1)
-            | (DigestKind::Sha224, MgfKind::Sha224)
-            | (DigestKind::Sha256, MgfKind::Sha256)
-            | (DigestKind::Sha384, MgfKind::Sha384)
-            | (DigestKind::Sha512, MgfKind::Sha512)
-    )
-}
-
 fn oaep_decrypt<D, M>(
     private: &RsaPrivateKey,
     label: Option<&[u8]>,
@@ -243,66 +238,33 @@ macro_rules! with_pair {
     };
 }
 
-macro_rules! with_digest {
-    ($digest:expr, $call:ident, $($arg:expr),*) => {
-        match $digest {
-            DigestKind::Sha1 => $call::<rsa_sha1::Sha1>($($arg),*),
-            DigestKind::Sha224 => $call::<rsa::sha2::Sha224>($($arg),*),
-            DigestKind::Sha256 => $call::<rsa::sha2::Sha256>($($arg),*),
-            DigestKind::Sha384 => $call::<rsa::sha2::Sha384>($($arg),*),
-            DigestKind::Sha512 => $call::<rsa::sha2::Sha512>($($arg),*),
-            DigestKind::Sha3_256 => $call::<sha3::Sha3_256>($($arg),*),
-            DigestKind::Sha3_512 => $call::<sha3::Sha3_512>($($arg),*),
-        }
-    };
-}
-
-fn transport_unsupported(algorithm: &str) -> Option<EncryptionError> {
-    if is_content_cipher_uri(algorithm) || is_blocked_algorithm_uri(algorithm) {
-        Some(blocked_algorithm_error(algorithm, "key_transport"))
-    } else {
-        None
+fn describe_key(key: &Key) -> &'static str {
+    match key {
+        Key::Hmac(_) => "raw symmetric key",
+        Key::Rsa { .. } => "RSA key",
+        Key::Ecdsa(_) => "EC key",
+        Key::Dsa { .. } => "DSA key",
+        Key::Pq { .. } => "post-quantum signature key",
+        Key::MlKem { .. } => "ML-KEM key",
     }
 }
 
-/// Wraps `content_key` with the key transport algorithm described by
-/// `method`.
+/// Wraps `content_key` with the key transport or key wrap algorithm
+/// described by `method`, drawing randomness from the OS RNG.
+///
+/// * RSA-OAEP / RSAES-PKCS1-v1_5 wrap with an RSA key (every digest,
+///   MGF1 and label combination is available);
+/// * AES KeyWrap wraps with a raw symmetric KEK carried in
+///   [`Key::Hmac`];
+/// * ML-KEM is a direct key transport (`wrap_key` returns an error;
+///   use [`super::encrypt`] / [`super::encrypt_key_with_options`]).
 pub fn wrap_key(
     content_key: &[u8],
     method: &EncryptionMethod,
     key: &Key,
 ) -> EncryptionResult<Vec<u8>> {
-    match method.algorithm.as_str() {
-        RSA_PKCS1_URI => {
-            let public = rsa_public(key, "RSA-PKCS1")?;
-            public.pkcs1v15_encrypt(content_key).map_err(|err| {
-                EncryptionError::Encryption(format!("RSA-PKCS1 encryption failed: {err}"))
-            })
-        }
-        RSA_OAEP_MGF1P_URI | RSA_OAEP_URI => {
-            let public = rsa_public(key, "RSA-OAEP")?;
-            let resolved = resolve_oaep(method)?;
-            if resolved.label.is_none() && same_hash(resolved.digest, resolved.mgf) {
-                with_digest!(resolved.digest, oaep_encrypt_os, public, content_key)
-            } else {
-                Err(EncryptionError::Unsupported(
-                    "RSA-OAEP with a label or a digest/MGF1 mismatch requires the \
-                     caller-supplied RNG API (wrap_key_with_rng / encrypt_key_with_rng)"
-                        .into(),
-                ))
-            }
-        }
-        algorithm => {
-            if let Some(error) = transport_unsupported(algorithm) {
-                Err(error)
-            } else {
-                Err(EncryptionError::UnknownAlgorithm {
-                    category: "key_transport".into(),
-                    uri: algorithm.to_string(),
-                })
-            }
-        }
-    }
+    let mut rng = OsRng;
+    wrap_key_with_rng(content_key, method, key, &mut rng)
 }
 
 /// [`wrap_key`] with a caller-supplied RNG.
@@ -339,21 +301,40 @@ pub fn wrap_key_with_rng<R: TryCryptoRng + ?Sized>(
                 &mut adapter
             )
         }
-        algorithm => {
-            if let Some(error) = transport_unsupported(algorithm) {
-                Err(error)
-            } else {
-                Err(EncryptionError::UnknownAlgorithm {
-                    category: "key_transport".into(),
-                    uri: algorithm.to_string(),
-                })
-            }
+        KW_AES128_URI | KW_AES192_URI | KW_AES256_URI => {
+            let Key::Hmac(kek) = key else {
+                return Err(EncryptionError::Key(format!(
+                    "{} requires a raw symmetric KEK (Key::hmac(kek)), got {}",
+                    method.algorithm,
+                    describe_key(key)
+                )));
+            };
+            aes_key_wrap::wrap(&method.algorithm, content_key, kek)
         }
+        ML_KEM_512_URI | ML_KEM_768_URI | ML_KEM_1024_URI => Err(EncryptionError::Encryption(
+            "ML-KEM uses direct key transport: the shared secret is the content encryption \
+             key; use encrypt / EncryptOptions with an ML-KEM key"
+                .into(),
+        )),
+        ECDH_ES_URI | CONCAT_KDF_URI => Err(EncryptionError::Encryption(format!(
+            "{} is a key agreement algorithm and needs an AgreementMethod; \
+             use encrypt_key or encrypt with an EC key",
+            method.algorithm
+        ))),
+        algorithm => Err(EncryptionError::UnknownAlgorithm {
+            category: "key_transport".into(),
+            uri: algorithm.to_string(),
+        }),
     }
 }
 
-/// Unwraps a wrapped content key with the key transport algorithm
-/// described by `method`.
+/// Unwraps a wrapped content key with the key transport or key wrap
+/// algorithm described by `method`.
+///
+/// * RSA-OAEP / RSAES-PKCS1-v1_5 unwrap with an RSA private key;
+/// * AES KeyWrap unwraps with a raw symmetric KEK in [`Key::Hmac`];
+/// * ML-KEM decapsulates with an ML-KEM private key and returns the
+///   32-byte shared secret (the CEK for direct ML-KEM transport).
 pub fn unwrap_key(
     ciphertext: &[u8],
     method: &EncryptionMethod,
@@ -378,24 +359,84 @@ pub fn unwrap_key(
                 ciphertext
             )
         }
-        algorithm => {
-            if let Some(error) = transport_unsupported(algorithm) {
-                Err(error)
-            } else if is_ecdh_or_wrap_or_mlkem(algorithm) {
-                Err(blocked_algorithm_error(algorithm, "key_transport"))
-            } else {
-                Err(EncryptionError::UnknownAlgorithm {
-                    category: "key_transport".into(),
-                    uri: algorithm.to_string(),
-                })
-            }
+        KW_AES128_URI | KW_AES192_URI | KW_AES256_URI => {
+            let Key::Hmac(kek) = key else {
+                return Err(EncryptionError::Key(format!(
+                    "{} requires a raw symmetric KEK (Key::hmac(kek)), got {}",
+                    method.algorithm,
+                    describe_key(key)
+                )));
+            };
+            aes_key_wrap::unwrap(&method.algorithm, ciphertext, kek)
         }
+        ML_KEM_512_URI | ML_KEM_768_URI | ML_KEM_1024_URI => {
+            ml_kem::decapsulate(&method.algorithm, ciphertext, key)
+        }
+        ECDH_ES_URI | CONCAT_KDF_URI => Err(EncryptionError::Decryption(format!(
+            "{} is a key agreement algorithm and needs an AgreementMethod; \
+             use decrypt_key or decrypt with an EC key",
+            method.algorithm
+        ))),
+        algorithm => Err(EncryptionError::UnknownAlgorithm {
+            category: "key_transport".into(),
+            uri: algorithm.to_string(),
+        }),
     }
 }
 
-fn is_ecdh_or_wrap_or_mlkem(algorithm: &str) -> bool {
-    matches!(
-        algorithm,
-        ECDH_ES_URI | CONCAT_KDF_URI | KW_AES128_URI | KW_AES192_URI | KW_AES256_URI
-    ) || algorithm.starts_with("http://www.w3.org/2026/08/xmldsig-more#ml-kem-")
+/// Key size in bytes implied by a content cipher URI (AES-GCM or
+/// AES-CBC).
+pub fn content_key_bytes(uri: &str) -> Option<usize> {
+    aes_gcm::key_bytes(uri).or_else(|| aes_cbc::key_bytes(uri))
+}
+
+/// Default AES KeyWrap URI for a content key of `key_bytes` bytes.
+pub fn default_key_wrap_uri(key_bytes: usize) -> Option<&'static str> {
+    match key_bytes {
+        16 => Some(KW_AES128_URI),
+        24 => Some(KW_AES192_URI),
+        32 => Some(KW_AES256_URI),
+        _ => None,
+    }
+}
+
+/// Encrypts `plaintext` with a content cipher URI, drawing randomness
+/// from the OS RNG.
+pub fn encrypt_content(uri: &str, plaintext: &[u8], key: &[u8]) -> EncryptionResult<Vec<u8>> {
+    let mut rng = OsRng;
+    encrypt_content_with_rng(uri, plaintext, key, &mut rng)
+}
+
+/// Encrypts `plaintext` with a content cipher URI, drawing randomness
+/// from `rng`.
+pub fn encrypt_content_with_rng<R: TryCryptoRng + ?Sized>(
+    uri: &str,
+    plaintext: &[u8],
+    key: &[u8],
+    rng: &mut R,
+) -> EncryptionResult<Vec<u8>> {
+    if aes_gcm::key_bytes(uri).is_some() {
+        aes_gcm::encrypt_with_rng(uri, plaintext, key, rng)
+    } else if aes_cbc::key_bytes(uri).is_some() {
+        aes_cbc::encrypt_with_rng(uri, plaintext, key, rng)
+    } else {
+        Err(EncryptionError::UnknownAlgorithm {
+            category: "content_cipher".into(),
+            uri: uri.to_string(),
+        })
+    }
+}
+
+/// Decrypts `ciphertext` with a content cipher URI.
+pub fn decrypt_content(uri: &str, ciphertext: &[u8], key: &[u8]) -> EncryptionResult<Vec<u8>> {
+    if aes_gcm::key_bytes(uri).is_some() {
+        aes_gcm::decrypt(uri, ciphertext, key)
+    } else if aes_cbc::key_bytes(uri).is_some() {
+        aes_cbc::decrypt(uri, ciphertext, key)
+    } else {
+        Err(EncryptionError::UnknownAlgorithm {
+            category: "content_cipher".into(),
+            uri: uri.to_string(),
+        })
+    }
 }

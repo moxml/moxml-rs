@@ -31,6 +31,11 @@ crypto = [
     "dep:rsa-sha1",
     "dep:sha1",
     "dep:sha3",
+    "dep:aes",
+    "dep:aes-gcm",
+    "dep:cbc",
+    "dep:getrandom",
+    "dep:ml-kem",
     "dep:ml-dsa",
     "dep:slh-dsa",
 ]
@@ -52,10 +57,16 @@ sha2 = { version = "0.10", features = ["oid"] }
 base64 = { version = "0.22", optional = true }
 dsa = { version = "0.6", optional = true }
 hmac = { version = "0.12", optional = true }
-p256 = { version = "0.13", features = ["ecdsa", "digest", "pem"], optional = true }
-p384 = { version = "0.13", features = ["ecdsa", "digest", "pem"], optional = true }
-p521 = { version = "0.13", features = ["ecdsa", "digest", "pem"], optional = true }
+p256 = { version = "0.13", features = ["ecdsa", "digest", "pem", "ecdh"], optional = true }
+p384 = { version = "0.13", features = ["ecdsa", "digest", "pem", "ecdh"], optional = true }
+p521 = { version = "0.13", features = ["ecdsa", "digest", "pem", "ecdh"], optional = true }
 rsa = { version = "0.10", features = ["pkcs1v15"], optional = true }
+# XML Encryption 1.1 content ciphers, key wrap, ECDH-ES and ML-KEM (#137)
+aes = { version = "0.9.2", optional = true }
+aes-gcm = { version = "0.11", optional = true }
+cbc = { version = "0.2", optional = true }
+getrandom = { version = "0.4", optional = true }
+ml-kem = { version = "0.3.3", features = ["pkcs8"], optional = true }
 rsa-sha1 = { package = "sha1", version = "0.11", features = ["oid"], optional = true }
 sha1 = { version = "0.10", features = ["oid"], optional = true }
 sha3 = { version = "0.11", optional = true }

@@ -345,15 +345,20 @@ network access is performed. `RenewedDigestsV2` is emitted in the XAdES
 ## XML Encryption and XAdES in moxml-rs (status)
 
 moxml-rs implements XML Signature (classical + PQ), XAdES baseline
-profiles + `RenewedDigestsV2` (moxml/moxml-rs#138, above), and, since
-moxml/moxml-rs#142, the XML Encryption 1.1 model/parser/serializer plus
-RSA-OAEP/RSAES-PKCS1-v1_5 key transport over the existing `rsa` 0.10
-dependency (see `docs/encryption.md`). The earlier explicit unsupported
-decision (moxml/moxml-rs#96) is superseded by the moxml/moxml-rs#130
-parity directive: the remaining XML Encryption 1.1 arms (AES-GCM/CBC
-content ciphers, AES KeyWrap, ECDH-ES, ML-KEM, content encrypt/decrypt)
-are blocked on owner approval for dependency additions
-(moxml/moxml-rs#137). Python inherits the moxml-rs signature layer and
+profiles + `RenewedDigestsV2` (moxml/moxml-rs#138, above), and XML
+Encryption 1.1 (model/parser/serializer from moxml/moxml-rs#142 plus the
+completion in moxml/moxml-rs#137 / PR #161; see `docs/encryption.md`):
+AES-GCM/CBC content ciphers, RSA-OAEP/RSAES-PKCS1-v1_5 key transport,
+AES KeyWrap, ECDH-ES + ConcatKDF over P-256/P-384/P-521, direct ML-KEM
+key transport, caller-resolved `CipherReference` and in-place element
+encrypt/decrypt. The earlier explicit unsupported decision
+(moxml/moxml-rs#96) is superseded by the moxml/moxml-rs#130 parity
+directive, and the owner-approved dependency additions (`aes`,
+`aes-gcm`, `cbc`, `ml-kem`, `ecdh` feature on `p256`/`p384`/`p521`,
+`getrandom`) landed for #137. XML Signature, XAdES and XML Encryption
+are behind the non-default `crypto` Cargo feature (`--features crypto`,
+MSRV 1.87); default builds omit these modules and report
+`signature: false`. Python inherits the moxml-rs signature layer and
 TypeScript reports `signature: false` in the generated capability
 matrix; MCP reports `features.xades: true` when built with the `crypto`
 feature.
@@ -378,6 +383,15 @@ feature.
   `tests/fixtures/xades/ruby-{b-b,b-lt,b-lta}.xml` documents produced by
   moxml-ruby's `Moxml::Signature::XAdES` (including OpenSSL-generated RFC
   3161 tokens) with the supplied Ruby TSA certificate.
+- `tests/xml_encryption.rs` (11), `tests/xml_encryption_ciphers.rs` (16),
+  `tests/xml_encryption_ecdh_mlkem.rs` (10) and
+  `tests/xml_encryption_interop.rs` (3) — XML Encryption 1.1 model,
+  parser, serializer, AES-GCM/CBC (NIST vectors), RFC 3394 AES KeyWrap,
+  ConcatKDF, RSA-OAEP/PKCS1v1.5, ECDH-ES P-256/P-384/P-521, direct
+  ML-KEM (OR13 vectors and all six OR13 ML-KEM XML fixtures),
+  CipherReference safety, in-place element encrypt/decrypt and
+  moxml-ruby-generated interop fixtures. See `docs/encryption.md`.
+
 - `tests/xades_renewal.rs` — 8 tests mirroring
   `spec/moxml/signature/xades_renewal_spec.rb`: renewal without
   invalidating the signature, XML 1.4.1 round trip, changed detached

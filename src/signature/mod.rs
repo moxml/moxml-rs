@@ -83,6 +83,8 @@ pub type SignatureResult<T> = std::result::Result<T, SignatureError>;
 
 // Crypto implementation follows in crypto.rs; sign/verify in this file.
 mod crypto;
+
+pub(crate) use crypto::extract_key_from_key_info;
 mod verify;
 
 pub use verify::{

@@ -27,26 +27,50 @@ pub fn serialize_data(model: &EncryptedData) -> EncryptionResult<Document> {
 pub fn serialize_key(model: &EncryptedKey) -> EncryptionResult<Document> {
     let mut document = Document::with_root(enc("EncryptedKey"))?;
     let root = document.root();
+    populate_encrypted_key(&mut document, root, model)?;
+    Ok(document)
+}
+
+/// Builds a detached `enc:EncryptedData` element for `model` inside an
+/// existing document (used by in-place element encryption and by
+/// callers embedding an `EncryptedData` into a larger document).
+pub fn build_data_element(
+    document: &mut Document,
+    model: &EncryptedData,
+) -> EncryptionResult<NodeId> {
+    let element = document.create_element(enc("EncryptedData"))?;
+    populate_encrypted_type(document, element, &model.base)?;
+    Ok(element)
+}
+
+/// Builds a detached `enc:EncryptedKey` element for `model` inside an
+/// existing document.
+pub fn build_key_element(
+    document: &mut Document,
+    model: &EncryptedKey,
+) -> EncryptionResult<NodeId> {
+    let element = document.create_element(enc("EncryptedKey"))?;
+    populate_encrypted_key(document, element, model)?;
+    Ok(element)
+}
+
+fn populate_encrypted_key(
+    document: &mut Document,
+    element: NodeId,
+    model: &EncryptedKey,
+) -> EncryptionResult<()> {
     if let Some(recipient) = &model.recipient {
-        set_attr(&mut document, root, "Recipient", recipient)?;
+        set_attr(document, element, "Recipient", recipient)?;
     }
-    populate_encrypted_type(&mut document, root, &model.base)?;
+    populate_encrypted_type(document, element, &model.base)?;
     if let Some(reference_list) = &model.reference_list {
-        let list = append_enc(&mut document, root, "ReferenceList")?;
-        for uri in &reference_list.data_references {
-            let reference = append_enc(&mut document, list, "DataReference")?;
-            set_attr(&mut document, reference, "URI", uri)?;
-        }
-        for uri in &reference_list.key_references {
-            let reference = append_enc(&mut document, list, "KeyReference")?;
-            set_attr(&mut document, reference, "URI", uri)?;
-        }
+        build_reference_list(document, element, reference_list)?;
     }
     if let Some(carried) = &model.carried_key_name {
-        let element = append_enc(&mut document, root, "CarriedKeyName")?;
-        append_text(&mut document, element, carried)?;
+        let carried_el = append_enc(document, element, "CarriedKeyName")?;
+        append_text(document, carried_el, carried)?;
     }
-    Ok(document)
+    Ok(())
 }
 
 /// Serializes an `EncryptedData` model and returns its XML text.
@@ -263,17 +287,7 @@ fn build_encrypted_key(
     model: &EncryptedKey,
 ) -> EncryptionResult<NodeId> {
     let element = append_enc(document, parent, "EncryptedKey")?;
-    if let Some(recipient) = &model.recipient {
-        set_attr(document, element, "Recipient", recipient)?;
-    }
-    populate_encrypted_type(document, element, &model.base)?;
-    if let Some(reference_list) = &model.reference_list {
-        build_reference_list(document, element, reference_list)?;
-    }
-    if let Some(carried) = &model.carried_key_name {
-        let carried_el = append_enc(document, element, "CarriedKeyName")?;
-        append_text(document, carried_el, carried)?;
-    }
+    populate_encrypted_key(document, element, model)?;
     Ok(element)
 }
 

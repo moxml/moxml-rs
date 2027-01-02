@@ -652,6 +652,11 @@ fn default_signature_method(key: &Key) -> XadesResult<String> {
         Key::Dsa { .. } => Ok("http://www.w3.org/2009/xmldsig11#dsa-sha256".into()),
         Key::Hmac(_) => Ok("http://www.w3.org/2001/04/xmldsig-more#hmac-sha256".into()),
         Key::Pq { param, .. } => Ok(param.uri()),
+        Key::MlKem { .. } => Err(XadesError::Signature(
+            crate::signature::SignatureError::Key(
+                "ML-KEM is a key encapsulation key for XML Encryption, not a signature key".into(),
+            ),
+        )),
     }
 }
 
