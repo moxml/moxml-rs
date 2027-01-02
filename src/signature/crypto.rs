@@ -681,10 +681,12 @@ fn apply_transform(
         return Err(SignatureError::UnsupportedTransform(uri.to_string()));
     }
     if uri == ENVELOPED_SIGNATURE {
+        let value = match value {
+            TransformValue::Octets(bytes) => octets_to_node(&bytes)?,
+            node => node,
+        };
         let TransformValue::Node { mut document, root } = value else {
-            return Err(SignatureError::Transform(
-                "enveloped-signature requires node-set input".into(),
-            ));
+            unreachable!()
         };
         if let Some(sig) = signature_element {
             if is_descendant(&document, sig, root)
@@ -752,6 +754,31 @@ pub(crate) fn compute_reference_digest(
     if let Some(transforms) = &reference.transforms {
         for transform in &transforms.transforms {
             value = apply_transform(value, transform, signature_element)?;
+        }
+    }
+    let octets = final_octets(reference, value)?;
+    let digest_uri = reference
+        .digest_method
+        .as_ref()
+        .map(|m| m.algorithm.as_str())
+        .unwrap_or("");
+    let alg = digest_uri_alg(digest_uri)?;
+    let digest = hash_bytes(alg, &octets);
+    Ok(B64.encode(digest))
+}
+
+/// Computes a reference digest over caller-supplied detached octets
+/// (XAdES `RenewedDigestsV2`), applying the reference transforms and
+/// digest method. Same-document references keep using
+/// [`compute_reference_digest`].
+pub(crate) fn compute_reference_digest_from_octets(
+    input: Vec<u8>,
+    reference: &Reference,
+) -> SignatureResult<String> {
+    let mut value = TransformValue::Octets(input);
+    if let Some(transforms) = &reference.transforms {
+        for transform in &transforms.transforms {
+            value = apply_transform(value, transform, None)?;
         }
     }
     let octets = final_octets(reference, value)?;

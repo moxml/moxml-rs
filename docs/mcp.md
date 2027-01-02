@@ -83,7 +83,7 @@ Stable error codes include: `invalid_arguments`, `malformed_xml`,
 
 | Tool | What it does |
 |---|---|
-| `capabilities` | Server/tool schema version, supported protocol revisions, tools, validators and explicit unsupported features. |
+| `capabilities` | Server/tool schema version, supported protocol revisions, tools, validators and explicit features (`signature: true`, `xades: true`, `merge: false`, `spans: true`, `schema_oracle`, `c14n`). |
 | `parse` | Parse XML and return root summary, element/attribute counts, DOCTYPE flag and normalized XML (optional `include_xml: false`). |
 | `parse_with_spans` | Element tree in document order with full byte span, start/end tag spans, attribute value spans and 1-based line/column. |
 | `format` | Deterministic pretty-print via `moxml::formatter` (`indent` 0–64, attribute wrap/sort, preserve whitespace). |
@@ -147,9 +147,13 @@ enumerations), top-level `allowed_children`, `required_sequence` and
 
 - **DTD validation**: moxml-rs has no DTD content-model validator.
   `validate` reports `unsupported_validator` for `dtd`/`dtd_path`.
-- **XAdES**: only XMLDSig sign/verify is implemented; XAdES is not
-  available in moxml-rs and is reported as unavailable in `capabilities`
-  (`features.xades: false`).
+- **XAdES**: the `sign_xml` / `verify_signature` MCP tools expose
+  XMLDSig (and `capabilities` reports `features.xades: true` because
+  the Rust library implements XAdES). ETSI EN 319 132-1 baseline
+  profiles B-B/B-T/B-LT/B-LTA, `TimeStampToken` handling and
+  `RenewedDigestsV2` are available through `moxml::signature::xades`
+  (offline only: timestamp tokens, CRLs/OCSP responses and certificates
+  are caller-supplied; see `docs/signature.md`).
 - **Merge**: no three-way XML merge API exists in moxml-rs; `diff` is
   available and `capabilities` reports `features.merge: false`.
 - **Schema oracle**: XSD is supported; `schema_type: "relaxng"` or

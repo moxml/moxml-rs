@@ -23,8 +23,9 @@ const INSTRUCTIONS: &str = "\
 moxml is a deterministic XML processing model. Use tools/list to discover the tools. \
 Prefer validate -> explain (schema_oracle) -> patch -> revalidate loops for agent workflows. \
 XML parsing rejects DOCTYPE by default and never resolves external entities or network \
-resources. DTD validation, XAdES and merge are not supported by this Rust server and are \
-reported explicitly.";
+resources. DTD validation and merge are not supported by this Rust server and are \
+reported explicitly; XAdES baseline signing/verification is available in the Rust library \
+(moxml::signature::xades) and reported by capabilities.";
 
 /// The MCP server state and message dispatcher.
 #[derive(Debug, Default)]
