@@ -25,7 +25,7 @@ Prefer validate -> explain (schema_oracle) -> patch -> revalidate loops for agen
 XML parsing rejects DOCTYPE by default and never resolves external entities or network \
 resources. DTD validation and merge are not supported by this Rust server and are \
 reported explicitly; XAdES baseline signing/verification is available in the Rust library \
-(moxml::signature::xades) and reported by capabilities.";
+(moxml::signature::xades) when built with the `crypto` feature and is reported by capabilities.";
 
 /// The MCP server state and message dispatcher.
 #[derive(Debug, Default)]

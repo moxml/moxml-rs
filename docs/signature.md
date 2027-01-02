@@ -1,7 +1,10 @@
 # XML Signature verification policy
 
 `moxml::signature` implements W3C XML Signature (xmldsig-core) over the
-moxml document model. This note documents the verification hardening
+moxml document model. It is behind the non-default `crypto` Cargo feature
+(`--features crypto`), which raises the MSRV to Rust 1.87 (`rsa` 0.10,
+`ml-dsa`, `slh-dsa`); default-feature builds omit the module and report
+`signature: false` in the capability report. This note documents the verification hardening
 (part of moxml/moxml-ruby#879): what is allowed, what is refused, and
 the explicit result codes callers can switch on.
 
@@ -334,25 +337,31 @@ network access is performed. `RenewedDigestsV2` is emitted in the XAdES
 - `SignatureMethod` algorithm parameters beyond `SignatureContext` are
   not configurable; use the fixed RFC 6931 URIs.
 - CLI `moxml sign`/`verify` and the MCP `sign_xml`/`verify_signature`
-  tools remain XMLDSig; the MCP `capabilities.features.xades` flag
-  reports `true` because the Rust library serves XAdES.
+  tools remain XMLDSig; when built with the `crypto` feature the MCP
+  `capabilities.features.xades` flag reports `true` because the Rust
+  library serves XAdES (without `crypto` the signature tools are absent
+  and `signature`/`xades` report `false`).
 
 ## XML Encryption and XAdES in moxml-rs (status)
 
 moxml-rs implements XML Signature (classical + PQ), XAdES baseline
 profiles + `RenewedDigestsV2` (moxml/moxml-rs#138, above), and XML
 Encryption 1.1 (model/parser/serializer from moxml/moxml-rs#142 plus the
-completion in moxml/moxml-rs#137; see `docs/encryption.md`): AES-GCM/CBC
-content ciphers, RSA-OAEP/RSAES-PKCS1-v1_5 key transport, AES KeyWrap,
-ECDH-ES + ConcatKDF over P-256/P-384/P-521, direct ML-KEM key transport,
-caller-resolved `CipherReference` and in-place element
+completion in moxml/moxml-rs#137 / PR #161; see `docs/encryption.md`):
+AES-GCM/CBC content ciphers, RSA-OAEP/RSAES-PKCS1-v1_5 key transport,
+AES KeyWrap, ECDH-ES + ConcatKDF over P-256/P-384/P-521, direct ML-KEM
+key transport, caller-resolved `CipherReference` and in-place element
 encrypt/decrypt. The earlier explicit unsupported decision
 (moxml/moxml-rs#96) is superseded by the moxml/moxml-rs#130 parity
 directive, and the owner-approved dependency additions (`aes`,
 `aes-gcm`, `cbc`, `ml-kem`, `ecdh` feature on `p256`/`p384`/`p521`,
-`getrandom`) landed for #137. Python inherits the moxml-rs signature
-layer and TypeScript reports `signature: false` in the generated
-capability matrix; MCP reports `features.xades: true`.
+`getrandom`) landed for #137. XML Signature, XAdES and XML Encryption
+are behind the non-default `crypto` Cargo feature (`--features crypto`,
+MSRV 1.87); default builds omit these modules and report
+`signature: false`. Python inherits the moxml-rs signature layer and
+TypeScript reports `signature: false` in the generated capability
+matrix; MCP reports `features.xades: true` when built with the `crypto`
+feature.
 
 ## Tests
 

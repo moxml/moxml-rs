@@ -576,7 +576,7 @@ fn ruby_reference_feature_rows_parity() {
         )
     };
 
-    let mut rows: Vec<(&str, XPathVersion, &str, XPath2Result)> = vec![
+    let rows: Vec<(&str, XPathVersion, &str, XPath2Result)> = vec![
         (
             "sequences",
             XPathVersion::V20,
@@ -732,7 +732,8 @@ fn ruby_reference_feature_rows_parity() {
         ),
     ];
     #[cfg(not(windows))]
-    {
+    let rows = {
+        let mut rows = rows;
         rows.push((
             "regex matches",
             XPathVersion::V20,
@@ -751,7 +752,8 @@ fn ruby_reference_feature_rows_parity() {
             "tokenize('a,b', ',')",
             strings(&["a", "b"]),
         ));
-    }
+        rows
+    };
 
     for (feature, version, expression, expected) in rows {
         let options = moxml::xpath2::XPath2Options::new().with_version(version);

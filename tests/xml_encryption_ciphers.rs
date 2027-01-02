@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! XML Encryption 1.1 AES-GCM/AES-CBC content ciphers, AES KeyWrap,
 //! ConcatKDF, the `EncryptedData` encrypt/decrypt facade,
 //! CipherReference handling and in-place element encryption/decryption.

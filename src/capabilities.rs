@@ -37,8 +37,8 @@ fn native_face(face: &str) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         match face {
-            "css" | "xsd_set" | "streaming" | "html" | "signature" | "unified" | "yaml"
-            | "json" | "toml" => true,
+            "css" | "xsd_set" | "streaming" | "html" | "unified" | "yaml" | "json" | "toml" => true,
+            "signature" => cfg!(feature = "crypto"),
             "relaxng" => crate::relaxng::supported(),
             "schematron" => crate::schematron::supported(),
             "xslt" => crate::xslt::supported(),

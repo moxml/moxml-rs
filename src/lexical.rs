@@ -650,7 +650,7 @@ fn base64_binary(s: &str) -> bool {
     if stripped.is_empty() {
         return true;
     }
-    if !stripped.len().is_multiple_of(4) {
+    if stripped.len() % 4 != 0 {
         return false;
     }
     let quanta: Vec<&[u8]> = stripped.as_bytes().chunks(4).collect();

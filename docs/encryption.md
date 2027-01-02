@@ -3,8 +3,10 @@
 The Rust face of moxml-ruby's `Moxml::Encryption` (W3C XML Encryption
 1.1, `xenc-schema.xsd` + `xenc-schema-11.xsd`, and the direct ML-KEM
 profile from `draft-eastlake-rfc9231bis-xmlsec-uris-12`). Native targets
-only (`#[cfg(not(target_arch = "wasm32"))]`); the same target gating
-applies to the crypto dependencies in `Cargo.toml`.
+only and behind the non-default `crypto` Cargo feature
+(`--features crypto`), which raises the MSRV to Rust 1.87 (`rsa` 0.10,
+`ml-dsa`, `slh-dsa`); `moxml::encryption` is omitted from default-feature
+builds, so the default Rust 1.85 build compiles without the crypto stack.
 
 ## Dependencies (owner-approved in `moxml/moxml-rs#137`)
 
@@ -18,9 +20,13 @@ applies to the crypto dependencies in `Cargo.toml`.
 | `p256`/`p384`/`p521` 0.13 (`ecdh` feature) | ECDH-ES key agreement |
 | existing `rsa` 0.10 | RSA-OAEP and RSAES-PKCS1-v1_5 key transport |
 
-`resolver = "3"` makes Cargo resolve MSRV-compatible versions of these
-crates (Rust 1.85 baseline; e.g. `aes` 0.9.2, `ml-kem` 0.3.3). Every
-dependency is MSRV <= 1.85; no new dependency is built for wasm32.
+All of these crates are optional target dependencies enabled by the
+non-default `crypto` feature (alongside the existing signature stack);
+no new dependency is built for wasm32 or for default-feature builds.
+`resolver = "3"` selects MSRV-compatible versions where available
+(for example `aes` 0.9.2 and `ml-kem` 0.3.3); the `crypto` feature
+itself raises the MSRV to 1.87 because of `rsa` 0.10, `ml-dsa` and
+`slh-dsa`.
 
 ## Scope
 

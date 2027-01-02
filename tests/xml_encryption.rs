@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! XML Encryption 1.1 model/parser/serializer and RSA key transport
 //! (RSA-OAEP, RSAES-PKCS1-v1_5) parity tests. Content ciphers, AES
 //! KeyWrap, CipherReference, element in-place encryption, ECDH-ES and

@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! XML Signature hardening (moxml/moxml-ruby#879): the transform
 //! allowlist, reference coverage / wrapping-attack checks, reference Id
 //! uniqueness and the explicit verification result codes.

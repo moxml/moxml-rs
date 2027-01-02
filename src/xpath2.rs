@@ -862,9 +862,12 @@ fn decode_typed_marker(text: &str) -> Option<XPath2Item> {
             XPath2AtomKind::GMonth,
             rest,
         ))),
+        // libleptris 1.10.42+ sends the dual QName carrier
+        // "\x03Z<lexical>\x1A<canonical>"; its string value, and what
+        // the 1.10.40/41 engine sent alone, is the lexical part.
         'Z' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
             XPath2AtomKind::QName,
-            rest,
+            rest.split('\u{1a}').next().unwrap_or(rest),
         ))),
         'X' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
             XPath2AtomKind::HexBinary,

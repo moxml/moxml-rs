@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! XML Encryption 1.1 ECDH-ES (P-256/P-384/P-521 + ConcatKDF + AES
 //! KeyWrap), direct ML-KEM key transport (draft -12), top-level RSA
 //! key transport, key-name/key-map resolution and OR13 ML-KEM vectors.

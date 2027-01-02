@@ -160,23 +160,24 @@ fn handshake_tools_list_and_protocol_errors() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        names,
-        vec![
-            "c14n",
-            "capabilities",
-            "diff",
-            "format",
-            "parse",
-            "parse_with_spans",
-            "schema_oracle",
-            "sign_xml",
-            "validate",
-            "verify_signature",
-            "xpath",
-            "xslt",
-        ]
-    );
+    let mut expected = vec![
+        "c14n",
+        "capabilities",
+        "diff",
+        "format",
+        "parse",
+        "parse_with_spans",
+        "schema_oracle",
+        "validate",
+        "xpath",
+        "xslt",
+    ];
+    if cfg!(feature = "crypto") {
+        expected.push("sign_xml");
+        expected.push("verify_signature");
+        expected.sort_unstable();
+    }
+    assert_eq!(names, expected);
     for tool in tools {
         assert!(tool["title"].is_string());
         assert!(!tool["description"].as_str().unwrap().is_empty());
@@ -684,6 +685,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 // Test-only RSA key (never used outside the test suite).
+#[cfg(feature = "crypto")]
 const RSA_PRIVATE_PEM: &str = "\
 -----BEGIN PRIVATE KEY-----
 MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAL1EXimw62YbQdQq
@@ -703,6 +705,7 @@ FRxNewsT3tG5oA==
 -----END PRIVATE KEY-----
 ";
 
+#[cfg(feature = "crypto")]
 #[test]
 fn xml_signature_sign_and_verify() {
     let mut client = initialized_client();
@@ -771,7 +774,8 @@ fn capabilities_report_supported_and_unsupported_surfaces() {
     assert_eq!(caps["validators"]["relaxng"], true);
     assert_eq!(caps["validators"]["schematron"], true);
     assert_eq!(caps["validators"]["dtd"], false);
-    assert_eq!(caps["features"]["xades"], true);
+    assert_eq!(caps["features"]["signature"], cfg!(feature = "crypto"));
+    assert_eq!(caps["features"]["xades"], cfg!(feature = "crypto"));
     assert_eq!(caps["features"]["merge"], false);
     assert_eq!(caps["features"]["schema_oracle"], json!(["xsd"]));
     assert_eq!(

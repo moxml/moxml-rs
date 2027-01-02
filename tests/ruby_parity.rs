@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 use std::collections::HashMap;
 
 use moxml::builder::Builder;

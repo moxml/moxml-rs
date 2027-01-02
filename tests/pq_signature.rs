@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! OR13 RFC 9231bis ML-DSA / SLH-DSA XML Signature vectors and
 //! SignatureContext policy (moxml/moxml-ruby#963).
 

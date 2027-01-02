@@ -1,3 +1,5 @@
+#![cfg(feature = "crypto")]
+
 //! OR13 RFC 9231bis classical XML Signature vectors (24 fixtures) and
 //! fixed RSA-PSS SHA-2/SHA-3 URI round trips (moxml/moxml-rs#96,
 //! moxml/moxml-ruby#969).
