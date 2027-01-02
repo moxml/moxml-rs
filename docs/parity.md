@@ -45,13 +45,17 @@ XPath 3.1 evaluator plus libleptris's engine-backed XSLT processor, with
 the value-model and surface deltas below. Options for closing the
 remaining gap:
 
-1. **Upstream engine result API (`#136`)**: add typed XPath sequence/item,
-   map/array, function-item and variable accessors to libleptris and
-   enforce versioned grammar; extends `moxml::xpath2` to full typed parity.
-   The lane side of #136 is in: function-item decoding, sequence-valued
-   map/array entries, typed carrier markers and lexical 2.0/3.0/3.1
-   version enforcement; the remaining typed-result/variable/clock gaps
-   are listed in `docs/xpath2.md`.
+1. **Upstream engine result API (`#136`)**: libleptris 1.10.44 /
+   leptris 1.10.47 added the typed result view, function-item
+   introspection, injected evaluation clock/timezone and base-URI
+   resolution for relative `xsl:include`/`xsl:import`/`document()`, plus
+   the native `xsl:result-document` output-sink registry (moxml-rs now
+   binds all of these). The lane side decodes top-level/sequence typed
+   atoms, maps/arrays, function items, map keys, document base URI
+   functions and `current_datetime`, with lexical 2.0/3.0/3.1 version
+   enforcement. Remaining engine gaps (sequence-valued variables,
+   2.0/3.0 grammar selectors, map leaf typed atoms) are listed in
+   `docs/xpath2.md`.
 2. **Pure-Rust reference lane**: port the Ruby XPath2/XSLT2 engine subset
    to Rust (large; would give wasm parity and typed exports, but duplicates
    engine logic).
@@ -91,14 +95,14 @@ remaining gap:
 | moxml-ruby face | moxml-rs face | Status | Notes |
 |---|---|---|---|
 | `XPath` (XPath 1.0), `XPath::Engine`, `XPath::Compiler`, cache | `xpath::{evaluate, evaluate_from, evaluate_with_variables, evaluate_with_functions, XPathEvaluator, XPathValue, XPathNode, XPathVariable}`, `Document::xpath*` | present | Namespaces, variables, extension functions, cached `XPathEvaluator`; C engine lanes. |
-| `XPath2` (XPath 2.0/3.1), `XPath.evaluate(..., version: 2.0)` | `xpath2::{evaluate, evaluate_sequence, evaluate_from*, evaluate_with_variables, evaluate_with_options, XPath2Result, XPath2Item, XPath2Function, XPath2FunctionKind, XPath2Atom, XPath2AtomKind, XPath2Options, XPathVersion}`, capability `xpath2: true` (PR #135, #136) | partial | Engine-evaluated XPath 3.1 expression lane, not a pure-Rust port of the Ruby reference lane (`#897` design context above). Served: sequences, FLWOR, quantified/conditional, comparisons, constructors, function library, maps/arrays, extension functions; #136 adds function-item decoding (named/inline/partial/builtin metadata), sequence-valued map/array entries (`\x05` framing) and typed carrier markers (`TypedAtom`, `Number`, `Boolean`), and lexical version enforcement for 2.0/3.0/3.1. Remaining engine-boundary gaps: top-level sequence atomic types erased to strings, single typed date/time/duration/QName atoms and scalar map leaf/key types unmarked, top-level builtin closure classification, sequence-valued variables, `current_datetime` injection — tracked in `#136` and `docs/xpath2.md`; the capability reports lane presence, not full typed parity. |
+| `XPath2` (XPath 2.0/3.1), `XPath.evaluate(..., version: 2.0)` | `xpath2::{evaluate, evaluate_sequence, evaluate_from*, evaluate_with_variables, evaluate_with_options, XPath2Result, XPath2Item, XPath2Function, XPath2FunctionKind, XPath2Atom, XPath2AtomKind, XPath2Options, XPath2CurrentDateTime, XPathVersion}`, capability `xpath2: true` (PR #135, #136) | partial | Engine-evaluated XPath 3.1 expression lane, not a pure-Rust port of the Ruby reference lane (`#897` design context above). Served: sequences, FLWOR, quantified/conditional, comparisons, constructors, function library, maps/arrays, extension functions, URI functions against the document base URI; leptris 1.10.47 bindings add typed result items (single and top-level sequence members: booleans, numbers, strings, typed atoms date/dateTime/time/duration/QName/binary, map/array/sequence carriers, map key lexical decoding), engine function-item introspection (`bound_values()`), injected `current_datetime`/timezone, and lexical version enforcement for 2.0/3.0/3.1. Remaining engine-boundary gaps: sequence-valued external variables (`leptris#2766`), 2.0/3.0 engine grammar selectors (`leptris#2767`), scalar map leaf typed atoms and parse-json numeric leaves, numeric subtype collapse to `Number(f64)`, untyped `implicit-timezone()` — tracked in `#136` and `docs/xpath2.md`; the capability reports lane presence, not full typed parity. |
 | `Css` | `css::{to_xpath, ...}`, `Document::css*`, `at_css` | present | |
-| `XSLT` 1.0 native engine surface (`Stylesheet`, params, apply/apply_to/apply_to_string, `supported?`) | `xslt::{Stylesheet, supported, capabilities, TransformOptions, ExtensionFunction(s), TypedExtensionFunction(s), Arity, ExtensionError}`, `apply/apply_with_params/apply_to*/apply_to_string*`, `apply_to_string_with_documents`, `apply_to_string_with_typed_functions`, `apply_with_typed_functions` (PR #132 adds aliases; #139 adds typed/result-document faces) | present | Engine-backed XSLT 1.0–3.0; params, per-transform string and typed extension functions, `xsl:result-document` secondary-output collection (`href => serialized`), `RecordStreamer` (forwards string and typed functions); `CompileOptions::base_uri`/`catalog` resolve relative `xsl:include`/`xsl:import` and `schema-location` (typed functions work across inlined modules), while transform-time `document()` is engine-limited to literal absolute paths / process CWD (`document('')` self; no base-URI/catalog hook) — see `docs/xslt.md`. |
-| `XSLT` XSLT 2.0/3.0 pure-Ruby lane (`XSLT2`, `XSLT.compile`) | Engine-backed `xslt::Stylesheet` evaluates XSLT 2.0/3.0 stylesheets (probed: `sum`, `string-join`, FLWOR; tests); `apply_to_string_with_documents` collects `xsl:result-document` outputs | partial | No pure-Rust XSLT2 lane (`#897` design context above): `moxml::xslt` is native-only (no engine in the moxml-rs wasm bundle), whereas Ruby's pure-Ruby lane runs on every adapter; engine supports XSLT 2.0/3.0 semantics through libleptris. Wasm XSLT is served by the engine wasm bundle and bound by moxml-ts (`moxml-ts#88`). Result-document capture limitations (literal instructions in the compiled source only — catalog/base-URI inlined modules are included, engine-resolved modules are not — and the output-property subset) are documented in `docs/xslt.md`. |
+| `XSLT` 1.0 native engine surface (`Stylesheet`, params, apply/apply_to/apply_to_string, `supported?`) | `xslt::{Stylesheet, supported, capabilities, TransformOptions, ExtensionFunction(s), TypedExtensionFunction(s), Arity, ExtensionError}`, `apply/apply_with_params/apply_to*/apply_to_string*`, `apply_to_string_with_documents`, `apply_to_string_with_typed_functions`, `apply_with_typed_functions` (PR #132 adds aliases; #139 adds typed/result-document faces) | present | Engine-backed XSLT 1.0–3.0; params, per-transform string and typed extension functions, `xsl:result-document` secondary-output collection (`href => serialized`) over the engine's native catch-all output-sink registry (libleptris 1.10.44 / #2760: AVT hrefs, merged output properties, native serializer incl. cdata-section-elements/item-separator, engine- and moxml-resolved modules, no file writes), `RecordStreamer` (forwards string and typed functions); `CompileOptions::base_uri`/`catalog` resolve relative `xsl:include`/`xsl:import`, `schema-location` and (libleptris 1.10.44 / #2762) relative `document()` hrefs and `file://` URIs; Document base URIs drive `base-uri()`/`document-uri()`/`static-base-uri()`; `document()` still does not consult the catalog — see `docs/xslt.md`. |
+| `XSLT` XSLT 2.0/3.0 pure-Ruby lane (`XSLT2`, `XSLT.compile`) | Engine-backed `xslt::Stylesheet` evaluates XSLT 2.0/3.0 stylesheets (probed: `sum`, `string-join`, FLWOR; tests); `apply_to_string_with_documents` collects `xsl:result-document` outputs | partial | No pure-Rust XSLT2 lane (`#897` design context above): `moxml::xslt` is native-only (no engine in the moxml-rs wasm bundle), whereas Ruby's pure-Ruby lane runs on every adapter; engine supports XSLT 2.0/3.0 semantics through libleptris. Wasm XSLT is served by the engine wasm bundle and bound by moxml-ts (`moxml-ts#88`). Result-document capture uses the engine's native output-sink registry (engine- and moxml-resolved modules included; native serializer output properties; `apply_stream*`/`RecordStreamer` do not collect secondary documents), documented in `docs/xslt.md`. |
 | `XSLT` extension functions (typed/focus/state in Ruby pure lane) | `extension::{ExtensionFunction, ExtensionFunctions, TypedExtensionFunction, TypedExtensionFunctions, FunctionCall, FunctionValue, FunctionNode, FunctionArgKind, FunctionNodeKind, Arity, ExtensionError}` | present | String-valued `leptris_xpath_register_function` callbacks plus typed XSLT transform-scoped callbacks via `leptris_xslt_register_function_ex`: typed args/returns, node-set/sequence accessors, focus/`current()`, namespace URI resolution, per-transform state, `xsl:try`-catchable coded failures; engine limits (sequence carrier representation, no typed XPath face) documented in `docs/xslt.md`. |
 | `XSLT::RecordStreamer` | `xslt::{RecordStreamer, RecordStreamResult, RecordStreamError}`, `Stylesheet::stream_records` | present | |
 | XSLT schema-aware (`SchemaAwareStylesheet` contract in Ruby docs; no Ruby class implementation) | `xslt::{SchemaAwareStylesheet, CompileOptions, SchemaResolver, ValidationMode, StreamOptions}`, `Stylesheet::{compile_with_options, compile_file_with_options, is_schema_aware, validate_source*, into_schema_aware}`, `capabilities().schema_aware == true` (PR #132; #139 schema follow-ups) | present | Engine-backed `xsl:import-schema` (inline/schema-location/resolver), strict/lax validation, XSD 1.1 dialect flag; `xsl:validate` instruction, schema-element patterns with substitution groups, schema-attribute XPath node tests, typed `data()`/`instance of`/`cast as`/`castable as`, `xsl:mode typed="strict"` (XTTE0590). Remaining engine gaps (local declarations in `xsl:validate`, schema-attribute template patterns, `element(name, type)` patterns) tracked at leptris/leptris#2692 and documented in `docs/xslt.md`. |
-| XSLT 3.0 streaming mode (`xsl:mode streamable`) | `Stylesheet::{apply_stream, apply_stream_file, apply_to_writer, check_streamable}`, `StreamOptions`, `capabilities().streaming_mode == true` (PR #132) | present | Engine pull-parser streaming walker; grounded-expression `XTSE3430` diagnostics; sink error containment. Remaining engine gaps (`xsl:stream`, accumulators, engine-side virtual result-document output) tracked at leptris/leptris#2691. |
+| XSLT 3.0 streaming mode (`xsl:mode streamable`) | `Stylesheet::{apply_stream, apply_stream_file, apply_to_writer, check_streamable}`, `StreamOptions`, `capabilities().streaming_mode == true` (PR #132) | present | Engine pull-parser streaming walker; grounded-expression `XTSE3430` diagnostics; sink error containment. Remaining engine gaps (`xsl:stream`, accumulators) tracked at leptris/leptris#2691. |
 | `C14n`, `C14n::Processor`, exclusive/inclusive 1.0/1.1, `C14n::Writer` | `c14n::{canonicalize, canonical_digest, canonicalize_exclusive, ...}`, `c14n_extra::{canonicalize_with_algorithm, C14nAlgorithm, C14nOptions, canonicalize_subset, canonicalize_node, equivalent, same_canonical_form, SubsetOptions, SubsetItem}`, `Document::canonicalize*`/`canonical_digest*` | present | Inclusive 1.0/1.1, exclusive 1.0, with-comments, subset/node canonicalization, equivalence, SHA-256 digest. |
 | `Streaming::C14nWriter`, chunked digest | `pipeline::{C14nSink, DigestWriter, PipelineStats, ...}`, `examples/streaming_bench.rs` | present | Bounded-memory streaming C14N/digest. |
 
@@ -184,22 +188,27 @@ Ordered by parity impact (all tracked as focused issues):
 3. **XPath 2.0/3.1 typed value fidelity (`#136`)** — engine-backed lane
    present (`xpath2: true` reports lane presence per #135), not a pure-Rust
    port of Ruby's `XPath2` reference lane (`#897` context and options
-   above). #136 decodes function items, sequence-valued map/array entries,
-   typed carrier markers and enforces 2.0/3.0/3.1 construct levels in the
-   lane. Top-level sequence atomic types, single typed date/time/QName
-   atoms, scalar map leaf/key types, top-level builtin closures,
-   sequence-valued variables and `current_datetime` still need the
-   upstream leptris typed-result/variable/clock API (or a pure-Rust value
-   layer).
+   above). With leptris 1.10.47 the lane decodes the engine's typed
+   result view (top-level and sequence-member atoms, typed
+   date/time/duration/QName/binary atoms, maps/arrays/sequences, map
+   keys), engine function-item introspection, injected
+   `current_datetime`/timezone, document base URI functions and enforces
+   2.0/3.0/3.1 construct levels lexically. Remaining: sequence-valued
+   variables (`leptris#2766`), 2.0/3.0 engine grammar selectors
+   (`leptris#2767`), scalar map leaf typed atoms/parse-json numeric
+   leaves, numeric subtype collapse to `Number(f64)`, untyped
+   `implicit-timezone()` (or a pure-Rust value layer).
 4. **XSLT surface completion (`#139`)** — delivered: typed/focus/state/typed-return
    extension callbacks over `leptris_xslt_register_function_ex`,
-   `xsl:result-document` documents collection (extension-instruction capture layer),
-   wasm lane status (engine wasmface XSLT bound by moxml-ts `#88`; moxml-rs wasm
-   bundle stays model-only), schema-aware follow-ups (`xsl:validate`,
-   schema-element/schema-attribute node tests, typed atomization/casts).
-   Remaining: engine virtual result-document output (#2691), local declarations
-   and schema-attribute/element() template patterns (#2692), typed XPath face,
-   typed wasm extension callbacks.
+   `xsl:result-document` documents collection over the native engine
+   output-sink registry (leptris 1.10.47 / #2760, incl. modules and native
+   serializer output properties), base-URI `document()` resolution
+   (libleptris 1.10.44 / #2762), wasm lane status (engine wasmface XSLT
+   bound by moxml-ts `#88`; moxml-rs wasm bundle stays model-only),
+   schema-aware follow-ups (`xsl:validate`, schema-element/
+   schema-attribute node tests, typed atomization/casts). Remaining:
+   local declarations and schema-attribute/element() template patterns
+   (#2692), typed XPath face, typed wasm extension callbacks.
 5. **Catalog integration/loader (`#140`)** — wire `moxml::catalog` into XSD
    includes/imports, XSLT include/import and external DTD/entity resolution
    (Ruby accepts `catalog:` on those faces); host resource loader for remote
@@ -216,13 +225,23 @@ Ordered by parity impact (all tracked as focused issues):
 - `cargo test --test xslt_schema_streaming` — 8 passed; `--test xslt_extensions`
   — 14 passed; `--lib xslt` — 6 passed (PR #132).
 - `cargo test --test xslt_typed_extensions` — 16 passed; `--test
-  xslt_result_documents` — 11 passed; `--test xslt_schema_followups` — 6 passed
-  (XSLT surface completion, #139).
-- `cargo test --test xslt_base_uri_document` — 3 passed (`base_uri` +
+  xslt_result_documents` — 13 passed (native output-sink capture, engine-
+  and moxml-resolved modules, cdata sections); `--test xslt_schema_followups`
+  — 6 passed (XSLT surface completion, #139; native sink + base URI in
+  leptris 1.10.47).
+- `cargo test --test xslt_base_uri_document` — 4 passed (`base_uri` +
   relative `xsl:include`/`xsl:import` with typed functions; absolute
-  `document()` + `document('')`; relative `document()` engine limits).
-- `cargo test --test xpath2` — 10 passed; `--test capabilities` — 2 passed
-  (PR #135/#136).
+  `document()` + `document('')`; relative `document()`/`file://` against the
+  base URI; Document base URI visible to XSLT/XPath URI functions).
+- `cargo test --test xpath2` — 13 passed (typed top-level/sequence items,
+  typed atoms, map keys, function introspection `bound_values()`, injected
+  clock/timezone, document base URI functions, version gate);
+  `--test capabilities` — 2 passed (PR #135/#136).
+- `cargo test --all-targets` — 73 test binaries, 586 tests passed (leptris
+  1.10.47 bindings, default features); `cargo +1.85.0 check --all-targets`
+  clean; `cargo test --all-features --test xpath2 --test
+  xslt_result_documents --test xslt_base_uri_document --test
+  xslt_typed_extensions` — 46 passed.
 - `cargo test --test xml_encryption --test xml_encryption_ciphers --test
   xml_encryption_ecdh_mlkem --test xml_encryption_interop` — 40 passed
   (11 + 16 + 10 + 3, PR #161): NIST AES-GCM/CBC and RFC 3394 vectors,

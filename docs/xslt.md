@@ -178,7 +178,7 @@ let options = TransformOptions::new().with_typed_function(double);
 - **Record-window streaming**: `RecordStreamer` forwards typed functions
   to each record transform through `with_typed_function` /
   `with_typed_functions`.
-- **Engine limits (libleptris 1.10.40)**: the typed API is XSLT-scoped
+- **Engine limits (libleptris 1.10.44)**: the typed API is XSLT-scoped
   only (the engine exposes no typed XPath registration face, so
   `Document::xpath_with_functions` stays string-valued); XSLT literal
   sequence arguments arrive as node-set carriers of opaque atomic nodes
@@ -186,7 +186,11 @@ let options = TransformOptions::new().with_typed_function(double);
   the length, `arg_string` gives the first item; per-item
   `arg_item_string` is populated only for engine `\x03SEQ` carriers).
   Typed extension functions are not exposed in the wasm engine face (see
-  WebAssembly below).
+  WebAssembly below). Transform-time clock/timezone injection is also
+  not exposed by libleptris 1.10.44 (#2764 covers the standalone XPath
+  evaluation options only), so `TransformOptions` carries no
+  `current_datetime`; `xpath2::XPath2Options::with_current_datetime`
+  injects the clock for `moxml::xpath2` evaluations.
 
 ## Result documents (`xsl:result-document`)
 
@@ -204,61 +208,69 @@ let output = sheet.apply_to_string_with_documents(&doc, &mut documents)?;
 // output: principal serialized result; documents["part.xml"] = "<p/>"
 ```
 
-- **Supported**: static and AVT (`{expr}`) `href`; AVT output properties
-  on `xsl:result-document`; `format` naming an `xsl:output` declaration
-  (properties are defaults → unnamed `xsl:output` → named format → the
-  instruction's own attributes, matching moxml-ruby); `method="xml"`
-  (default), `method="text"` (text content of the result tree) and
-  `method="html"` (XML body with the html declaration rule);
-  `omit-xml-declaration` (xml includes the declaration unless `yes`,
-  matching moxml-ruby; html only when explicitly `no`; text never);
-  `indent="yes"` (two-space element-only indentation); `version`,
-  `encoding` and `standalone` in the declaration; duplicate `href`
-  keeps the last result; bodies may call string and typed extension
-  functions. Collection is in memory — the `href` file is not written.
-- **Ordinary transforms are unchanged**: without a documents map the
-  original engine handle runs, preserving libleptris's native
-  `xsl:result-document` behaviour (static href file write). The capture
-  handle is compiled only when the stylesheet source contains a literal
-  `xsl:result-document`.
-- **Engine gap (libleptris 1.10.40)**: the engine's `op_result_document`
-  writes a static `href` directly with `fopen`, ignores AVTs, and exposes
-  no capture/virtual-output hook (tracked by leptris/leptris#2691).
-  moxml's layer rewrites literal `xsl:result-document` instructions into
-  an engine extension instruction (with a private payload wrapper so
-  rootless text bodies still serialize) and captures the extension
-  content view; the engine-side virtual output remains the upstream gap.
-- **Limitations of the moxml capture layer**: only literal
-  `xsl:result-document` instructions in the compiled stylesheet source
-  are captured — modules inlined by moxml's catalog/base-URI composition
-  (`CompileOptions::catalog`, `CompileOptions::base_uri`,
-  `compile_file`) become part of that source and are captured, while
-  modules resolved directly by the engine (e.g. plain `compile` with no
-  base URI/catalog) keep the engine's native file-writing behaviour and
-  are absent from the map; `cdata-section-elements`, `item-separator`,
-  per-result-document
-  `use-character-maps` overrides (the engine applies the stylesheet's
-  character maps during capture), doctype/media-type synthesis, and
-  non-UTF-8 body transcoding (encoding appears in the declaration only)
-  are not applied; `method="html"` is not the full HTML serializer;
-  `apply_stream*` and `RecordStreamer` do not collect secondary
-  documents. Compiling a stylesheet that contains `xsl:result-document`
-  builds a second capture handle, so a `CompileOptions` schema resolver
-  is consulted once per handle.
+Capture uses the engine's native output-sink registry (libleptris
+1.10.44 / #2760, `leptris_xslt_register_output_sink_ex`): for a
+documents-collecting transform moxml registers a catch-all sink (scheme
+`""`) on the compiled stylesheet handle and unregisters it when the
+transform returns. The engine evaluates every `xsl:result-document`
+(including ones in imported/included modules, whether resolved by the
+engine or inlined by moxml) and routes the serialized bytes to the sink;
+the `href` file is never written. Ordinary transforms without a
+documents map do not register a sink and keep the engine's native
+`xsl:result-document` file-writing behaviour (relative output paths
+resolve against the source document URI when set, else the stylesheet
+base URI).
+
+- **Output properties** are applied by the engine serializer: built-in
+  defaults → unnamed `xsl:output` → named `xsl:output` selected by
+  `format` → the instruction's own attributes (all evaluated as AVTs).
+  `method="xml"` (default), `method="text"` and `method="html"` are
+  supported (`XTDE1460` for an unknown `format`, `XTDE1570` for an
+  unknown output method); `omit-xml-declaration`, `indent` (two-space
+  element-only indentation), `version`, `encoding`, `standalone`,
+  `doctype-public` / `doctype-system`, `cdata-section-elements`,
+  `item-separator` and `use-character-maps` follow libleptris's
+  result-document serializer.
+- **Declaration shape**: the XML declaration is emitted by the engine as
+  `<?xml version="1.0" encoding="UTF-8"?>` immediately followed by the
+  document (no separator newline); `omit-xml-declaration="yes"`
+  suppresses it; `method="text"` never emits one.
+- **Bodies** may call string and typed extension functions; errors in a
+  body or its output properties fail the transform.
+- **Duplicate `href`** keeps the last complete result.
+- **Collection is in memory**: sink bytes are buffered and the finished
+  document is recorded when the engine invokes the sink's
+  destination-close hook. Non-UTF-8 output is decoded back to the map's
+  `String` using the XML declaration's `encoding` (lossy UTF-8 fallback
+  for undeclared encodings).
+- **Scope**: `apply_stream*` and `RecordStreamer` do not collect
+  secondary documents. `redirect:write` also targets the registered
+  catch-all sink.
+- The result-document output-sink capture replaces the earlier
+  extension-instruction rewrite layer (which compiled a second handle
+  and re-implemented output properties); no custom C callback runs on
+  the `xsl:result-document` path any more.
 
 ## Stylesheet base URIs, modules and `document()`
 
 `CompileOptions::base_uri` (a filesystem path or `file://` URI) is the
-stylesheet's base URI. Relative `xsl:include` / `xsl:import` hrefs and
-`xsl:import-schema` `schema-location`s resolve against it; with
-`CompileOptions::catalog(&resolver)` module hrefs resolve through the OASIS
-XML Catalog first, and stylesheet modules are inlined before compilation
-by `catalog::Composition` (see `docs/catalog-xinclude.md`).
+stylesheet's base URI. Relative `xsl:include` / `xsl:import` hrefs,
+`xsl:import-schema` `schema-location`s and transform-time `document()`
+calls resolve against it. With `CompileOptions::catalog(&resolver)`
+module hrefs resolve through the OASIS XML Catalog first, and stylesheet
+modules are inlined before compilation by `catalog::Composition` (see
+`docs/catalog-xinclude.md`). When a base URI is configured without a
+catalog, moxml also pre-inlines modules (preserving the inclusion-loop
+diagnostic), while libleptris 1.10.44 resolves relative `xsl:include` /
+`xsl:import` hrefs natively when it compiles modules directly.
 `Stylesheet::compile_file(path)` / `compile_file_with_options(path,
 &options)` use the file's path as the default base URI. Templates from
 included/imported modules can call typed extension functions normally:
 typed functions are registered by expanded name for the transform, so a
-module does not need to register anything.
+module does not need to register anything. A parsed `Document`'s base
+URI (`Document::set_base_uri` / `ParseConfig::base_uri`) is carried onto
+the engine source document, so `base-uri()`, `document-uri()` and
+`static-base-uri()` inside XSLT answer it.
 
 ```rust
 use moxml::xslt::{
@@ -267,7 +279,7 @@ use moxml::xslt::{
 };
 
 // The base URI (path or file:// URI) resolves relative xsl:include /
-// xsl:import modules and xsl:import-schema schema-locations.
+// xsl:import modules, xsl:import-schema schema-locations and document().
 let options = CompileOptions::new().base_uri("/work/styles/main.xsl");
 let sheet = Stylesheet::compile_with_options(&source, &options)?;
 let functions = TypedExtensionFunctions::new().with(
@@ -280,38 +292,30 @@ let functions = TypedExtensionFunctions::new().with(
 let output = sheet.apply_to_string_with_typed_functions(&doc, &functions)?;
 ```
 
-### `document()` is engine-limited (libleptris 1.10.40)
+### `document()` resolution (libleptris 1.10.44 / #2762)
 
-`CompileOptions::base_uri`, `CompileOptions::catalog` and
-`Stylesheet::compile_file` cover `xsl:include`, `xsl:import` and
-`xsl:import-schema` resolution, **not** transform-time calls to the XSLT
-`document()` function. libleptris's `document()` passes the evaluated href
-directly to `leptris_parse_file(href)`:
+Transform-time `document()` calls resolve relative hrefs against the
+stylesheet base URI (the `CompileOptions::base_uri` / `compile_file` path
+or `file://` URI), and `file://` URIs are decoded to their paths:
 
-- `document('')` returns the compiled stylesheet document (works).
-- `document('/absolute/path/file.xml')` reads that filesystem path
-  (works); typed extension callbacks receive node-sets from such
-  documents normally.
+- `document('')` returns the compiled stylesheet document.
+- `document('/absolute/path/file.xml')` reads that filesystem path;
+  typed extension callbacks receive node-sets from such documents
+  normally.
 - Relative hrefs (`document('values.xml')`,
-  `document('../data/values.xml')`) resolve against the **process working
-  directory**, not the stylesheet base URI. When the file is not found
-  there, the engine silently yields an empty node-set (no error), even if
-  the file exists relative to `base_uri`.
-- `document()` does not consult `CompileOptions::base_uri`, the catalog
-  `Resolver` (including its host resource loader), or decode `file://`
-  URIs (`document('file:///...')` yields an empty node-set).
+  `document('../data/values.xml')`) resolve against the base URI's
+  directory, so files next to the stylesheet (or reachable via `..`) are
+  found. With no base URI configured they resolve against the process
+  working directory.
+- `document('file:///absolute/path.xml')` is decoded and read.
+- `document()` does not consult the OASIS XML Catalog `Resolver` (catalog
+  URI mappings are applied only to `xsl:include` / `xsl:import`); a
+  catalog-only `urn:` href yields an empty node-set.
+- A missing file still yields an empty node-set (the engine does not
+  raise an error for an unreadable `document()` target).
 
-This is an upstream engine limitation: libleptris 1.10.40 exposes no
-`document()` loader hook (no base-URI join and no callback/resolver
-plumbing). moxml-rs pins the behaviour in
-`tests/xslt_base_uri_document.rs` rather than simulating resolution; a
-relative-`document()` workaround would need an engine loader callback or
-base-URI-aware `document()` (rewriting only static literals would be
-partial). Callers needing external documents should pass absolute
-filesystem paths (or arrange the file relative to the process working
-directory), while using `CompileOptions::base_uri` / `catalog` for
-`xsl:include` / `xsl:import` / `xsl:import-schema` and
-`CompileOptions::schema_resolver` for schemas.
+`tests/xslt_base_uri_document.rs` pins this behaviour for both path and
+`file://` base URIs.
 
 ## Streaming
 
@@ -564,9 +568,9 @@ leptris are recorded here and are not simulated:
 
 | Area | Current moxml-rs slice | Upstream blocker |
 |---|---|---|
-| Extension functions | String-valued per-transform `leptris_xpath_register_function` wrapping (`ExtensionFunction` / `TransformOptions`) **and** typed transform-scoped `leptris_xslt_register_function_ex` wrapping (`TypedExtensionFunction`: typed args/returns, node-set/sequence accessors, focus/`current()`, namespace URI resolution, per-transform state, `xsl:try`-catchable coded failures, `XPTY0004` arity errors, RecordStreamer forwarding) | Engine-side remaining items: typed XPath (non-XSLT) registration face; XSLT sequence literals delivered as node-set carriers with opaque atomic nodes; extension-instruction/output-sink registries not exposed as public moxml-rs API (used internally for result-document capture); typed extension functions not in the wasm face; Xalan `nodeset`/EXSLT aliases |
-| Result documents | `apply_to_string_with_documents` / `apply_to_string_with_options_and_documents` (`href => serialized`, AVT href/output attrs, named `xsl:output` formats, method xml/text/html, omit-xml-declaration, indent, declaration version/encoding/standalone; in-memory capture, no file writes) via a rewrite into engine extension instructions | libleptris 1.10.40 `op_result_document` writes a static href file and has no virtual-output/capture API (leptris/leptris#2691); moxml capture limitations: literal instructions in the compiled source only (modules inlined by catalog/base-URI composition are captured; engine-resolved modules are not), no `cdata-section-elements`/`item-separator`/per-result character-map override/body transcoding |
-| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level, forwards string and typed functions), automatic engine result-tree streaming (`result_streaming: true`) and XSLT 3.0 streaming mode (`apply_stream`/`apply_stream_file`/`apply_to_writer`, `StreamOptions`, `check_streamable`; `streaming_mode: true`) | engine gaps tracked by leptris/leptris#2691: `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators, engine-side virtual `xsl:result-document` output |
+| Extension functions | String-valued per-transform `leptris_xpath_register_function` wrapping (`ExtensionFunction` / `TransformOptions`) **and** typed transform-scoped `leptris_xslt_register_function_ex` wrapping (`TypedExtensionFunction`: typed args/returns, node-set/sequence accessors, focus/`current()`, namespace URI resolution, per-transform state, `xsl:try`-catchable coded failures, `XPTY0004` arity errors, RecordStreamer forwarding) | Engine-side remaining items: typed XPath (non-XSLT) registration face; XSLT sequence literals delivered as node-set carriers with opaque atomic nodes; the output-sink registry is used internally for result-document capture and the extension-instruction registry remains engine ABI (neither is a public moxml-rs API); typed extension functions not in the wasm face; Xalan `nodeset`/EXSLT aliases |
+| Result documents | `apply_to_string_with_documents` / `apply_to_string_with_options_and_documents` (`href => serialized`, in-memory capture, no file writes) over the engine's native output-sink registry (catch-all scheme, libleptris 1.10.44 / #2760): AVT hrefs, merged output properties (unnamed/named `xsl:output` + instruction attrs), method xml/text/html, omit-xml-declaration, indent, declaration version/encoding/standalone, cdata-section-elements, item-separator and character maps are applied by the engine serializer; imported/included modules (engine- or moxml-resolved) are captured | `apply_stream*` and `RecordStreamer` do not collect secondary documents; the documents map stores UTF-8 `String` values (declared-encoding decode on non-UTF-8 output); `redirect:write` also targets the catch-all sink |
+| Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level, forwards string and typed functions), automatic engine result-tree streaming (`result_streaming: true`) and XSLT 3.0 streaming mode (`apply_stream`/`apply_stream_file`/`apply_to_writer`, `StreamOptions`, `check_streamable`; `streaming_mode: true`) | engine gaps tracked by leptris/leptris#2691: `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators |
 | Schema-aware XSLT | `schema_aware: true`; `SchemaAwareStylesheet`, `CompileOptions`, `SchemaResolver`, `is_schema_aware`, `validate_source*`, `xsl:validate` instruction, `schema-element()` patterns with substitution groups, `schema-attribute()` XPath node tests, typed `data()`/`instance of`/`cast as`/`castable as`, `xsl:mode typed="strict"` (XTTE0590) | engine follow-ups tracked by leptris/leptris#2692: local element/attribute declaration lookup in `xsl:validate`; `schema-attribute()` template match patterns; `element(name, type)` pattern syntax; wider schema-defined-type atomization/casts |
 | WebAssembly | `moxml::xslt` native-only; model-face wasm bundle (no engine link); wasm XSLT served by the engine bundle (leptris-rs v1.10.42+ wasmface, XSLT 1.0–3.0 compile/apply/params/streaming/string extension functions/schema-aware validation) and bound by moxml-ts (`moxml-ts#88`) | Engine wasmface gaps: record-window streaming native-only; string-only extension callbacks (no typed args/node-set/current()/namespace/state); no result-document capture; schema resolver replaced by `register_file`; `moxml-rs` wasm bundle does not link the engine |
 | Bindings | moxml-py #31, moxml-c ABI, moxml-ts #81, moxml-ruby #1006 (pure-Ruby XSLT 2.0/3.0 lane) | Ruby native XSLT 1.0 extension functions need a safe registration surface in leptris-ruby; typed/event-stream parity follows the engine issues above |

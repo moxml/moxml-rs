@@ -1,6 +1,7 @@
 //! Stylesheet base URI (`CompileOptions::base_uri` / `compile_file`) for
-//! relative `xsl:include` / `xsl:import` resolution with typed extension
-//! functions, and the engine limits of `document()` relative-path resolution.
+//! relative `xsl:include` / `xsl:import` and `document()` resolution with
+//! typed extension functions (libleptris 1.10.44 / #2762), and the
+//! remaining catalog limitation of `document()`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -170,7 +171,7 @@ fn absolute_document_and_self_document_work_with_typed_functions() {
 }
 
 #[test]
-fn relative_document_is_not_resolved_against_base_uri_or_catalog() {
+fn relative_document_resolves_against_base_uri_and_decodes_file_uri() {
     let dir = TempDir::new("document-limits");
     let values = dir.write(
         "styles/values.xml",
@@ -214,25 +215,51 @@ fn relative_document_is_not_resolved_against_base_uri_or_catalog() {
         let doc = Document::parse(b"<root/>").unwrap();
         let output = sheet.apply_to_string(&doc).unwrap();
         assert!(output.contains("<abs>2</abs>"), "{label}: {output}");
-        // libleptris 1.10.40 document() passes the href literally to
-        // leptris_parse_file: relative paths resolve against the process
-        // working directory (not base_uri / catalog), and file:// URIs
-        // are not decoded, so these silently yield an empty node-set.
+        // libleptris 1.10.44 (#2762) resolves relative document() hrefs
+        // against the stylesheet base URI and decodes file:// URIs.
+        // Catalog URI resolution is still not routed through the catalog
+        // resolver, so the urn: lookup stays empty.
         assert!(
-            output.contains("<relative>0</relative>"),
+            output.contains("<relative>2</relative>"),
             "{label}: {output}"
         );
         assert!(
-            output.contains("<parent-relative>0</parent-relative>"),
+            output.contains("<parent-relative>2</parent-relative>"),
             "{label}: {output}"
         );
         assert!(output.contains("<catalog>0</catalog>"), "{label}: {output}");
         assert!(
-            output.contains("<file-uri>0</file-uri>"),
+            output.contains("<file-uri>2</file-uri>"),
             "{label}: {output}"
         );
         assert!(output.contains("<self>1</self>"), "{label}: {output}");
     }
     // The temp values file never exists relative to the process CWD.
     assert!(!Path::new("values.xml").exists());
+}
+
+#[test]
+fn document_base_uri_is_visible_to_xslt_and_xpath() {
+    let style = Stylesheet::compile(
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:template match="/"><out>
+            <base><xsl:value-of select="base-uri(/)"/></base>
+            <uri><xsl:value-of select="document-uri(/)"/></uri>
+          </out></xsl:template>
+        </xsl:stylesheet>"#,
+    )
+    .unwrap();
+    let mut doc = Document::parse(b"<root/>").unwrap();
+    doc.set_base_uri(Some("https://example.org/dir/doc.xml"));
+    let output = style.apply_to_string(&doc).unwrap();
+    assert!(
+        output.contains("<base>https://example.org/dir/doc.xml</base>"),
+        "{output}"
+    );
+    assert!(
+        output.contains("<uri>https://example.org/dir/doc.xml</uri>"),
+        "{output}"
+    );
+    let value = doc.xpath("string(base-uri(/))").unwrap().to_string_value();
+    assert_eq!(value, "https://example.org/dir/doc.xml");
 }

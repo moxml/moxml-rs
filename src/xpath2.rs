@@ -19,48 +19,55 @@
 //! # Value model and engine boundary
 //!
 //! The engine evaluates the full XPath 3.1 grammar (including XPath 2.0
-//! constructs). Its public result boundary classifies a result as
-//! nodeset / boolean / number / string / function item:
+//! constructs). libleptris 1.10.44 exposes a typed result view
+//! (`leptris_xpath_result_item_*`) and function-item introspection
+//! (`leptris_xpath_function_*`), which this lane binds directly:
 //!
-//! * Single atomic results keep their type: `Boolean`, `Number`,
-//!   `String` (typed constructors such as `xs:date` still arrive as
-//!   strings because the engine does not expose its `atomic_type` tag).
-//! * A sequence of atomic items is returned as synthetic text members
-//!   whose type markers are stripped by the engine accessor, so sequence
-//!   members surface as [`XPath2Item::String`] (their lexical value).
+//! * Every item in a result (single scalar, top-level sequence member,
+//!   map/array carrier or function item) is classified by the engine's
+//!   item kind. Atomic members keep their type: `xs:boolean`,
+//!   numeric types (`xs:integer`/`xs:decimal`/`xs:double`/`xs:float`,
+//!   represented as [`XPath2Item::Number`]), string-class atoms
+//!   (`xs:string`, `xs:untypedAtomic`, `xs:anyURI`) and typed atoms
+//!   (`xs:date`, `xs:dateTime`, `xs:time`, durations, the Gregorian
+//!   family, `xs:QName`, hex/base64 binary) as [`XPath2Item::TypedAtom`].
 //! * A map is decoded from the engine's aggregate carrier (`\x03MAP`
 //!   entries with `\x02key\x01value`, per-level `\x0E` escape/unescape
 //!   for nested aggregates) into [`XPath2Item::Map`]; an array decodes
-//!   from `\x03LST` into [`XPath2Item::Array`]. Sequence-valued entries
-//!   and array members (the engine's `\x05` framing with `\x0B`/`\x0C`
-//!   envelopes) decode into [`XPath2Item::Sequence`], including the
-//!   empty sequence. Numeric and boolean leaf markers decode to
-//!   [`XPath2Item::Number`] / [`XPath2Item::Boolean`]; date/time/
-//!   duration/QName/binary markers that survive inside a sequence
-//!   frame decode to [`XPath2Item::TypedAtom`], while unmarked leaf
-//!   values remain strings.
+//!   from `\x03LST` into [`XPath2Item::Array`]. Map keys decode their
+//!   typed key markers to the atomized lexical string. Sequence-valued
+//!   entries and array members (the engine's `\x05` framing with
+//!   `\x0B`/`\x0C` envelopes) decode into [`XPath2Item::Sequence`],
+//!   including the empty sequence.
 //! * Function items (`fn:name#arity`, inline functions, partial
-//!   applications and builtin closures) are classified as
-//!   `LEPTRIS_XPATH_FUNCTION` by the engine or carried in aggregate
-//!   sequences; they decode into [`XPath2Item::Function`] with name,
-//!   arity, parameter and return-type metadata.
+//!   applications and builtin closures) decode into
+//!   [`XPath2Item::Function`] from the engine's introspection API
+//!   (kind, name, arity, parameter names/types, return type, bound
+//!   positions/values), with the carrier decoder as fallback for
+//!   function items nested inside sequences/maps/arrays.
 //! * `XPathVersion::V20` / `V30` / `V31` enforce the same construct
 //!   levels as moxml-ruby's reference parser: inline functions, simple
 //!   map `!`, `||`, dynamic calls, named function references and mixed
 //!   FLWOR clauses require 3.0; map/array constructors, lookup `?` and
-//!   arrow `=>` require 3.1.
+//!   arrow `=>` require 3.1. The engine itself distinguishes only
+//!   strict XPath 1.0 from 3.1.
 //!
 //! External variables use [`XPathVariable`] (`Boolean`, `Number`,
-//! `String`); sequence-valued variables and `current_datetime`
-//! injection need an upstream engine variable/clock API.
+//! `String`); sequence-valued variables still need an upstream engine
+//! variable API (`leptris#2766`). [`XPath2Options::with_current_datetime`]
+//! injects the `current-dateTime()` / `current-date()` /
+//! `current-time()` / `implicit-timezone()` clock and timezone (engine
+//! `leptris_xpath_eval_with_options`, leptris 1.10.47).
 
 use std::collections::HashMap;
 use std::fmt;
 
 use crate::document::{Document, Error, NodeId, Result};
 use crate::extension::ExtensionFunctions;
+use crate::leptris_ffi as ffi;
 use crate::xpath::{
-    evaluate_raw, XPathEngineValue, XPathNode, XPathNodeKind, XPathValue, XPathVariable,
+    evaluate_raw_typed, XPathEngineAtomic, XPathEngineClock, XPathEngineFunctionInfo,
+    XPathEngineTypedItem, XPathNode, XPathVariable,
 };
 
 /// The default XPath version of this lane (matching moxml-ruby's
@@ -105,6 +112,77 @@ impl XPathVersion {
     }
 }
 
+/// The clock and implicit timezone injected into an XPath 2.0/3.1
+/// evaluation (`XPath2Options::with_current_datetime`).
+///
+/// The engine reads `current-dateTime()`, `current-date()`,
+/// `current-time()` and `fn:implicit-timezone()` from this value
+/// instead of the system clock (libleptris 1.10.44 / #2764).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct XPath2CurrentDateTime {
+    unix_seconds: i64,
+    timezone_offset_minutes: i32,
+}
+
+impl XPath2CurrentDateTime {
+    /// A UTC instant: `unix_seconds` since 1970-01-01T00:00:00Z with
+    /// implicit timezone `PT0S` (`Z` suffix).
+    pub fn utc(unix_seconds: i64) -> XPath2CurrentDateTime {
+        XPath2CurrentDateTime {
+            unix_seconds,
+            timezone_offset_minutes: 0,
+        }
+    }
+
+    /// An instant with an explicit timezone offset: `unix_seconds`
+    /// since the Unix epoch (UTC) and `timezone_offset_minutes` east of
+    /// UTC (e.g. `120` for `+02:00`, `-300` for `-05:00`).
+    pub fn from_unix_seconds(
+        unix_seconds: i64,
+        timezone_offset_minutes: i32,
+    ) -> XPath2CurrentDateTime {
+        XPath2CurrentDateTime {
+            unix_seconds,
+            timezone_offset_minutes,
+        }
+    }
+
+    /// Converts a [`std::time::SystemTime`] to an injected instant.
+    pub fn from_system_time(
+        time: std::time::SystemTime,
+        timezone_offset_minutes: i32,
+    ) -> XPath2CurrentDateTime {
+        let unix_seconds = match time.duration_since(std::time::UNIX_EPOCH) {
+            Ok(duration) => duration.as_secs() as i64,
+            Err(error) => {
+                let duration = error.duration();
+                -((duration.as_secs() as i64) + i64::from(duration.subsec_nanos() > 0))
+            }
+        };
+        XPath2CurrentDateTime::from_unix_seconds(unix_seconds, timezone_offset_minutes)
+    }
+
+    /// The current system time as an injected instant (the engine
+    /// ignores sub-second precision: `current-dateTime()` renders
+    /// whole seconds).
+    pub fn now(timezone_offset_minutes: i32) -> XPath2CurrentDateTime {
+        XPath2CurrentDateTime::from_system_time(
+            std::time::SystemTime::now(),
+            timezone_offset_minutes,
+        )
+    }
+
+    /// The instant in seconds since 1970-01-01T00:00:00Z.
+    pub fn unix_seconds(&self) -> i64 {
+        self.unix_seconds
+    }
+
+    /// The timezone offset east of UTC in minutes.
+    pub fn timezone_offset_minutes(&self) -> i32 {
+        self.timezone_offset_minutes
+    }
+}
+
 /// The kind of an XPath 3.0 function item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum XPath2FunctionKind {
@@ -119,14 +197,16 @@ pub enum XPath2FunctionKind {
     Builtin,
 }
 
-/// An XPath 3.0 function item decoded from the engine's carrier.
+/// An XPath 3.0 function item decoded from the engine.
 ///
-/// The engine keeps function items as opaque carriers; this is the
-/// public view (matching the metadata moxml-ruby's
-/// `Moxml::XPath2::Function` exposes). Inline functions carry their
-/// parameter names/types and return type; named references carry their
-/// lexical name and arity; partial applications also report the
-/// 1-based parameter positions already bound.
+/// The public view matching the metadata moxml-ruby's
+/// `Moxml::XPath2::Function` exposes, populated from the engine's
+/// `leptris_xpath_function_*` introspection API for top-level results
+/// (carrier decoding as fallback for function items nested in
+/// sequences/maps/arrays). Inline functions carry their parameter
+/// names/types and return type; named references carry their lexical
+/// name and arity; partial applications also report the 1-based
+/// parameter positions and bound lexical values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XPath2Function {
     kind: XPath2FunctionKind,
@@ -136,6 +216,7 @@ pub struct XPath2Function {
     parameter_types: Vec<Option<String>>,
     return_type: Option<String>,
     bound_positions: Vec<usize>,
+    bound_values: Vec<String>,
 }
 
 impl XPath2Function {
@@ -174,6 +255,13 @@ impl XPath2Function {
     /// The 1-based parameter positions bound by a partial application.
     pub fn bound_positions(&self) -> &[usize] {
         &self.bound_positions
+    }
+
+    /// The bound argument lexical forms of a partial application,
+    /// aligned with [`Self::bound_positions`] (the engine's
+    /// `leptris_xpath_function_bound_value` accessors).
+    pub fn bound_values(&self) -> &[String] {
+        &self.bound_values
     }
 
     /// True for a named function reference (`name#arity`).
@@ -263,14 +351,40 @@ impl XPath2AtomKind {
             XPath2AtomKind::Base64Binary => "xs:base64Binary",
         }
     }
+
+    /// Resolves an engine atomic type name (`"xs:date"`,
+    /// `"xs:yearMonthDuration"`, `"xs:QName"`, ...) to its kind.
+    /// Returns `None` for untyped/string/numeric/boolean atoms, which
+    /// are represented by [`XPath2Item::String`], [`XPath2Item::Number`]
+    /// and [`XPath2Item::Boolean`].
+    pub fn from_type_name(name: &str) -> Option<XPath2AtomKind> {
+        let local = name.strip_prefix("xs:").unwrap_or(name);
+        match local {
+            "date" => Some(XPath2AtomKind::Date),
+            "dateTime" => Some(XPath2AtomKind::DateTime),
+            "time" => Some(XPath2AtomKind::Time),
+            "duration" | "yearMonthDuration" | "dayTimeDuration" => Some(XPath2AtomKind::Duration),
+            "gYear" => Some(XPath2AtomKind::GYear),
+            "gYearMonth" => Some(XPath2AtomKind::GYearMonth),
+            "gMonthDay" => Some(XPath2AtomKind::GMonthDay),
+            "gDay" => Some(XPath2AtomKind::GDay),
+            "gMonth" => Some(XPath2AtomKind::GMonth),
+            "QName" => Some(XPath2AtomKind::QName),
+            "hexBinary" => Some(XPath2AtomKind::HexBinary),
+            "base64Binary" => Some(XPath2AtomKind::Base64Binary),
+            _ => None,
+        }
+    }
 }
 
-/// A typed XSD atomic value whose type marker survived inside an
-/// engine carrier (sequence-valued map entries and array members).
+/// A typed XSD atomic value (date/time/duration/Gregorian/QName/binary
+/// family).
 ///
-/// Top-level single results and top-level sequence members lose their
-/// atomic type at the public engine boundary and surface as
-/// [`XPath2Item::String`]; see `docs/xpath2.md` for the engine gap.
+/// Every atomic item (single result, top-level sequence member or
+/// carrier leaf) whose engine type is one of these families surfaces
+/// as `TypedAtom`; numeric, boolean and string-class atoms surface as
+/// [`XPath2Item::Number`], [`XPath2Item::Boolean`] and
+/// [`XPath2Item::String`]. See `docs/xpath2.md`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XPath2Atom {
     kind: XPath2AtomKind,
@@ -314,8 +428,7 @@ pub enum XPath2Item {
     /// attribute/namespace node (`XPathNode.kind == Attribute` /
     /// `Namespace`, with `owner` set).
     Node(XPathNode),
-    /// A string / untypedAtomic / anyURI (or a sequence member whose
-    /// engine boundary type was erased).
+    /// An `xs:string` / `xs:untypedAtomic` / `xs:anyURI` value.
     String(String),
     /// An `xs:double` / `xs:float` / `xs:integer` / `xs:decimal`
     /// value.
@@ -331,9 +444,8 @@ pub enum XPath2Item {
     /// member (a single-item sequence collapses to that item; the
     /// empty sequence is an empty vector).
     Sequence(Vec<XPath2Item>),
-    /// A typed atomic value preserved from a carrier marker
-    /// (`xs:date`, `xs:dateTime`, `xs:time`, `xs:duration`,
-    /// `xs:QName`, the Gregorian and binary families).
+    /// A typed atomic value (`xs:date`, `xs:dateTime`, `xs:time`,
+    /// `xs:duration`, `xs:QName`, the Gregorian and binary families).
     TypedAtom(XPath2Atom),
     /// An XPath 3.0 function item (named reference, inline function,
     /// partial application or builtin closure).
@@ -478,10 +590,12 @@ pub struct XPath2Options {
     variables: HashMap<String, XPathVariable>,
     functions: Option<ExtensionFunctions>,
     version: XPathVersion,
+    current_datetime: Option<XPath2CurrentDateTime>,
 }
 
 impl XPath2Options {
-    /// Default options: document root context, no variables, version 3.1.
+    /// Default options: document root context, no variables, version 3.1
+    /// and the engine's system UTC clock.
     pub fn new() -> XPath2Options {
         XPath2Options::default()
     }
@@ -516,9 +630,25 @@ impl XPath2Options {
         self
     }
 
+    /// Injects the clock/timezone read by `current-dateTime()`,
+    /// `current-date()`, `current-time()` and `implicit-timezone()`
+    /// (moxml-ruby's `current_datetime:` option).
+    pub fn with_current_datetime(
+        mut self,
+        current_datetime: XPath2CurrentDateTime,
+    ) -> XPath2Options {
+        self.current_datetime = Some(current_datetime);
+        self
+    }
+
     /// The selected language level.
     pub fn version(&self) -> XPathVersion {
         self.version
+    }
+
+    /// The injected clock, when set.
+    pub fn current_datetime(&self) -> Option<XPath2CurrentDateTime> {
+        self.current_datetime
     }
 }
 
@@ -577,15 +707,22 @@ pub fn evaluate_with_options(
     options: &XPath2Options,
 ) -> Result<XPath2Result> {
     validate_version(expression, options.version)?;
-    let value = evaluate_raw(
+    let items = evaluate_raw_typed(
         doc,
         options.context,
         expression,
         namespaces,
         &options.variables,
         options.functions.as_ref(),
+        // The engine exposes strict XPath 1.0 and full 3.1 only; the
+        // 2.0/3.0 construct levels are enforced by `validate_version`.
+        ffi::LEPTRIS_XPATH_31,
+        options.current_datetime.map(|datetime| XPathEngineClock {
+            unix_seconds: datetime.unix_seconds(),
+            timezone_offset_minutes: datetime.timezone_offset_minutes(),
+        }),
     )?;
-    engine_value_to_result(value)
+    typed_items_to_result(items)
 }
 
 /// The legacy free function form (`evaluate(doc, expr, ns)` with no
@@ -605,49 +742,222 @@ pub fn evaluate_with_variables(
     )
 }
 
-fn engine_value_to_result(value: XPathEngineValue) -> Result<XPath2Result> {
-    match value {
-        XPathEngineValue::Value(value) => Ok(value_to_result(value)),
-        XPathEngineValue::Function(carrier) => {
-            let function = decode_function_carrier(&carrier).ok_or_else(|| {
+fn typed_items_to_result(items: Vec<XPathEngineTypedItem>) -> Result<XPath2Result> {
+    let mut decoded = Vec::with_capacity(items.len());
+    for item in items {
+        decoded.push(typed_item_to_public(item)?);
+    }
+    Ok(match decoded.len() {
+        0 => XPath2Result::Empty,
+        1 => XPath2Result::Item(decoded.into_iter().next().expect("len 1")),
+        _ => XPath2Result::Sequence(decoded),
+    })
+}
+
+fn typed_item_to_public(item: XPathEngineTypedItem) -> Result<XPath2Item> {
+    Ok(match item {
+        XPathEngineTypedItem::Node(node) => XPath2Item::Node(node),
+        XPathEngineTypedItem::Atomic(atomic) => decode_atomic(atomic),
+        XPathEngineTypedItem::Map(raw) => {
+            decode_carrier(&raw).unwrap_or_else(|| XPath2Item::Map(Vec::new()))
+        }
+        XPathEngineTypedItem::Array(raw) => {
+            decode_carrier(&raw).unwrap_or_else(|| XPath2Item::Array(Vec::new()))
+        }
+        XPathEngineTypedItem::Function { carrier, info } => {
+            let function = match info {
+                Some(info) => function_from_engine(info, &carrier),
+                None => decode_function_carrier(&carrier),
+            }
+            .ok_or_else(|| {
                 Error::XPath(format!(
                     "unrecognised XPath function item carrier: {}",
                     carrier.escape_debug()
                 ))
             })?;
-            Ok(XPath2Result::Item(XPath2Item::Function(function)))
+            XPath2Item::Function(function)
         }
+    })
+}
+
+fn decode_atomic(atomic: XPathEngineAtomic) -> XPath2Item {
+    let type_name = atomic.type_name.as_deref().unwrap_or("");
+    let lexical = atomic.lexical.clone().unwrap_or_else(|| {
+        atomic
+            .raw
+            .as_deref()
+            .map(strip_atomic_marker)
+            .unwrap_or_default()
+    });
+    match type_name {
+        "xs:boolean" => {
+            let value = atomic
+                .boolean_value
+                .unwrap_or_else(|| lexical == "true" || lexical == "1" || lexical == "t");
+            XPath2Item::Boolean(value)
+        }
+        "xs:integer" | "xs:decimal" | "xs:double" | "xs:float" => {
+            let number = atomic
+                .number_value
+                .or_else(|| parse_xpath_number(&lexical))
+                .or_else(|| atomic.is_int.then_some(atomic.int_value as f64))
+                .unwrap_or(f64::NAN);
+            XPath2Item::Number(number)
+        }
+        "xs:string" | "xs:untypedAtomic" | "xs:anyURI" | "" => XPath2Item::String(lexical),
+        other => match XPath2AtomKind::from_type_name(other) {
+            Some(kind) => XPath2Item::TypedAtom(XPath2Atom::new(kind, lexical)),
+            None => XPath2Item::String(lexical),
+        },
     }
 }
 
-fn value_to_result(value: XPathValue) -> XPath2Result {
-    match value {
-        XPathValue::Boolean(boolean) => XPath2Result::Item(XPath2Item::Boolean(boolean)),
-        XPathValue::Number(number) => XPath2Result::Item(XPath2Item::Number(number)),
-        XPathValue::String(string) => XPath2Result::Item(XPath2Item::String(string)),
-        XPathValue::NodeSet(nodes) => {
-            let items: Vec<XPath2Item> = nodes.into_iter().map(node_to_item).collect();
-            match items.len() {
-                0 => XPath2Result::Empty,
-                1 => XPath2Result::Item(items.into_iter().next().expect("len 1")),
-                _ => XPath2Result::Sequence(items),
+/// Strips a leading two-byte typed atom marker from a raw carrier when
+/// `item_string` was unavailable (fallback only).
+fn strip_atomic_marker(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == 0x03 {
+        let rest = &raw[2..];
+        if bytes[1] == b'Z' {
+            return rest.split('\u{1a}').next().unwrap_or(rest).to_string();
+        }
+        if bytes[1] == b'B' {
+            return if rest.starts_with('t') {
+                "true".to_string()
+            } else if rest.starts_with('f') {
+                "false".to_string()
+            } else {
+                rest.to_string()
+            };
+        }
+        return rest.to_string();
+    }
+    raw.to_string()
+}
+
+fn bound_value_lexical(raw: &str) -> String {
+    let text = if raw.as_bytes().contains(&0x0e) {
+        String::from_utf8_lossy(&unescape_aggregate(raw.as_bytes())).into_owned()
+    } else {
+        raw.to_string()
+    };
+    match decode_value(&text) {
+        XPath2Item::String(value) => value,
+        XPath2Item::Number(number) => format_xpath_number_lexical(number),
+        XPath2Item::Boolean(boolean) => boolean.to_string(),
+        XPath2Item::TypedAtom(atom) => atom.lexical().to_string(),
+        XPath2Item::Node(node) => node.value.unwrap_or_default(),
+        _ => text,
+    }
+}
+
+fn format_xpath_number_lexical(number: f64) -> String {
+    if number.is_nan() {
+        return "NaN".into();
+    }
+    if number.is_infinite() {
+        return if number.is_sign_positive() {
+            "INF".into()
+        } else {
+            "-INF".into()
+        };
+    }
+    if number.fract() == 0.0 && number.abs() < 1e15 {
+        format!("{}", number as i64)
+    } else {
+        format!("{number}")
+    }
+}
+
+/// Builds the public function-item view from the engine's
+/// introspection APIs (`leptris_xpath_function_*`), with the carrier
+/// decoder as fallback for partial-application base metadata the engine
+/// does not expose (`partial-apply` keeps the base function's name).
+fn function_from_engine(info: XPathEngineFunctionInfo, carrier: &str) -> Option<XPath2Function> {
+    let parsed = decode_function_carrier(carrier);
+    let kind = match info.kind {
+        ffi::LEPTRIS_XPATH_FN_NAMED => XPath2FunctionKind::Named,
+        ffi::LEPTRIS_XPATH_FN_INLINE => XPath2FunctionKind::Inline,
+        ffi::LEPTRIS_XPATH_FN_PARTIAL => XPath2FunctionKind::Partial,
+        ffi::LEPTRIS_XPATH_FN_BUILTIN => XPath2FunctionKind::Builtin,
+        _ => return parsed,
+    };
+    let (parsed_name, parsed_params, parsed_types, parsed_return, parsed_bound_positions) =
+        match parsed {
+            Some(parsed) => (
+                parsed.name,
+                parsed.params,
+                parsed.parameter_types,
+                parsed.return_type,
+                parsed.bound_positions,
+            ),
+            None => (None, Vec::new(), Vec::new(), None, Vec::new()),
+        };
+    let mut name = info.name;
+    let mut params = Vec::new();
+    let mut parameter_types = Vec::new();
+    match kind {
+        XPath2FunctionKind::Inline => {
+            for param in &info.params {
+                match &param.name {
+                    Some(param_name) => {
+                        params.push(param_name.clone());
+                        parameter_types.push(param.type_name.clone());
+                    }
+                    None => {
+                        // The implicit focus parameter of `fn { ... }`
+                        // has no name; keep the public shape (no
+                        // params, arity 1).
+                        if param.type_name.is_some() {
+                            params.push(String::new());
+                            parameter_types.push(param.type_name.clone());
+                        }
+                    }
+                }
             }
         }
-    }
-}
-
-fn node_to_item(node: XPathNode) -> XPath2Item {
-    // Real nodes (arena identity) and synthetic attribute/namespace
-    // nodes (owner element) keep their node shape.
-    if node.node.is_some() || node.owner.is_some() {
-        return XPath2Item::Node(node);
-    }
-    if node.kind == XPathNodeKind::Text {
-        if let Some(value) = node.value.as_deref() {
-            return decode_item_content(value);
+        XPath2FunctionKind::Partial => {
+            if name.is_none() {
+                name = parsed_name;
+            }
+            params = parsed_params;
+            parameter_types = parsed_types;
         }
+        _ => {}
     }
-    XPath2Item::Node(node)
+    let return_type = match kind {
+        XPath2FunctionKind::Inline | XPath2FunctionKind::Partial => {
+            info.return_type.or(parsed_return)
+        }
+        _ => None,
+    };
+    let bound_positions = if kind == XPath2FunctionKind::Partial {
+        if info.bound_positions.is_empty() {
+            parsed_bound_positions
+        } else {
+            info.bound_positions
+        }
+    } else {
+        Vec::new()
+    };
+    let bound_values = if kind == XPath2FunctionKind::Partial {
+        info.bound_values
+            .iter()
+            .map(|raw| bound_value_lexical(raw))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(XPath2Function {
+        kind,
+        name,
+        arity: info.arity,
+        params,
+        parameter_types,
+        return_type,
+        bound_positions,
+        bound_values,
+    })
 }
 
 /// Decodes one engine item carrier or raw value: an aggregate
@@ -765,7 +1075,8 @@ fn parse_entries(body: &str) -> Vec<(String, XPath2Item)> {
         if index >= bytes.len() {
             break;
         }
-        let key = String::from_utf8_lossy(&bytes[key_start..index]).into_owned();
+        let raw_key = String::from_utf8_lossy(&bytes[key_start..index]).into_owned();
+        let key = decode_map_key(&raw_key);
         index += 1;
         let value_start = index;
         while index < bytes.len() && bytes[index] != 0x02 {
@@ -775,6 +1086,38 @@ fn parse_entries(body: &str) -> Vec<(String, XPath2Item)> {
         entries.push((key, decode_value(&raw)));
     }
     entries
+}
+
+/// Decodes a map/array entry key: the engine stamps typed keys with
+/// the same `\x03<mark>` atomic markers as sequence members (numeric,
+/// boolean, temporal, QName, binary); string keys stay unmarked. The
+/// public map key is the atomized lexical string.
+fn decode_map_key(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == 0x03 {
+        let marker = bytes[1] as char;
+        let rest = &raw[2..];
+        return match marker {
+            'B' => {
+                if rest.starts_with('t') {
+                    "true".to_string()
+                } else if rest.starts_with('f') {
+                    "false".to_string()
+                } else {
+                    rest.to_string()
+                }
+            }
+            'Z' => rest.split('\u{1a}').next().unwrap_or(rest).to_string(),
+            'N' | 'D' | 'O' | 'F' | 'U' | 'E' | 'T' | 't' | 'd' | 'Y' | 'J' | 'K' | 'Q' | 'H'
+            | 'X' | 'W' => rest.to_string(),
+            _ => raw.to_string(),
+        };
+    }
+    if raw.as_bytes().contains(&0x0e) {
+        let unescaped = unescape_aggregate(raw.as_bytes());
+        return String::from_utf8_lossy(&unescaped).into_owned();
+    }
+    raw.to_string()
 }
 
 fn unescape_aggregate(raw: &[u8]) -> Vec<u8> {
@@ -923,6 +1266,7 @@ fn parse_named_function(rest: &str) -> Option<XPath2Function> {
         parameter_types: Vec::new(),
         return_type: None,
         bound_positions: Vec::new(),
+        bound_values: Vec::new(),
     })
 }
 
@@ -944,6 +1288,7 @@ fn parse_inline_function(rest: &str) -> Option<XPath2Function> {
             parameter_types: Vec::new(),
             return_type,
             bound_positions: Vec::new(),
+            bound_values: Vec::new(),
         });
     }
     let mut params = Vec::new();
@@ -972,6 +1317,7 @@ fn parse_inline_function(rest: &str) -> Option<XPath2Function> {
         parameter_types,
         return_type,
         bound_positions: Vec::new(),
+        bound_values: Vec::new(),
     })
 }
 
@@ -986,6 +1332,7 @@ fn parse_builtin_function(rest: &str) -> Option<XPath2Function> {
         parameter_types: Vec::new(),
         return_type: None,
         bound_positions: Vec::new(),
+        bound_values: Vec::new(),
     })
 }
 
@@ -999,6 +1346,7 @@ fn parse_partial_function(rest: &str) -> Option<XPath2Function> {
     let (bind_count_str, mut bindings) = after_base.split_once(':')?;
     let bind_count = bind_count_str.parse::<usize>().ok()?;
     let mut bound_positions = Vec::new();
+    let mut bound_values = Vec::new();
     for _ in 0..bind_count {
         let (pos_str, after_pos) = bindings.split_once(':')?;
         let pos = pos_str.parse::<usize>().ok()?;
@@ -1008,6 +1356,7 @@ fn parse_partial_function(rest: &str) -> Option<XPath2Function> {
             return None;
         }
         bound_positions.push(pos);
+        bound_values.push(bound_value_lexical(&after_len_str[..len]));
         bindings = &after_len_str[len..];
     }
     let base_function = decode_function_carrier(base);
@@ -1034,6 +1383,7 @@ fn parse_partial_function(rest: &str) -> Option<XPath2Function> {
         parameter_types,
         return_type,
         bound_positions,
+        bound_values,
     })
 }
 
