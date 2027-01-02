@@ -88,9 +88,9 @@ cat doc.xml | moxml xpath '//title/text()' -
 ## `moxml validate`
 
 ```
-moxml validate <file|-> --xsd <schema> [--json]
-moxml validate <file|-> --relaxng <schema> [--json]
-moxml validate <file|-> --schematron <schema> [--phase <phase>] [--json]
+moxml validate <file|-> --xsd <schema> [--json | --sarif]
+moxml validate <file|-> --relaxng <schema> [--json | --sarif]
+moxml validate <file|-> --schematron <schema> [--phase <phase>] [--json | --sarif]
 ```
 
 Validates the document against any combination of XSD (`moxml::xsd`),
@@ -100,16 +100,29 @@ schema option is required. `--phase` selects a Schematron phase id
 (`#DEFAULT` and `#ALL` are recognized by the library) and requires
 `--schematron`.
 
+The command is a thin wrapper over the public library facade
+`moxml::validation` (`Request`, `Report`, `Finding`, `validate_bytes`,
+`validate_file`, `validate_document`, `sarif`, `json`, `text`), the Rust
+counterpart of `Moxml::Validation` (moxml-ruby): same validator order
+(`parse`, `xsd`, `relaxng`, `schematron`), same finding kinds and the
+same SARIF rule/result layout. Findings are deterministically ordered by
+validator family, line, column, path, id and message.
+
+An XML well-formedness failure is reported as a `parse` finding with
+kind `parse-error` (the document is invalid, exit status 1), not as a
+runtime error. Schema compilation and I/O failures remain runtime errors.
+
 Schematron validity follows ISO/IEC 19757-3: failed `sch:assert`
 assertions make the document invalid; fired `sch:report` entries are
-informational, are printed, and do not change the exit status.
+informational (severity `note`), are printed, and do not change the exit
+status.
 
 Human-readable output prints one line per finding and `valid` when there
 are no findings:
 
 ```
-schematron: duplicate id a [kind: failed-assert] [pattern: ids] [rule: item-rule] [assertion: id-unique] [path: /root[1]/item[1]] [line 1, column 7]
 xsd: element 'item' @1:13: attribute 'id': required but absent [path: id] [line 1, column 13]
+schematron: duplicate id a [kind: failed-assert] [pattern: ids] [rule: item-rule] [assertion: id-unique] [path: /root[1]/item[1]] [line 1, column 7]
 ```
 
 With `--json`:
@@ -121,11 +134,13 @@ With `--json`:
   "findings": [
     {
       "validator": "schematron",
-      "kind": "failed-assert",
       "message": "duplicate id a",
       "path": "/root[1]/item[1]",
       "line": 1,
       "column": 7,
+      "severity": "error",
+      "id": "id-unique",
+      "kind": "failed-assert",
       "pattern": "ids",
       "rule": "item-rule",
       "assertion": "id-unique",
@@ -135,10 +150,17 @@ With `--json`:
 }
 ```
 
-Every finding has `validator` (`xsd`, `relaxng` or `schematron`),
-`message`, `path`, `line` and `column`. Schematron findings additionally
-carry `kind` (`failed-assert` or `successful-report`) and, when declared
-in the schema, `pattern`, `rule`, `assertion` and `test`.
+Every finding has `validator` (`parse`, `xsd`, `relaxng` or
+`schematron`), `severity` (`error`, `warning` or `note`), `kind`,
+`message`, `path`, `line` and `column`. Schematron findings also carry
+`id`, `role`, `flag`, `pattern`, `rule`, `assertion` and `test` when
+declared in the schema.
+
+With `--sarif` the command prints a SARIF 2.1.0 log (`$schema`,
+`version`, one `run` with tool driver `moxml-validate`, one rule per
+finding family/id and one result per finding with
+`physicalLocation.artifactLocation.uri` and `region.startLine` /
+`startColumn`), identical to `Moxml::Validation.sarif`.
 
 Exit status: `0` valid, `1` invalid or runtime error, `2` usage error.
 
@@ -147,6 +169,7 @@ moxml validate doc.xml --xsd schema.xsd
 moxml validate doc.xml --relaxng schema.rng
 moxml validate doc.xml --schematron rules.sch --phase ids-only
 moxml validate doc.xml --xsd schema.xsd --schematron rules.sch --json
+moxml validate doc.xml --xsd schema.xsd --sarif
 ```
 
 ## `moxml c14n`

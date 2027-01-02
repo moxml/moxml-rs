@@ -12,12 +12,10 @@ use std::io::{Read, Write};
 use moxml::c14n::{self, CanonicalizeOptions, ExclusiveOptions};
 use moxml::document::{Document, Error as DocError, NodeId, NodeKind, SerializeOptions};
 use moxml::formatter;
-use moxml::relaxng;
-use moxml::schematron;
 #[cfg(feature = "crypto")]
 use moxml::signature::{self, Key, SingleVerificationResult, VerificationCode};
+use moxml::validation::{self, Request};
 use moxml::xpath::{self, XPathNode, XPathNodeKind, XPathValue};
-use moxml::xsd;
 
 use super::help;
 
@@ -54,7 +52,7 @@ const VALIDATE_SPEC: CommandSpec = CommandSpec {
     positionals: "<file|->",
     positional_count: 1,
     variable_positionals: false,
-    flags: &["--json"],
+    flags: &["--json", "--sarif"],
     value_options: &["--xsd", "--relaxng", "--schematron", "--phase"],
     repeatable: &[],
 };
@@ -640,212 +638,54 @@ fn parent_element_path(doc: &Document, id: NodeId) -> Option<String> {
 // validate
 // ---------------------------------------------------------------------------
 
-struct Finding {
-    validator: &'static str,
-    message: String,
-    path: Option<String>,
-    line: Option<usize>,
-    column: Option<usize>,
-    /// Whether the finding makes the document invalid. Every XSD and
-    /// RELAX NG finding fails validation; for Schematron, failed
-    /// assertions fail validation and fired reports are informational.
-    failing: bool,
-    kind: Option<&'static str>,
-    pattern: Option<String>,
-    rule: Option<String>,
-    assertion: Option<String>,
-    test: Option<String>,
-}
-
-impl Finding {
-    fn to_json(&self) -> serde_json::Value {
-        let mut map = serde_json::Map::new();
-        map.insert("validator".to_string(), serde_json::json!(self.validator));
-        if let Some(kind) = self.kind {
-            map.insert("kind".to_string(), serde_json::json!(kind));
-        }
-        map.insert("message".to_string(), serde_json::json!(self.message));
-        map.insert("path".to_string(), serde_json::json!(self.path));
-        map.insert("line".to_string(), serde_json::json!(self.line));
-        map.insert("column".to_string(), serde_json::json!(self.column));
-        if let Some(pattern) = &self.pattern {
-            map.insert("pattern".to_string(), serde_json::json!(pattern));
-        }
-        if let Some(rule) = &self.rule {
-            map.insert("rule".to_string(), serde_json::json!(rule));
-        }
-        if let Some(assertion) = &self.assertion {
-            map.insert("assertion".to_string(), serde_json::json!(assertion));
-        }
-        if let Some(test) = &self.test {
-            map.insert("test".to_string(), serde_json::json!(test));
-        }
-        serde_json::Value::Object(map)
-    }
-
-    fn human(&self) -> String {
-        let mut line = format!("{}: {}", self.validator, self.message);
-        if let Some(kind) = self.kind {
-            line.push_str(&format!(" [kind: {kind}]"));
-        }
-        if let Some(pattern) = &self.pattern {
-            line.push_str(&format!(" [pattern: {pattern}]"));
-        }
-        if let Some(rule) = &self.rule {
-            line.push_str(&format!(" [rule: {rule}]"));
-        }
-        if let Some(assertion) = &self.assertion {
-            line.push_str(&format!(" [assertion: {assertion}]"));
-        }
-        if let Some(path) = &self.path {
-            line.push_str(&format!(" [path: {path}]"));
-        }
-        match (self.line, self.column) {
-            (Some(line_number), Some(column)) => {
-                line.push_str(&format!(" [line {line_number}, column {column}]"))
-            }
-            (Some(line_number), None) => line.push_str(&format!(" [line {line_number}]")),
-            (None, Some(column)) => line.push_str(&format!(" [column {column}]")),
-            (None, None) => {}
-        }
-        line
-    }
-}
-
 fn cmd_validate(args: &[String]) -> Result<i32, CliError> {
     let Some(parsed) = parse_args(args, &VALIDATE_SPEC)? else {
         return Ok(0);
     };
     let file = &parsed.positionals[0];
-    let xsd_path = parsed.value("--xsd");
-    let relaxng_path = parsed.value("--relaxng");
-    let schematron_path = parsed.value("--schematron");
-    let phase = parsed.value("--phase");
-    if xsd_path.is_none() && relaxng_path.is_none() && schematron_path.is_none() {
+    let request = Request {
+        xsd: parsed
+            .value("--xsd")
+            .map(|path| vec![path.into()])
+            .unwrap_or_default(),
+        relaxng: parsed
+            .value("--relaxng")
+            .map(|path| vec![path.into()])
+            .unwrap_or_default(),
+        schematron: parsed
+            .value("--schematron")
+            .map(|path| vec![path.into()])
+            .unwrap_or_default(),
+        phase: parsed.value("--phase").map(str::to_string),
+    };
+    if request.is_empty() {
         return Err(CliError::usage(
             "validate requires --xsd <schema>, --relaxng <schema> or --schematron <schema>",
             help::VALIDATE_USAGE,
         ));
     }
-    if phase.is_some() && schematron_path.is_none() {
+    if request.phase.is_some() && request.schematron.is_empty() {
         return Err(CliError::usage(
             "--phase requires --schematron <schema>",
             help::VALIDATE_USAGE,
         ));
     }
-    let xsd_schema =
-        match xsd_path {
-            Some(path) => Some(xsd::Schema::compile_file(path).map_err(|e| {
-                CliError::runtime(format!("cannot compile XSD schema '{path}': {e}"))
-            })?),
-            None => None,
-        };
-    let relaxng_schema = match relaxng_path {
-        Some(path) => Some(relaxng::Schema::compile_file(path).map_err(|e| {
-            CliError::runtime(format!("cannot compile RELAX NG schema '{path}': {e}"))
-        })?),
-        None => None,
-    };
-    let schematron_schema = match schematron_path {
-        Some(path) => Some(schematron::SchematronSchema::parse_file(path).map_err(|e| {
-            CliError::runtime(format!("cannot compile Schematron schema '{path}': {e}"))
-        })?),
-        None => None,
-    };
     let bytes = read_input(file)?;
-    let doc = Document::parse(&bytes)
-        .map_err(|e| CliError::runtime(format!("cannot parse {}: {e}", input_label(file))))?;
-    let mut findings = Vec::new();
-    if let Some(schema) = &xsd_schema {
-        for error in schema.validate(&doc) {
-            findings.push(Finding {
-                validator: "xsd",
-                message: error.message,
-                path: error.path,
-                line: error.line,
-                column: error.column,
-                failing: true,
-                kind: None,
-                pattern: None,
-                rule: None,
-                assertion: None,
-                test: None,
-            });
-        }
-    }
-    if let Some(schema) = &relaxng_schema {
-        let errors = schema
-            .validate_errors(&doc)
-            .map_err(|e| CliError::runtime(format!("RELAX NG validation failed: {e}")))?;
-        for error in errors {
-            let located = error.line > 0;
-            findings.push(Finding {
-                validator: "relaxng",
-                message: error.message,
-                path: None,
-                line: if located {
-                    Some(error.line as usize)
-                } else {
-                    None
-                },
-                column: if located {
-                    Some(error.column.max(0) as usize)
-                } else {
-                    None
-                },
-                failing: true,
-                kind: None,
-                pattern: None,
-                rule: None,
-                assertion: None,
-                test: None,
-            });
-        }
-    }
-    if let Some(schema) = &schematron_schema {
-        let options = schematron::ValidateOptions {
-            phase: phase.map(str::to_string),
-        };
-        let errors = schema
-            .validate_xml_with_options(&bytes, &options)
-            .map_err(|e| CliError::runtime(format!("Schematron validation failed: {e}")))?;
-        for error in errors {
-            let is_assert = error.is_assert();
-            findings.push(Finding {
-                validator: "schematron",
-                message: error.message,
-                path: Some(error.location.path),
-                line: error.location.line,
-                column: error.location.column,
-                failing: is_assert,
-                kind: Some(if is_assert {
-                    "failed-assert"
-                } else {
-                    "successful-report"
-                }),
-                pattern: error.pattern_id,
-                rule: error.rule_id,
-                assertion: error.assertion_id,
-                test: Some(error.test),
-            });
-        }
-    }
-    let valid = findings.iter().all(|finding| !finding.failing);
-    if parsed.flag("--json") {
-        let findings_json: Vec<serde_json::Value> = findings.iter().map(Finding::to_json).collect();
-        let value = serde_json::json!({
-            "file": file,
-            "valid": valid,
-            "findings": findings_json,
-        });
-        print_json(&value)?;
-    } else if findings.is_empty() {
-        print_lines(&["valid".to_string()]);
+    let label = if file == "-" {
+        "standard input".to_string()
     } else {
-        let lines: Vec<String> = findings.iter().map(Finding::human).collect();
-        print_lines(&lines);
+        file.clone()
+    };
+    let report = validation::validate_bytes(&bytes, &label, &request)
+        .map_err(|error| CliError::runtime(error.message))?;
+    if parsed.flag("--sarif") {
+        print_json(&report.to_sarif())?;
+    } else if parsed.flag("--json") {
+        print_json(&report.to_json())?;
+    } else {
+        print_text(&report.to_text());
     }
-    Ok(if valid { 0 } else { 1 })
+    Ok(if report.valid { 0 } else { 1 })
 }
 
 // ---------------------------------------------------------------------------

@@ -92,6 +92,8 @@ pub mod schematron;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unified;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod validation;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod xslt;
 
 #[cfg(not(target_arch = "wasm32"))]
