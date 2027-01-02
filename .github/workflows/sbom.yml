@@ -25,7 +25,7 @@ permissions:
 jobs:
   sbom:
     name: Generate CycloneDX SBOM
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -54,7 +54,7 @@ jobs:
     name: Attach SBOM to release
     if: github.event_name == 'release'
     needs: sbom
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: write
