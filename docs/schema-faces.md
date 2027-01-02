@@ -91,6 +91,25 @@ suite compiles it with the JSON Schema face and validates every
 description emitted above against it, and checks that a wrong
 `schema_version` is rejected.
 
+## XSD content-model checks (`moxml::xsd::Schema::content_valid`)
+
+`Schema::content_valid(element_name, children) -> Option<bool>` is the
+content-model-only slice mirroring moxml-ruby's
+`XSD::Schema#content_valid?` and libleptris's
+`leptris_xsd_content_valid`. `element_name` is the local name of a
+top-level (global) `xs:element` declaration; `children` is the child
+sequence as `(local_name, Option<ns_uri>)` pairs in document order
+(`None` or an empty URI means no namespace). `Some(true)` means the
+sequence satisfies the declaration's content model (sequence / choice /
+all with occurrence bounds and `xs:any` wildcards); `Some(false)` means
+it does not; `None` is the engine's `-1` unknown-element contract
+(moxml-ruby raises `ArgumentError`). Schemas compiled through the
+engine (`Schema::compile_file` / `Schema::compile_set`, native targets)
+answer through `leptris_xsd_content_valid`; string-compiled schemas
+answer from the structural model with the same element, namespace,
+occurrence and wildcard semantics. `tests/xsd_content_valid.rs` covers
+both paths.
+
 ## DTD (`moxml::dtd`)
 
 - **Validation** (engine-backed through libleptris's `leptris/dtd.h`):

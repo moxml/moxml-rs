@@ -15,11 +15,12 @@ direction of moxml-rs#2 and [data-plane.md](data-plane.md).
 | source spans | `Document::node_span`, `node_source_span`, `start_tag_span`, `end_tag_span`, `attribute_spans`, `attribute_value_span`; `ElementRow::span` / `attribute_spans` |
 | HTML parse (leptris-rs) | `Document::parse_html`, `parse_html4`, `parse_html_with(&HtmlParseOptions)` |
 | HTML serialize (leptris-rs) | `Document::to_html`, `to_html_with(&HtmlSerializeOptions)` |
-| XSD structural validation | `moxml::xsd::{Schema, compile_xsd}`; `Schema::compile`, `validate`, `is_valid`, `validate_xml` |
+| XSD structural validation | `moxml::xsd::{Schema, compile_xsd}`; `Schema::compile`, `validate`, `is_valid`, `validate_xml`, `simple_valid`, `content_valid` |
 | Schematron validation | `moxml::schematron::{SchematronSchema, ValidateOptions, Finding, FindingKind, Location, ValidationSummary, QueryBinding}`; `SchematronSchema::parse`, `parse_str`, `parse_file`, `validate`, `validate_xml`, `validate_with_options`, `validate_xml_with_options`, `check`, `check_xml`, `is_valid`, `is_valid_xml` |
 | Unified five-format model | `moxml::unified::{Format, UnifiedDocument, UnifiedValue, QueryResult, Change, ChangeKind, Error}` — see [unified-model.md](unified-model.md) |
 | canonicalize (C14N) | `Document::canonicalize`, `canonicalize_with(&CanonicalizeOptions)`; `Document::canonicalize_exclusive`, `canonicalize_exclusive_with(&ExclusiveOptions)`; `moxml::c14n::{canonicalize, canonicalize_xml, canonicalize_exclusive, canonicalize_exclusive_xml}` |
 | canonical digest | `Document::canonical_digest`, `canonical_digest_with(&CanonicalizeOptions)`; `moxml::c14n::{canonical_digest, canonical_digest_xml}` |
+| subtree digest | `Document::node_digest(id, drop_ws_text)`, `node_digest_with_flags(id, DigestFlags)`; `moxml::document::DigestFlags` (`DROP_WS_TEXT`, `ATTR_ORDER`) |
 | handle layer (convenience) | `NodeId`: `root`, `name`, `attributes`, `children`, `text`, `parent`, `append_element/text/cdata`, `set_attribute`, `declare_namespace` |
 | borrowed reads (moxml-rs#128) | `text_ref`, `content_ref`, `descendant_text_ref`, `attribute_ref`, `attribute_value_ref`, `attributes_ref`, `attribute_pairs_ref`, `local_name_ref`, `prefix_ref`, `namespace_uri_ref`, `node_name_ref`, `attribute_value_source_ref`, `node_source_ref`, `inner_source_ref` |
 | backend seam | `trait Engine { parse, serialize }`; `ReferenceEngine` (XML, dependency-free) and `LeptrisEngine` (leptris-rs XML + HTML, native targets) |
@@ -375,6 +376,32 @@ The canonical digest is the lowercase SHA-256 hex digest of that form
 (comments dropped by default) — the `Canon.digest_xml` shape. The
 conformance dataset's `c14n` family and `tests/c14n.rs` pin both the
 bytes and digests against Ruby moxml/canon vectors.
+
+## Subtree digest (`Document::node_digest`)
+
+`Document::node_digest(id, drop_ws_text) -> Result<u64>` binds
+libleptris's `leptris_node_digest` (engine #869): an on-demand,
+content-defined 64-bit Merkle hash of one subtree — the moxml-ruby
+`Node#digest(drop_ws_text:)` semantics. Element name, prefix, resolved
+namespace URI, namespace declarations on the element, attributes
+(sorted by (namespace URI, local name), first-wins deduplicated) and
+children (document order) participate; text, CDATA, comment and PI
+nodes hash their content. No pointers or addresses participate, so
+digests are stable across processes: equality implies subtree
+equivalence under the flag semantics, inequality implies nothing.
+`drop_ws_text: true` skips whitespace-only text nodes.
+
+`Document::node_digest_with_flags(id, DigestFlags)` exposes the engine
+flag set — `DigestFlags::DROP_WS_TEXT` and `DigestFlags::ATTR_ORDER`
+(document-order attribute hashing instead of the sorted canonical
+order); the engine's `LEPTRIS_DIGEST_ATTR_ORDER` environment opt-in is
+honored on every call. The moxml arena is bridged to the engine the
+same way XPath and XSD validation are: the document is serialized
+(prolog/root/epilog without separator newlines), re-parsed by
+libleptris, and the target node matched by preorder position with its
+node kind checked; unmapped arena nodes (detached nodes, or nodes the
+engine cannot hash) answer `Error::InvalidNode`. Native targets only;
+`tests/node_digest.rs` pins the semantics.
 
 ## Deviations from the data-plane proposal, and why
 

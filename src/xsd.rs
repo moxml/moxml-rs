@@ -821,6 +821,294 @@ impl Schema {
         errors.is_empty()
     }
 
+    /// Content-model check for one element's child sequence.
+    ///
+    /// `element_name` is the local name of a top-level (global)
+    /// `xs:element` declaration; `children` are the child elements'
+    /// `(local_name, namespace_uri)` pairs in document order (`None`
+    /// or an empty URI means no namespace).
+    ///
+    /// Answers `Some(true)` when the sequence satisfies the
+    /// declaration's compiled content model (sequence/choice/all with
+    /// occurrence bounds and `xs:any` wildcards), `Some(false)` when
+    /// it does not, and `None` when `element_name` is not a top-level
+    /// element declaration (the engine's `-1` contract; moxml-ruby's
+    /// `content_valid?` raises `ArgumentError` on that case).
+    ///
+    /// On native targets a schema compiled through the engine
+    /// ([`Schema::compile_file`] / [`Schema::compile_set`]) answers
+    /// through `leptris_xsd_content_valid`; a string-compiled schema
+    /// answers from the structural model with the same element,
+    /// occurrence and wildcard semantics.
+    pub fn content_valid(
+        &self,
+        element_name: &str,
+        children: &[(&str, Option<&str>)],
+    ) -> Option<bool> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(native) = &self.native {
+            return native_content_valid(native, element_name, children);
+        }
+        self.content_valid_structural(element_name, children)
+    }
+
+    fn content_valid_structural(
+        &self,
+        element_name: &str,
+        children: &[(&str, Option<&str>)],
+    ) -> Option<bool> {
+        let exact = NameKey {
+            ns: self.target_namespace.clone(),
+            local: element_name.to_string(),
+        };
+        let decl = self.elements.get(&exact).or_else(|| {
+            self.elements
+                .iter()
+                .find(|(key, _)| key.local == element_name)
+                .map(|(_, decl)| decl)
+        })?;
+        if decl.inline_simple.is_some() {
+            return Some(children.is_empty());
+        }
+        if let Some(complex) = decl.inline_complex.as_deref() {
+            return Some(match &complex.content {
+                Some(model) => self.content_model_valid(model, children),
+                None => children.is_empty(),
+            });
+        }
+        let Some(type_ref) = &decl.type_ref else {
+            // No type attribute: anyType accepts all content.
+            return Some(true);
+        };
+        if type_ref.ns.as_deref() == Some(XSD_NS) || self.simple_types.contains_key(type_ref) {
+            // Built-in or simpleType reference: text-only content.
+            return Some(children.is_empty());
+        }
+        if let Some(complex) = self.complex_types.get(type_ref) {
+            return Some(match &complex.content {
+                Some(model) => self.content_model_valid(model, children),
+                None => children.is_empty(),
+            });
+        }
+        // Unknown type: accept-empty (the engine's contract).
+        Some(children.is_empty())
+    }
+
+    fn content_model_valid(&self, model: &Particle, children: &[(&str, Option<&str>)]) -> bool {
+        self.particle_ends(model, children, 0)
+            .contains(&children.len())
+    }
+
+    /// Possible end positions after matching `particle` starting at
+    /// `start`, honoring its occurrence window. A set-of-positions walk
+    /// (like the engine's NFA) keeps alternatives from being committed
+    /// greedily.
+    fn particle_ends(
+        &self,
+        particle: &Particle,
+        children: &[(&str, Option<&str>)],
+        start: usize,
+    ) -> Vec<usize> {
+        let limit = particle.max.unwrap_or_else(|| {
+            children
+                .len()
+                .saturating_add(particle.min)
+                .saturating_add(1)
+        });
+        let mut reachable = vec![start];
+        let mut accepted = Vec::new();
+        if particle.min == 0 {
+            accepted.push(start);
+        }
+        for count in 1..=limit {
+            let mut next: Vec<usize> = Vec::new();
+            for &pos in &reachable {
+                for end in self.particle_kind_ends(&particle.kind, children, pos) {
+                    if !next.contains(&end) {
+                        next.push(end);
+                    }
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            if next.is_empty() {
+                break;
+            }
+            if count >= particle.min {
+                for &end in &next {
+                    if !accepted.contains(&end) {
+                        accepted.push(end);
+                    }
+                }
+            }
+            if particle.max.is_none() && next == reachable && count >= particle.min {
+                break;
+            }
+            reachable = next;
+        }
+        accepted.sort_unstable();
+        accepted.dedup();
+        accepted
+    }
+
+    fn particle_kind_ends(
+        &self,
+        kind: &ParticleKind,
+        children: &[(&str, Option<&str>)],
+        pos: usize,
+    ) -> Vec<usize> {
+        match kind {
+            ParticleKind::Element(decl) => match children.get(pos) {
+                Some(child) if self.element_particle_matches(decl, *child) => vec![pos + 1],
+                _ => Vec::new(),
+            },
+            ParticleKind::Ref(target) => match children.get(pos) {
+                Some(child) if self.resolve_ref(target, &child_name_key(*child)).is_some() => {
+                    vec![pos + 1]
+                }
+                _ => Vec::new(),
+            },
+            ParticleKind::Any(wildcard) => match children.get(pos) {
+                Some(child)
+                    if wildcard.covers(child_ns(child.1), self.target_namespace.as_deref()) =>
+                {
+                    vec![pos + 1]
+                }
+                _ => Vec::new(),
+            },
+            ParticleKind::Sequence(particles) => {
+                let mut positions = vec![pos];
+                for particle in particles {
+                    let mut next = Vec::new();
+                    for &start in &positions {
+                        for end in self.particle_ends(particle, children, start) {
+                            if !next.contains(&end) {
+                                next.push(end);
+                            }
+                        }
+                    }
+                    positions = next;
+                    if positions.is_empty() {
+                        break;
+                    }
+                }
+                positions
+            }
+            ParticleKind::Choice(particles) => {
+                let mut out = Vec::new();
+                for particle in particles {
+                    for end in self.particle_ends(particle, children, pos) {
+                        if !out.contains(&end) {
+                            out.push(end);
+                        }
+                    }
+                }
+                out.sort_unstable();
+                out.dedup();
+                out
+            }
+            ParticleKind::All(particles) => self.all_ends(particles, children, pos),
+        }
+    }
+
+    /// Order-free `xs:all`: every end position whose segment can be
+    /// assigned to the member particles within their occurrence
+    /// windows.
+    fn all_ends(
+        &self,
+        particles: &[Particle],
+        children: &[(&str, Option<&str>)],
+        start: usize,
+    ) -> Vec<usize> {
+        let mut ends = Vec::new();
+        for end in start..=children.len() {
+            if self.all_segment_matches(particles, &children[start..end]) {
+                ends.push(end);
+            }
+        }
+        ends
+    }
+
+    fn all_segment_matches(
+        &self,
+        particles: &[Particle],
+        segment: &[(&str, Option<&str>)],
+    ) -> bool {
+        fn assign(
+            schema: &Schema,
+            particles: &[Particle],
+            segment: &[(&str, Option<&str>)],
+            index: usize,
+            counts: &mut [usize],
+        ) -> bool {
+            if index == segment.len() {
+                return particles
+                    .iter()
+                    .zip(counts.iter())
+                    .all(|(particle, count)| *count >= particle.min);
+            }
+            let child = segment[index];
+            for (slot, particle) in particles.iter().enumerate() {
+                let max = particle.max.unwrap_or(usize::MAX);
+                if counts[slot] >= max {
+                    continue;
+                }
+                if schema.particle_kind_matches_child_once(&particle.kind, child) {
+                    counts[slot] += 1;
+                    if assign(schema, particles, segment, index + 1, counts) {
+                        return true;
+                    }
+                    counts[slot] -= 1;
+                }
+            }
+            false
+        }
+        let mut counts = vec![0usize; particles.len()];
+        assign(self, particles, segment, 0, &mut counts)
+    }
+
+    fn particle_kind_matches_child_once(
+        &self,
+        kind: &ParticleKind,
+        child: (&str, Option<&str>),
+    ) -> bool {
+        match kind {
+            ParticleKind::Element(decl) => self.element_particle_matches(decl, child),
+            ParticleKind::Ref(target) => self.resolve_ref(target, &child_name_key(child)).is_some(),
+            ParticleKind::Any(wildcard) => {
+                wildcard.covers(child_ns(child.1), self.target_namespace.as_deref())
+            }
+            ParticleKind::Sequence(_) | ParticleKind::Choice(_) | ParticleKind::All(_) => {
+                let single = [child];
+                self.particle_kind_ends(kind, &single, 0).contains(&1)
+            }
+        }
+    }
+
+    fn element_particle_matches(&self, decl: &ElementDecl, child: (&str, Option<&str>)) -> bool {
+        if decl.qname.local != child.0 {
+            return false;
+        }
+        let child_ns = child_ns(child.1);
+        match decl.qname.ns.as_deref() {
+            // A qualified particle admits its own namespace and (per
+            // the engine's lenient #1871 posture) a no-namespace child.
+            Some(particle_ns) => child_ns.is_none() || child_ns == Some(particle_ns),
+            None => {
+                if child_ns.is_none() {
+                    return true;
+                }
+                // Engine's lenient no-global fallback for an unqualified
+                // particle: a qualified child is admitted only when no
+                // global declaration with that expanded name exists.
+                !self.elements.contains_key(&NameKey {
+                    ns: child_ns.map(str::to_string),
+                    local: child.0.to_string(),
+                })
+            }
+        }
+    }
+
     /// Structured validation rows (the tier-1 flat report).
     pub fn structured_errors(&self, doc: &Document) -> Vec<ValidationError> {
         self.validate(doc)
@@ -1366,6 +1654,81 @@ fn register_pattern(
         std::collections::hash_map::Entry::Vacant(e) => {
             e.insert(Some(patterns));
         }
+    }
+}
+
+/// A child's effective namespace: `None` and an empty URI are both
+/// "no namespace" (the engine's `child_ns = uri && uri[0]` rule).
+fn child_ns(uri: Option<&str>) -> Option<&str> {
+    uri.filter(|value| !value.is_empty())
+}
+
+fn child_name_key(child: (&str, Option<&str>)) -> NameKey {
+    NameKey {
+        ns: child_ns(child.1).map(str::to_string),
+        local: child.0.to_string(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_content_valid(
+    native: &NativeSchema,
+    element_name: &str,
+    children: &[(&str, Option<&str>)],
+) -> Option<bool> {
+    use crate::leptris_ffi as ffi;
+    use std::ffi::CString;
+    let element = CString::new(element_name).ok()?;
+    let mut name_strings = Vec::with_capacity(children.len());
+    let mut ns_strings = Vec::with_capacity(children.len());
+    for (name, ns) in children {
+        let Ok(name) = CString::new(*name) else {
+            return Some(false);
+        };
+        name_strings.push(name);
+        let ns = match child_ns(*ns) {
+            Some(uri) => match CString::new(uri) {
+                Ok(value) => Some(value),
+                Err(_) => return Some(false),
+            },
+            None => None,
+        };
+        ns_strings.push(ns);
+    }
+    let name_ptrs: Vec<*const std::os::raw::c_char> =
+        name_strings.iter().map(|name| name.as_ptr()).collect();
+    let all_unqualified = ns_strings.iter().all(Option::is_none);
+    let ns_ptrs: Option<Vec<*const std::os::raw::c_char>> = if all_unqualified {
+        None
+    } else {
+        Some(
+            ns_strings
+                .iter()
+                .map(|ns| ns.as_ref().map_or(std::ptr::null(), |uri| uri.as_ptr()))
+                .collect(),
+        )
+    };
+    let names_ptr: *const *const std::os::raw::c_char = if name_ptrs.is_empty() {
+        std::ptr::null()
+    } else {
+        name_ptrs.as_ptr()
+    };
+    let ns_ptr: *const *const std::os::raw::c_char = ns_ptrs
+        .as_ref()
+        .map_or(std::ptr::null(), |ptrs| ptrs.as_ptr());
+    let code = unsafe {
+        ffi::leptris_xsd_content_valid(
+            native.ptr,
+            element.as_ptr(),
+            names_ptr,
+            ns_ptr,
+            name_ptrs.len(),
+        )
+    };
+    match code {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
     }
 }
 

@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 use crate::catalog::Resolver;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod digest;
 mod dtd;
 mod error;
 #[cfg(not(target_arch = "wasm32"))]
@@ -41,6 +43,8 @@ mod parse;
 mod write;
 mod xml_writer;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use digest::DigestFlags;
 pub use error::{Error, Result};
 #[cfg(not(target_arch = "wasm32"))]
 pub use html::{HtmlFragment, HtmlParseMode, HtmlParseOptions, HtmlSerializeOptions};
