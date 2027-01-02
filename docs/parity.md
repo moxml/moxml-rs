@@ -31,9 +31,10 @@ Parity PRs opened for this audit:
 | `moxml/moxml-rs#142` | XML Encryption 1.1 model/parser/serializer + RSA-OAEP/RSAES-PKCS1-v1_5 key transport (existing `rsa` 0.10 dependency only) |
 | `moxml/moxml-rs#161` (issue `#137`) | XML Encryption 1.1 completion: AES-GCM/CBC content ciphers, AES KeyWrap, ECDH-ES/ConcatKDF, direct ML-KEM, CipherReference, element in-place encrypt/decrypt, `EncryptOptions`/`DecryptOptions` facade (new deps: `aes`, `aes-gcm`, `cbc`, `ml-kem`, `getrandom`, `ecdh` feature on `p256`/`p384`/`p521`) |
 
-Follow-up issues for the remaining deltas: `#136` (XPath2 typed values),
+Follow-up issues for the remaining deltas: `#136` (XPath2 typed values)
+and the `#130` audit notes. `#137` (XML Encryption 1.1 completion),
 `#138` (XAdES), `#139` (XSLT surface completion), `#140` (catalog
-integration/loader). `#137` (XML Encryption 1.1 completion) has landed.
+integration/loader) have landed.
 
 ### XPath2 / XSLT2 lane design context (`#897`)
 
@@ -118,7 +119,7 @@ remaining gap:
 | `XSD` (`Schema::compile`, 1.0/1.1, schema sets, `BuiltinLexical`, `SchemaRules`/`SchemaCheck`) | `xsd::{Schema, SchemaVersion, compile_xsd, ValidationError, ElementModel, ...}`, `xsd_constraints::check_schema`, `lexical::valid`, `xsd_regex`, `wildcard`, `strict_admission` | present | Includes XSD 1.1 core constructs (`xs:assert`, `xs:alternative`, `xs:openContent`, `xs:override`, `explicitTimezone`), version selection, schema-component constraints, structured findings. |
 | `RelaxNG` | `relaxng::{Schema, RelaxNgError, supported}` | present | Engine-backed compile/validate, source/file, structured errors. |
 | `Schematron` (`compiler`, `evaluator`, `schema`) | `schematron::{SchematronSchema, Finding, ValidationSummary, ValidateOptions, QueryBinding, PatternInfo, PhaseInfo}` | present | Native ISO/IEC 19757-3 over the model/XPath 1.0; phases, abstract patterns/rules, `let`, include/extends, structured findings. XPath 2.0 query bindings refused loudly in both runtimes. |
-| `DTD` (`DTD::Parser`, `Reader`, `Validator`, `ContentModel`, `Resolver`, `SourceTree`, `Encoding`) | `dtd::{Dtd, DtdError, validate_internal_subset, introspect_dtd, DtdInventory, introspect_inventory}`, `document/dtd.rs` | present | Validation through engine + source-level introspection; external DTD files not resolved (safe policy), catalog integration beyond XInclude not wired (#140). |
+| `DTD` (`DTD::Parser`, `Reader`, `Validator`, `ContentModel`, `Resolver`, `SourceTree`, `Encoding`) | `dtd::{Dtd, DtdError, validate_internal_subset, introspect_dtd, DtdInventory, introspect_inventory}`, `document/dtd.rs` | present | Validation through engine + source-level introspection; opt-in external DTD subset / general-entity resolution through the OASIS XML Catalog (`ParseConfig::{catalog, resolve_external, untrusted_profile}`; untrusted profile keeps catalogs inert) — see `docs/catalog-xinclude.md`. |
 | `Validation` (multi-schema runner, `Result`/`Finding`, SARIF/JSON/text) + `moxml-validate` CLI | `validation::{Request, Report, Finding, ValidationError, validate_bytes, validate_file, validate_document, sarif, json, text, order_findings, VALIDATOR_ORDER}`, CLI `moxml validate` (XSD/RELAX NG/Schematron, multiple schema options, `--json`, `--sarif`, `--phase`), MCP `validate` tool with SARIF 2.1.0 (`mcp::sarif`) | present | Same validator order, kinds (`parse-error`, `validation-error`, `failed-assert`, `successful-report`), severity mapping, deterministic ordering and SARIF 2.1.0 layout as `Moxml::Validation`; parse failures are `parse` findings. Tests: `tests/validation_sarif.rs` (6) + CLI `validate`/`validate_sarif_output`. |
 | Schema introspection (`Moxml::XSD` introspection / canon Schema IR) | `introspection::{SchemaDescription, INTROSPECTION_SCHEMA, introspect_xsd, introspect_json_schema, introspect_toml, introspect_schematron, introspection_json_schema}`, `data/schema-introspection.schema.json` | present | Versioned `moxml.schema-introspection/1` document (Rust side; `moxml-ruby#1004` tracks exposing it through Ruby). |
 | JSON Schema 2020-12 (`moxml-ruby#1004`) | `jsonschema::{compile, validate*, is_valid}`, `introspection::introspect_json_schema` | present | Engine `yeptris::schema` compile-once plans; violations with JSON Pointer paths; Rust side implemented (`#110`). |
@@ -153,8 +154,8 @@ remaining gap:
 
 | moxml-ruby face | moxml-rs face | Status | Notes |
 |---|---|---|---|
-| `Catalog` (`Resolver`, `Document`, `Entry`, `Cache`, `Preprocessor`, `Composition`, `URIUtils`, `Catalog.resolve`/`default`/`from_env`) | `catalog::{Resolver, CatalogDocument, Entry, EntryKind, Prefer, CatalogError, CatalogErrorReason, URIUtils}`, `catalog::resolver::{clear_cache, cache_len}` (PR #131) | partial | Full OASIS XML Catalogs 1.1 entry set (`system`, `rewriteSystem`, `systemSuffix`, `public`, `rewriteURI`, `uri`, `uriSuffix`, `delegate*`, `nextCatalog`, `group`, `prefer`, `xml:base`), `XML_CATALOG_FILES`, pre-parsed documents, fingerprinted process-wide cache, local/no-network/policy posture. Differences: no network client (http(s) reads return `NetworkDisabled`/`UnsupportedScheme`; host loader not exposed yet), resolver not wired into XSD/XSLT include faces or external DTD/entity resolution, no catalog `Preprocessor`/`Composition` helpers. Tracked in `#140`. |
-| `XInclude` (`Processor`, `XPointer`, `process`, parse option `xinclude: true`) | `xinclude::{process, process_with_options, XIncludeOptions, XIncludeError, XIncludeErrorReason}`, `xinclude::xpointer::{XPointer, XPointerNode, evaluate}` (PR #131) | present | Full Ruby-parity semantics: `href`, `parse="xml"|"text"` with encoding decoding, `xpointer` (`element()`, `xpointer()`, `xpath()`, `xmlns()`, `id()`), `xi:fallback`, `xml:base` fixup, namespace fixup, inclusion-loop detection, root-level include, catalog resolver integration. Native-only (uses `xpath`); explicit API call instead of `ParseConfig` option/policy toggle (tracked in `#140`). Differs intentionally from engine C `leptris_xinclude_process*` (model-level harmonized semantics). |
+| `Catalog` (`Resolver`, `Document`, `Entry`, `Cache`, `Preprocessor`, `Composition`, `URIUtils`, `Catalog.resolve`/`default`/`from_env`) | `catalog::{Resolver, CatalogDocument, Entry, EntryKind, Prefer, CatalogError, CatalogErrorReason, URIUtils, ResourceLoader, Preprocessor, Composition, PreparedXsd}`, `catalog::resolver::{clear_cache, cache_len}` (PR #131, #140) | present | Full OASIS XML Catalogs 1.1 entry set (`system`, `rewriteSystem`, `systemSuffix`, `public`, `rewriteURI`, `uri`, `uriSuffix`, `delegate*`, `nextCatalog`, `group`, `prefer`, `xml:base`), `XML_CATALOG_FILES`, pre-parsed documents, fingerprinted process-wide cache, host `ResourceLoader` (`Resolver::with_resource_loader`) and local/no-network/policy posture; `Preprocessor` (external DTD/entity resolution) and `Composition` (`prepare_xsd`/`prepare_xslt`). Wired into `ParseConfig` (`catalog`, `resolve_external`, `xinclude`, `untrusted_profile`), XSD include/import/redefine/override and schema sets, XSLT include/import, and XInclude. Differences: transform-time `document()` calls do not consult the catalog (catalog-only `urn:` hrefs yield an empty node-set, see `docs/xslt.md`); remote reads require a host loader (no built-in HTTP client). |
+| `XInclude` (`Processor`, `XPointer`, `process`, parse option `xinclude: true`) | `xinclude::{process, process_with_options, XIncludeOptions, XIncludeError, XIncludeErrorReason}`, `xinclude::xpointer::{XPointer, XPointerNode, evaluate}` (PR #131, #140) | present | Full Ruby-parity semantics: `href`, `parse="xml"|"text"` with encoding decoding, `xpointer` (`element()`, `xpointer()`, `xpath()`, `xmlns()`, `id()`), `xi:fallback`, `xml:base` fixup, namespace fixup, inclusion-loop detection, root-level include, catalog resolver integration. Native-only (uses `xpath`); `xinclude::process*` or `ParseConfig.xinclude = true` (inert under `untrusted_profile`) — see `docs/catalog-xinclude.md`. Differs intentionally from engine C `leptris_xinclude_process*` (model-level harmonized semantics). |
 | `NamespaceFixup` (`markup`, `copy`, `needed_bindings`, `in_scope_bindings`) | `namespace_fixup::{markup, markup_for, copy, needed_bindings, in_scope_bindings, default_binding, declared_prefixes}` (PR #131) | present | In-scope binding propagation onto the copy's top element; host default-namespace handling including `xmlns=""`. |
 
 ## 7. Compat, tooling and other faces
@@ -222,6 +223,15 @@ Ordered by parity impact (all tracked as focused issues):
    v1.10.38. Remaining: typed `element(name, type)`/`attribute(name,
    type)` pattern matching (name/kind only today; leptris/leptris#2784),
    typed XPath face, typed wasm extension callbacks.
+5. **Catalog integration/loader (`#140`)** — delivered: `moxml::catalog`
+   is wired into `ParseConfig` external DTD/entity resolution, XSD
+   include/import/redefine/override and schema sets, XSLT include/import,
+   and XInclude; host `ResourceLoader`, `Preprocessor` and `Composition`
+   are exposed (see `docs/catalog-xinclude.md`). Remaining difference:
+   transform-time `document()` does not consult the catalog.
+6. **Validation facade/SARIF (`#130` audit note)** — CLI + MCP SARIF exist;
+   public `Validation::Result`/SARIF renderer parity and `--sarif` CLI flag
+   would complete the Ruby `Moxml::Validation` surface.
 5. **Catalog integration/loader (`#140`)** — wire `moxml::catalog` into XSD
    includes/imports, XSLT include/import and external DTD/entity resolution
    (Ruby accepts `catalog:` on those faces); host resource loader for remote
