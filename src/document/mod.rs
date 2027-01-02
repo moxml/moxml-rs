@@ -23,6 +23,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::catalog::Resolver;
+
 mod dtd;
 mod error;
 #[cfg(not(target_arch = "wasm32"))]
@@ -515,6 +517,28 @@ pub struct ParseConfig {
     /// intended for fixture-scoped conformance runs; it never enables
     /// network or filesystem access.
     pub allow_external_references: bool,
+    /// OASIS XML Catalog resolver used by catalog-aware external DTD /
+    /// entity resolution and (when `xinclude` is set) XInclude
+    /// processing. `None` (the default) never consults a catalog.
+    pub catalog: Option<Resolver>,
+    /// Whether to resolve the external DTD subset and external entities
+    /// through the catalog preprocessor before parsing. `None` (the
+    /// default) resolves when `catalog` is set and leaves external
+    /// references to the parser's ordinary policy otherwise;
+    /// `Some(false)` disables resolution even with a catalog, and
+    /// `Some(true)` resolves relative references through an empty
+    /// resolver when no catalog is set.
+    pub resolve_external: Option<bool>,
+    /// Run XInclude 1.0 processing (`moxml::xinclude`) on the parsed
+    /// document. Default `false`: XInclude remains opt-in through an
+    /// explicit `xinclude::process_with_options` call.
+    pub xinclude: bool,
+    /// Whether the parse is under the untrusted-document profile. When
+    /// set, catalogs and XInclude stay inert and external subsets are
+    /// never resolved, mirroring moxml-ruby's `ParsePolicy`. Default
+    /// `false`; [`ParseConfig::from_policy`] sets it because every
+    /// `ParserPolicy`-guarded parse is under the profile.
+    pub untrusted_profile: bool,
 }
 
 impl Default for ParseConfig {
@@ -529,6 +553,10 @@ impl Default for ParseConfig {
             huge: false,
             entities: HashMap::new(),
             allow_external_references: false,
+            catalog: None,
+            resolve_external: None,
+            xinclude: false,
+            untrusted_profile: false,
         }
     }
 }
@@ -539,8 +567,43 @@ impl ParseConfig {
             allow_doctype: policy.allow_doctype,
             max_entity_expansion: policy.max_entity_expansion,
             max_depth: policy.max_depth,
+            // Every ParserPolicy-guarded parse is under the
+            // untrusted-document profile: catalogs and XInclude stay
+            // inert (moxml-ruby's ParsePolicy semantics).
+            untrusted_profile: true,
             ..ParseConfig::default()
         }
+    }
+
+    /// Whether catalog-driven external DTD/entity resolution is in
+    /// effect: requested explicitly, or implied by a catalog, and not
+    /// disabled by the untrusted-document profile.
+    pub fn resolve_external_requested(&self) -> bool {
+        !self.untrusted_profile && self.resolve_external.unwrap_or(self.catalog.is_some())
+    }
+
+    /// Sets the catalog resolver.
+    pub fn with_catalog(mut self, resolver: Resolver) -> Self {
+        self.catalog = Some(resolver);
+        self
+    }
+
+    /// Enables or disables catalog-driven external resolution explicitly.
+    pub fn with_resolve_external(mut self, enabled: bool) -> Self {
+        self.resolve_external = Some(enabled);
+        self
+    }
+
+    /// Enables or disables XInclude processing after parse.
+    pub fn with_xinclude(mut self, enabled: bool) -> Self {
+        self.xinclude = enabled;
+        self
+    }
+
+    /// Marks the parse as under the untrusted-document profile.
+    pub fn with_untrusted_profile(mut self) -> Self {
+        self.untrusted_profile = true;
+        self
     }
 
     pub fn to_policy(&self) -> ParserPolicy {

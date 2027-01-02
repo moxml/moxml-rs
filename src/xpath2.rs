@@ -19,42 +19,48 @@
 //! # Value model and engine boundary
 //!
 //! The engine evaluates the full XPath 3.1 grammar (including XPath 2.0
-//! constructs). Its public result boundary however classifies a result
-//! as nodeset / boolean / number / string:
+//! constructs). Its public result boundary classifies a result as
+//! nodeset / boolean / number / string / function item:
 //!
 //! * Single atomic results keep their type: `Boolean`, `Number`,
-//!   `String`.
+//!   `String` (typed constructors such as `xs:date` still arrive as
+//!   strings because the engine does not expose its `atomic_type` tag).
 //! * A sequence of atomic items is returned as synthetic text members
 //!   whose type markers are stripped by the engine accessor, so sequence
 //!   members surface as [`XPath2Item::String`] (their lexical value).
 //! * A map is decoded from the engine's aggregate carrier (`\x03MAP`
-//!   entries with `\x02key\x01value`, one-level escape/unescape for
-//!   nested aggregates) into [`XPath2Item::Map`]; an array decodes from
-//!   `\x03LST` into [`XPath2Item::Array`]. Leaf values inside carriers
-//!   are decoded as strings unless a typed marker survived inside a
-//!   sequence-valued entry. Sequence-valued map entries (the engine's
-//!   `\x05` framing) are not decoded and surface as strings.
-//! * Function items (`fn:name#arity`) are classified as
-//!   `LEPTRIS_XPATH_FUNCTION` by the engine and not yet mapped by the
-//!   base XPath reader; they return `Error::XPath` until the upstream
-//!   typed-result API lands (tracked on moxml/moxml-rs#130).
-//! * `XPathVersion::V20` / `V30` / `V31` are accepted for API parity
-//!   with moxml-ruby; the engine evaluates the full 3.1 grammar for all
-//!   three (version-specific rejection of newer constructs is an
-//!   upstream engine API gap).
+//!   entries with `\x02key\x01value`, per-level `\x0E` escape/unescape
+//!   for nested aggregates) into [`XPath2Item::Map`]; an array decodes
+//!   from `\x03LST` into [`XPath2Item::Array`]. Sequence-valued entries
+//!   and array members (the engine's `\x05` framing with `\x0B`/`\x0C`
+//!   envelopes) decode into [`XPath2Item::Sequence`], including the
+//!   empty sequence. Numeric and boolean leaf markers decode to
+//!   [`XPath2Item::Number`] / [`XPath2Item::Boolean`]; date/time/
+//!   duration/QName/binary markers that survive inside a sequence
+//!   frame decode to [`XPath2Item::TypedAtom`], while unmarked leaf
+//!   values remain strings.
+//! * Function items (`fn:name#arity`, inline functions, partial
+//!   applications and builtin closures) are classified as
+//!   `LEPTRIS_XPATH_FUNCTION` by the engine or carried in aggregate
+//!   sequences; they decode into [`XPath2Item::Function`] with name,
+//!   arity, parameter and return-type metadata.
+//! * `XPathVersion::V20` / `V30` / `V31` enforce the same construct
+//!   levels as moxml-ruby's reference parser: inline functions, simple
+//!   map `!`, `||`, dynamic calls, named function references and mixed
+//!   FLWOR clauses require 3.0; map/array constructors, lookup `?` and
+//!   arrow `=>` require 3.1.
 //!
 //! External variables use [`XPathVariable`] (`Boolean`, `Number`,
 //! `String`); sequence-valued variables and `current_datetime`
-//! injection need the same upstream typed-result API.
+//! injection need an upstream engine variable/clock API.
 
 use std::collections::HashMap;
+use std::fmt;
 
-use crate::document::{Document, NodeId, Result};
+use crate::document::{Document, Error, NodeId, Result};
 use crate::extension::ExtensionFunctions;
 use crate::xpath::{
-    evaluate as xpath_evaluate, evaluate_with_functions as xpath_evaluate_with_functions,
-    evaluate_with_variables as xpath_evaluate_with_variables, XPathNode, XPathNodeKind, XPathValue,
-    XPathVariable,
+    evaluate_raw, XPathEngineValue, XPathNode, XPathNodeKind, XPathValue, XPathVariable,
 };
 
 /// The default XPath version of this lane (matching moxml-ruby's
@@ -62,7 +68,7 @@ use crate::xpath::{
 pub const DEFAULT_VERSION: XPathVersion = XPathVersion::V31;
 
 /// The XPath language level requested by the caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum XPathVersion {
     /// XPath 2.0.
     V20,
@@ -99,6 +105,208 @@ impl XPathVersion {
     }
 }
 
+/// The kind of an XPath 3.0 function item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum XPath2FunctionKind {
+    /// A named function reference (`name#arity`).
+    Named,
+    /// An inline function (`function($x) { ... }`).
+    Inline,
+    /// A partial application: either the engine's `?`-placeholder
+    /// inline wrapper (`contains(?, 'x')`) or `fn:partial-apply`.
+    Partial,
+    /// A builtin closure carried in the engine's `\x03FB` form.
+    Builtin,
+}
+
+/// An XPath 3.0 function item decoded from the engine's carrier.
+///
+/// The engine keeps function items as opaque carriers; this is the
+/// public view (matching the metadata moxml-ruby's
+/// `Moxml::XPath2::Function` exposes). Inline functions carry their
+/// parameter names/types and return type; named references carry their
+/// lexical name and arity; partial applications also report the
+/// 1-based parameter positions already bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XPath2Function {
+    kind: XPath2FunctionKind,
+    name: Option<String>,
+    arity: usize,
+    params: Vec<String>,
+    parameter_types: Vec<Option<String>>,
+    return_type: Option<String>,
+    bound_positions: Vec<usize>,
+}
+
+impl XPath2Function {
+    /// How the function item was written.
+    pub fn kind(&self) -> XPath2FunctionKind {
+        self.kind
+    }
+
+    /// The lexical function name of a named reference (for example
+    /// `upper-case` or `fn:upper-case`).
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The number of arguments the function expects.
+    pub fn arity(&self) -> usize {
+        self.arity
+    }
+
+    /// Inline parameter names (empty for named references and builtin
+    /// closures).
+    pub fn params(&self) -> &[String] {
+        &self.params
+    }
+
+    /// Declared parameter sequence types, aligned with [`Self::params`].
+    pub fn parameter_types(&self) -> &[Option<String>] {
+        &self.parameter_types
+    }
+
+    /// The declared return sequence type, when present.
+    pub fn return_type(&self) -> Option<&str> {
+        self.return_type.as_deref()
+    }
+
+    /// The 1-based parameter positions bound by a partial application.
+    pub fn bound_positions(&self) -> &[usize] {
+        &self.bound_positions
+    }
+
+    /// True for a named function reference (`name#arity`).
+    pub fn is_named(&self) -> bool {
+        self.kind == XPath2FunctionKind::Named
+    }
+
+    /// True for an inline function.
+    pub fn is_inline(&self) -> bool {
+        self.kind == XPath2FunctionKind::Inline
+    }
+
+    /// True for a partial application.
+    pub fn is_partial(&self) -> bool {
+        self.kind == XPath2FunctionKind::Partial
+    }
+
+    /// True for a builtin closure.
+    pub fn is_builtin(&self) -> bool {
+        self.kind == XPath2FunctionKind::Builtin
+    }
+}
+
+impl fmt::Display for XPath2Function {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.kind == XPath2FunctionKind::Named || self.name.is_some() {
+            if let Some(name) = &self.name {
+                return write!(f, "{name}#{}", self.arity);
+            }
+        }
+        write!(f, "function(")?;
+        for (index, param) in self.params.iter().enumerate() {
+            if index > 0 {
+                write!(f, ", ")?;
+            }
+            write!(f, "{param}")?;
+        }
+        write!(f, ")")
+    }
+}
+
+/// The XSD atomic type of an [`XPath2Atom`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum XPath2AtomKind {
+    /// `xs:date`.
+    Date,
+    /// `xs:dateTime`.
+    DateTime,
+    /// `xs:time`.
+    Time,
+    /// `xs:duration` (including the yearMonth/dayTime subtypes; the
+    /// engine uses one marker for the whole family).
+    Duration,
+    /// `xs:gYear`.
+    GYear,
+    /// `xs:gYearMonth`.
+    GYearMonth,
+    /// `xs:gMonthDay`.
+    GMonthDay,
+    /// `xs:gDay`.
+    GDay,
+    /// `xs:gMonth`.
+    GMonth,
+    /// `xs:QName`.
+    QName,
+    /// `xs:hexBinary`.
+    HexBinary,
+    /// `xs:base64Binary`.
+    Base64Binary,
+}
+
+impl XPath2AtomKind {
+    /// The `xs:` type name.
+    pub fn type_name(self) -> &'static str {
+        match self {
+            XPath2AtomKind::Date => "xs:date",
+            XPath2AtomKind::DateTime => "xs:dateTime",
+            XPath2AtomKind::Time => "xs:time",
+            XPath2AtomKind::Duration => "xs:duration",
+            XPath2AtomKind::GYear => "xs:gYear",
+            XPath2AtomKind::GYearMonth => "xs:gYearMonth",
+            XPath2AtomKind::GMonthDay => "xs:gMonthDay",
+            XPath2AtomKind::GDay => "xs:gDay",
+            XPath2AtomKind::GMonth => "xs:gMonth",
+            XPath2AtomKind::QName => "xs:QName",
+            XPath2AtomKind::HexBinary => "xs:hexBinary",
+            XPath2AtomKind::Base64Binary => "xs:base64Binary",
+        }
+    }
+}
+
+/// A typed XSD atomic value whose type marker survived inside an
+/// engine carrier (sequence-valued map entries and array members).
+///
+/// Top-level single results and top-level sequence members lose their
+/// atomic type at the public engine boundary and surface as
+/// [`XPath2Item::String`]; see `docs/xpath2.md` for the engine gap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XPath2Atom {
+    kind: XPath2AtomKind,
+    lexical: String,
+}
+
+impl XPath2Atom {
+    /// Creates a typed atom from its kind and lexical form.
+    pub fn new(kind: XPath2AtomKind, lexical: impl Into<String>) -> Self {
+        XPath2Atom {
+            kind,
+            lexical: lexical.into(),
+        }
+    }
+
+    /// The atomic type.
+    pub fn kind(&self) -> XPath2AtomKind {
+        self.kind
+    }
+
+    /// The `xs:` type name.
+    pub fn type_name(&self) -> &'static str {
+        self.kind.type_name()
+    }
+
+    /// The lexical form (`fn:string` value).
+    pub fn lexical(&self) -> &str {
+        &self.lexical
+    }
+
+    /// The lexical form (`fn:string` value).
+    pub fn as_str(&self) -> &str {
+        &self.lexical
+    }
+}
+
 /// One item of an XPath 2.0/3.1 result sequence.
 #[derive(Debug, Clone, PartialEq)]
 pub enum XPath2Item {
@@ -109,14 +317,27 @@ pub enum XPath2Item {
     /// A string / untypedAtomic / anyURI (or a sequence member whose
     /// engine boundary type was erased).
     String(String),
-    /// An `xs:double` / `xs:float` / `xs:numeric` value.
+    /// An `xs:double` / `xs:float` / `xs:integer` / `xs:decimal`
+    /// value.
     Number(f64),
     /// An `xs:boolean` value.
     Boolean(bool),
-    /// An XPath 3.1 map (insertion order preserved).
+    /// An XPath 3.1 map (insertion order preserved). Keys are the
+    /// engine's atomized lexical strings.
     Map(Vec<(String, XPath2Item)>),
     /// An XPath 3.1 array.
     Array(Vec<XPath2Item>),
+    /// A sequence-valued map entry or array member: one item per
+    /// member (a single-item sequence collapses to that item; the
+    /// empty sequence is an empty vector).
+    Sequence(Vec<XPath2Item>),
+    /// A typed atomic value preserved from a carrier marker
+    /// (`xs:date`, `xs:dateTime`, `xs:time`, `xs:duration`,
+    /// `xs:QName`, the Gregorian and binary families).
+    TypedAtom(XPath2Atom),
+    /// An XPath 3.0 function item (named reference, inline function,
+    /// partial application or builtin closure).
+    Function(XPath2Function),
 }
 
 impl XPath2Item {
@@ -136,10 +357,12 @@ impl XPath2Item {
         }
     }
 
-    /// The string value of a string item.
+    /// The string value of a string item or the lexical form of a
+    /// typed atom item.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             XPath2Item::String(value) => Some(value),
+            XPath2Item::TypedAtom(atom) => Some(atom.lexical()),
             _ => None,
         }
     }
@@ -156,6 +379,46 @@ impl XPath2Item {
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             XPath2Item::Boolean(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The entries of a map item.
+    pub fn as_map(&self) -> Option<&[(String, XPath2Item)]> {
+        match self {
+            XPath2Item::Map(entries) => Some(entries),
+            _ => None,
+        }
+    }
+
+    /// The members of an array item.
+    pub fn as_array(&self) -> Option<&[XPath2Item]> {
+        match self {
+            XPath2Item::Array(members) => Some(members),
+            _ => None,
+        }
+    }
+
+    /// The members of a sequence-valued map entry or array member.
+    pub fn as_sequence(&self) -> Option<&[XPath2Item]> {
+        match self {
+            XPath2Item::Sequence(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    /// The function item, when this item is a function.
+    pub fn as_function(&self) -> Option<&XPath2Function> {
+        match self {
+            XPath2Item::Function(function) => Some(function),
+            _ => None,
+        }
+    }
+
+    /// The typed atom, when this item is a typed atomic value.
+    pub fn as_atom(&self) -> Option<&XPath2Atom> {
+        match self {
+            XPath2Item::TypedAtom(atom) => Some(atom),
             _ => None,
         }
     }
@@ -313,31 +576,16 @@ pub fn evaluate_with_options(
     namespaces: &HashMap<String, String>,
     options: &XPath2Options,
 ) -> Result<XPath2Result> {
-    // The engine evaluates the full XPath 3.1 grammar for every
-    // requested version; the version selector is carried for API
-    // parity and future version-specific enforcement.
-    let _ = options.version;
-    let value = if let Some(functions) = &options.functions {
-        xpath_evaluate_with_functions(
-            doc,
-            options.context,
-            expression,
-            namespaces,
-            &options.variables,
-            functions,
-        )?
-    } else if !options.variables.is_empty() || options.context.is_some() {
-        xpath_evaluate_with_variables(
-            doc,
-            options.context,
-            expression,
-            namespaces,
-            &options.variables,
-        )?
-    } else {
-        xpath_evaluate(doc, expression, namespaces)?
-    };
-    Ok(value_to_result(value))
+    validate_version(expression, options.version)?;
+    let value = evaluate_raw(
+        doc,
+        options.context,
+        expression,
+        namespaces,
+        &options.variables,
+        options.functions.as_ref(),
+    )?;
+    engine_value_to_result(value)
 }
 
 /// The legacy free function form (`evaluate(doc, expr, ns)` with no
@@ -355,6 +603,21 @@ pub fn evaluate_with_variables(
         namespaces,
         &XPath2Options::new().with_variables(variables),
     )
+}
+
+fn engine_value_to_result(value: XPathEngineValue) -> Result<XPath2Result> {
+    match value {
+        XPathEngineValue::Value(value) => Ok(value_to_result(value)),
+        XPathEngineValue::Function(carrier) => {
+            let function = decode_function_carrier(&carrier).ok_or_else(|| {
+                Error::XPath(format!(
+                    "unrecognised XPath function item carrier: {}",
+                    carrier.escape_debug()
+                ))
+            })?;
+            Ok(XPath2Result::Item(XPath2Item::Function(function)))
+        }
+    }
 }
 
 fn value_to_result(value: XPathValue) -> XPath2Result {
@@ -381,13 +644,87 @@ fn node_to_item(node: XPathNode) -> XPath2Item {
     }
     if node.kind == XPathNodeKind::Text {
         if let Some(value) = node.value.as_deref() {
-            if let Some(item) = decode_carrier(value) {
-                return item;
-            }
-            return XPath2Item::String(value.to_string());
+            return decode_item_content(value);
         }
     }
     XPath2Item::Node(node)
+}
+
+/// Decodes one engine item carrier or raw value: an aggregate
+/// (`\x03MAP` / `\x03LST`), a function item (`\x03FN` / `\x03FR` /
+/// `\x03FP` / `\x03FB`), a typed atom marker (`\x03` + type letter), or
+/// a plain string.
+fn decode_item_content(text: &str) -> XPath2Item {
+    if let Some(item) = decode_carrier(text) {
+        return item;
+    }
+    if let Some(function) = decode_function_carrier(text) {
+        return XPath2Item::Function(function);
+    }
+    if let Some(item) = decode_typed_marker(text) {
+        return item;
+    }
+    XPath2Item::String(text.to_string())
+}
+
+/// Decodes a map-entry / array-member value: a `\x05`-framed sequence,
+/// a nested carrier escaped one level with `\x0E`, or a plain item.
+fn decode_value(raw: &str) -> XPath2Item {
+    if let Some(rest) = raw.strip_prefix('\u{5}') {
+        return decode_sequence(rest);
+    }
+    if raw.as_bytes().contains(&0x0e) {
+        let unescaped = unescape_aggregate(raw.as_bytes());
+        let text = String::from_utf8_lossy(&unescaped).into_owned();
+        return decode_item_content(&text);
+    }
+    decode_item_content(raw)
+}
+
+/// Decodes a `\x05`-framed sequence body: `\x0B<index>\x0C<item>`
+/// frames whose item bytes are escaped by `\x1E`/`\x1F`/`\x1C`/`\x1D`.
+fn decode_sequence(body: &str) -> XPath2Item {
+    if body.is_empty() {
+        return XPath2Item::Sequence(Vec::new());
+    }
+    let bytes = body.as_bytes();
+    let mut items = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] != 0x0b {
+            break;
+        }
+        index += 1;
+        while index < bytes.len() && bytes[index] != 0x0c {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        index += 1; // skip the \x0C envelope
+        let value_start = index;
+        while index < bytes.len() && bytes[index] != 0x0b {
+            index += 1;
+        }
+        let unescaped = unescape_sequence_item(&bytes[value_start..index]);
+        let text = String::from_utf8_lossy(&unescaped).into_owned();
+        items.push(decode_item_content(&text));
+    }
+    XPath2Item::Sequence(items)
+}
+
+fn unescape_sequence_item(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    for &byte in raw {
+        out.push(match byte {
+            0x1e => 0x02,
+            0x1f => 0x01,
+            0x1c => 0x0b,
+            0x1d => 0x0c,
+            other => other,
+        });
+    }
+    out
 }
 
 /// Decodes an engine aggregate carrier ("\x03MAP" / "\x03LST") into a
@@ -434,26 +771,10 @@ fn parse_entries(body: &str) -> Vec<(String, XPath2Item)> {
         while index < bytes.len() && bytes[index] != 0x02 {
             index += 1;
         }
-        let value = decode_entry_value(&bytes[value_start..index]);
-        entries.push((key, value));
+        let raw = String::from_utf8_lossy(&bytes[value_start..index]);
+        entries.push((key, decode_value(&raw)));
     }
     entries
-}
-
-fn decode_entry_value(raw: &[u8]) -> XPath2Item {
-    let unescaped = if raw.contains(&0x0e) {
-        unescape_aggregate(raw)
-    } else {
-        raw.to_vec()
-    };
-    let text = String::from_utf8_lossy(&unescaped).into_owned();
-    if let Some(item) = decode_carrier(&text) {
-        return item;
-    }
-    if let Some(item) = decode_typed_marker(&text) {
-        return item;
-    }
-    XPath2Item::String(text)
 }
 
 fn unescape_aggregate(raw: &[u8]) -> Vec<u8> {
@@ -490,8 +811,8 @@ fn unescape_aggregate(raw: &[u8]) -> Vec<u8> {
 }
 
 /// Decodes the engine's two-byte typed atom markers when they survived
-/// inside an aggregate entry (single-result markers are stripped by the
-/// engine accessor, but sequence-valued entries keep them).
+/// inside a carrier (aggregate leaf values and sequence-valued
+/// entries).
 fn decode_typed_marker(text: &str) -> Option<XPath2Item> {
     let bytes = text.as_bytes();
     if bytes.len() < 2 || bytes[0] != 0x03 {
@@ -501,9 +822,792 @@ fn decode_typed_marker(text: &str) -> Option<XPath2Item> {
     let rest = &text[2..];
     match marker {
         'B' => Some(XPath2Item::Boolean(rest.starts_with('t'))),
-        'N' | 'O' | 'D' | 'F' => rest.parse::<f64>().ok().map(XPath2Item::Number),
+        'N' | 'D' | 'O' | 'F' => Some(match parse_xpath_number(rest) {
+            Some(number) => XPath2Item::Number(number),
+            None => XPath2Item::String(rest.to_string()),
+        }),
+        'E' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::Date,
+            rest,
+        ))),
+        'T' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::DateTime,
+            rest,
+        ))),
+        't' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::Time,
+            rest,
+        ))),
+        'd' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::Duration,
+            rest,
+        ))),
+        'Y' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::GYear,
+            rest,
+        ))),
+        'J' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::GYearMonth,
+            rest,
+        ))),
+        'K' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::GMonthDay,
+            rest,
+        ))),
+        'Q' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::GDay,
+            rest,
+        ))),
+        'H' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::GMonth,
+            rest,
+        ))),
+        'Z' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::QName,
+            rest,
+        ))),
+        'X' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::HexBinary,
+            rest,
+        ))),
+        'W' => Some(XPath2Item::TypedAtom(XPath2Atom::new(
+            XPath2AtomKind::Base64Binary,
+            rest,
+        ))),
+        'U' => Some(XPath2Item::String(rest.to_string())),
         _ => Some(XPath2Item::String(rest.to_string())),
     }
+}
+
+fn parse_xpath_number(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    match trimmed {
+        "INF" | "+INF" | "Infinity" | "+Infinity" => Some(f64::INFINITY),
+        "-INF" | "-Infinity" => Some(f64::NEG_INFINITY),
+        "NaN" => Some(f64::NAN),
+        _ => trimmed.parse::<f64>().ok(),
+    }
+}
+
+/// Decodes an engine function-item carrier (`\x03FR` named reference,
+/// `\x03FN` inline function / `?`-placeholder partial application,
+/// `\x03FP` `fn:partial-apply` or `\x03FB` builtin closure).
+fn decode_function_carrier(text: &str) -> Option<XPath2Function> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || bytes[0] != 0x03 || bytes[1] != b'F' {
+        return None;
+    }
+    match bytes[2] {
+        b'R' => parse_named_function(text.get(3..)?),
+        b'N' => parse_inline_function(text.get(3..)?),
+        b'P' => parse_partial_function(text.get(3..)?),
+        b'B' => parse_builtin_function(text.get(3..)?),
+        _ => None,
+    }
+}
+
+fn parse_named_function(rest: &str) -> Option<XPath2Function> {
+    let (name, arity) = rest.rsplit_once('#')?;
+    if name.is_empty() {
+        return None;
+    }
+    let arity = arity.parse::<usize>().ok()?;
+    Some(XPath2Function {
+        kind: XPath2FunctionKind::Named,
+        name: Some(name.to_string()),
+        arity,
+        params: Vec::new(),
+        parameter_types: Vec::new(),
+        return_type: None,
+        bound_positions: Vec::new(),
+    })
+}
+
+fn parse_inline_function(rest: &str) -> Option<XPath2Function> {
+    let body = rest.strip_prefix('\u{2}')?;
+    let (params_part, _hex_body) = body.split_once('\u{2}')?;
+    let (params_part, return_type) = match params_part.split_once('\u{d}') {
+        Some((params, return_type)) => (params, Some(return_type.to_string())),
+        None => (params_part, None),
+    };
+    // `function { body }` / `fn { body }` focus function: the engine
+    // stamps one implicit `item()*` parameter.
+    if params_part == "\u{4}" {
+        return Some(XPath2Function {
+            kind: XPath2FunctionKind::Inline,
+            name: None,
+            arity: 1,
+            params: Vec::new(),
+            parameter_types: Vec::new(),
+            return_type,
+            bound_positions: Vec::new(),
+        });
+    }
+    let mut params = Vec::new();
+    let mut parameter_types = Vec::new();
+    if !params_part.is_empty() {
+        for part in params_part.split('\u{1}') {
+            let (name, ty) = match part.split_once('\u{b}') {
+                Some((name, ty)) => (name.to_string(), Some(ty.to_string())),
+                None => (part.to_string(), None),
+            };
+            params.push(name);
+            parameter_types.push(ty);
+        }
+    }
+    let arity = params.len();
+    let kind = if !params.is_empty() && params.iter().all(|param| param.starts_with('%')) {
+        XPath2FunctionKind::Partial
+    } else {
+        XPath2FunctionKind::Inline
+    };
+    Some(XPath2Function {
+        kind,
+        name: None,
+        arity,
+        params,
+        parameter_types,
+        return_type,
+        bound_positions: Vec::new(),
+    })
+}
+
+fn parse_builtin_function(rest: &str) -> Option<XPath2Function> {
+    let (arity, _payload) = rest.split_once(':')?;
+    let arity = arity.parse::<usize>().ok()?;
+    Some(XPath2Function {
+        kind: XPath2FunctionKind::Builtin,
+        name: None,
+        arity,
+        params: Vec::new(),
+        parameter_types: Vec::new(),
+        return_type: None,
+        bound_positions: Vec::new(),
+    })
+}
+
+fn parse_partial_function(rest: &str) -> Option<XPath2Function> {
+    // \x03FP + "<base_len>:<base><nbind>:" + per binding
+    // "<pos>:<vlen>:<vbytes>".
+    let (base_len_str, after_len) = rest.split_once(':')?;
+    let base_len = base_len_str.parse::<usize>().ok()?;
+    let base = after_len.get(..base_len)?;
+    let after_base = &after_len[base_len..];
+    let (bind_count_str, mut bindings) = after_base.split_once(':')?;
+    let bind_count = bind_count_str.parse::<usize>().ok()?;
+    let mut bound_positions = Vec::new();
+    for _ in 0..bind_count {
+        let (pos_str, after_pos) = bindings.split_once(':')?;
+        let pos = pos_str.parse::<usize>().ok()?;
+        let (len_str, after_len_str) = after_pos.split_once(':')?;
+        let len = len_str.parse::<usize>().ok()?;
+        if after_len_str.len() < len || !after_len_str.is_char_boundary(len) {
+            return None;
+        }
+        bound_positions.push(pos);
+        bindings = &after_len_str[len..];
+    }
+    let base_function = decode_function_carrier(base);
+    let base_arity = base_function.as_ref().map(|f| f.arity).unwrap_or(0);
+    let bound_in_range = bound_positions
+        .iter()
+        .filter(|&&pos| pos >= 1 && pos <= base_arity)
+        .count();
+    let arity = base_arity.saturating_sub(bound_in_range);
+    let (name, params, parameter_types, return_type) = match base_function {
+        Some(base) => (
+            base.name,
+            base.params,
+            base.parameter_types,
+            base.return_type,
+        ),
+        None => (None, Vec::new(), Vec::new(), None),
+    };
+    Some(XPath2Function {
+        kind: XPath2FunctionKind::Partial,
+        name,
+        arity,
+        params,
+        parameter_types,
+        return_type,
+        bound_positions,
+    })
+}
+
+// ============================================================================
+// Version enforcement
+// ============================================================================
+
+/// Rejects constructs newer than the requested XPath version. The
+/// construct levels mirror moxml-ruby's reference parser:
+///
+/// * 3.0: inline functions, simple map `!`, string concatenation `||`,
+///   dynamic function calls, named function references (`name#arity`)
+///   and mixed FLWOR clauses;
+/// * 3.1: arrow `=>`, lookup `?`, map/array constructors and square
+///   array constructors.
+///
+/// The engine itself only distinguishes XPath 1.0 from 3.1
+/// (`leptris_xpath_eval_versioned`), so the lane gates the expression
+/// lexically before evaluation (skipping string literals and nested
+/// XPath comments).
+fn validate_version(expression: &str, version: XPathVersion) -> Result<()> {
+    if version >= XPathVersion::V31 {
+        return Ok(());
+    }
+    let tokens = tokenize_xpath(expression);
+    let mut expect_primary = true;
+    let mut in_type = false;
+    let mut type_paren_depth = 0usize;
+    let mut type_single = false;
+    let mut grouping_depth = 0usize;
+    let mut flwor_clauses: Vec<usize> = vec![0];
+
+    for (index, token) in tokens.iter().enumerate() {
+        let prev = index.checked_sub(1).map(|i| &tokens[i]);
+        let next = tokens.get(index + 1);
+
+        match token.kind {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => {
+                grouping_depth += 1;
+                flwor_clauses.resize(grouping_depth + 1, 0);
+            }
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                grouping_depth = grouping_depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+
+        let mut inside_type = in_type;
+        if in_type {
+            match token.kind {
+                TokenKind::LParen => {
+                    type_paren_depth += 1;
+                    continue;
+                }
+                TokenKind::RParen if type_paren_depth > 0 => {
+                    type_paren_depth -= 1;
+                    continue;
+                }
+                TokenKind::RParen => {}
+                TokenKind::LBrace => {}
+                TokenKind::Comma if type_paren_depth > 0 => continue,
+                TokenKind::Comma => {}
+                TokenKind::Name
+                    if type_paren_depth == 0 && is_type_boundary_keyword(token.text) => {}
+                TokenKind::Name | TokenKind::QName => continue,
+                TokenKind::Question => continue,
+                TokenKind::Plus | TokenKind::Star if !type_single => continue,
+                _ => {}
+            }
+            in_type = false;
+            inside_type = false;
+            type_single = false;
+            expect_primary = false;
+        }
+
+        if !inside_type {
+            match token.kind {
+                TokenKind::Arrow if version < XPathVersion::V31 => {
+                    return Err(Error::XPath("The arrow operator requires XPath 3.1".into()));
+                }
+                TokenKind::Question if version < XPathVersion::V31 => {
+                    return Err(Error::XPath("Lookup expressions require XPath 3.1".into()));
+                }
+                TokenKind::LBracket if expect_primary && version < XPathVersion::V31 => {
+                    return Err(Error::XPath(
+                        "Square array constructors require XPath 3.1".into(),
+                    ));
+                }
+                TokenKind::Bang if version < XPathVersion::V30 => {
+                    return Err(Error::XPath(
+                        "The simple map operator requires XPath 3.0".into(),
+                    ));
+                }
+                TokenKind::PipePipe if version < XPathVersion::V30 => {
+                    return Err(Error::XPath("The '||' operator requires XPath 3.0".into()));
+                }
+                TokenKind::Hash if version < XPathVersion::V30 => {
+                    return Err(Error::XPath(
+                        "Named function references require XPath 3.0".into(),
+                    ));
+                }
+                _ => {}
+            }
+
+            if version < XPathVersion::V31
+                && token.kind == TokenKind::Name
+                && (token.text == "map" || token.text == "array")
+                && matches!(next.map(|token| token.kind), Some(TokenKind::LBrace))
+                && !after_path_separator(prev)
+            {
+                let operator = if token.text == "map" {
+                    "Map constructors"
+                } else {
+                    "Array constructors"
+                };
+                return Err(Error::XPath(format!("{operator} require XPath 3.1")));
+            }
+
+            if version < XPathVersion::V30
+                && token.kind == TokenKind::Name
+                && (token.text == "function" || token.text == "fn")
+                && matches!(
+                    next.map(|token| token.kind),
+                    Some(TokenKind::LParen) | Some(TokenKind::LBrace)
+                )
+                && !after_path_separator(prev)
+            {
+                return Err(Error::XPath("Inline functions require XPath 3.0".into()));
+            }
+
+            if version < XPathVersion::V30
+                && token.kind == TokenKind::LParen
+                && !expect_primary
+                && !matches!(
+                    prev.map(|token| token.kind),
+                    Some(TokenKind::Name) | Some(TokenKind::QName)
+                )
+            {
+                return Err(Error::XPath(
+                    "Dynamic function calls require XPath 3.0".into(),
+                ));
+            }
+
+            if token.kind == TokenKind::Name
+                && (token.text == "for" || token.text == "let")
+                && matches!(next.map(|token| token.kind), Some(TokenKind::Variable))
+            {
+                if let Some(count) = flwor_clauses.get_mut(grouping_depth) {
+                    *count += 1;
+                    if *count > 1 && version < XPathVersion::V30 {
+                        return Err(Error::XPath("Mixed FLWOR clauses require XPath 3.0".into()));
+                    }
+                }
+            }
+            if token.kind == TokenKind::Name && token.text == "return" {
+                if let Some(count) = flwor_clauses.get_mut(grouping_depth) {
+                    *count = 0;
+                }
+            }
+        }
+
+        // Enter a sequence-type context after `as` / `instance of`
+        // (a type ends at the next operator, keyword, comma or closing
+        // delimiter; `?`/`*`/`+` there are occurrence indicators, not
+        // lookups or operators).
+        if !inside_type && token.kind == TokenKind::Name {
+            let enters_type = token.text == "as"
+                && next.map(|token| token.kind) != Some(TokenKind::LParen)
+                && matches!(
+                    prev.map(|token| (token.kind, token.text)),
+                    Some((TokenKind::Variable, _))
+                        | Some((TokenKind::RParen, _))
+                        | Some((TokenKind::Name, "cast" | "castable" | "treat"))
+                );
+            let enters_type_of = token.text == "of"
+                && matches!(
+                    prev.map(|token| (token.kind, token.text)),
+                    Some((TokenKind::Name, "instance"))
+                );
+            if enters_type || enters_type_of {
+                in_type = true;
+                type_paren_depth = 0;
+                type_single = token.text == "as"
+                    && matches!(
+                        prev.map(|token| token.text),
+                        Some("cast") | Some("castable")
+                    );
+            }
+        }
+
+        if !inside_type {
+            match token.kind {
+                TokenKind::Name => {
+                    if after_path_separator(prev)
+                        || matches!(next.map(|token| token.kind), Some(TokenKind::ColonColon))
+                    {
+                        expect_primary = false;
+                    } else if is_operator_keyword(token.text) {
+                        // A keyword is an operator only in operator
+                        // position, except for expression-leading
+                        // keywords (`for $x`, `if (`) and the second
+                        // word of `instance of` / `cast as`.
+                        let prefix_keyword = match token.text {
+                            "if" => {
+                                matches!(next.map(|token| token.kind), Some(TokenKind::LParen))
+                            }
+                            "for" | "let" | "some" | "every" => {
+                                matches!(next.map(|token| token.kind), Some(TokenKind::Variable))
+                            }
+                            _ => false,
+                        };
+                        let after_type_intro = matches!(
+                            prev.map(|token| (token.kind, token.text)),
+                            Some((TokenKind::Name, "instance" | "cast" | "castable" | "treat"))
+                        );
+                        expect_primary = !expect_primary || prefix_keyword || after_type_intro;
+                    } else {
+                        expect_primary = false;
+                    }
+                }
+                TokenKind::QName
+                | TokenKind::Variable
+                | TokenKind::Number
+                | TokenKind::String
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::RBrace
+                | TokenKind::Dot
+                | TokenKind::DotDot => expect_primary = false,
+                TokenKind::Star => expect_primary = !expect_primary,
+                TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::Comma
+                | TokenKind::Colon
+                | TokenKind::ColonColon
+                | TokenKind::At
+                | TokenKind::Question
+                | TokenKind::Bang
+                | TokenKind::PipePipe
+                | TokenKind::Arrow
+                | TokenKind::Hash
+                | TokenKind::Slash
+                | TokenKind::DoubleSlash
+                | TokenKind::Plus
+                | TokenKind::OtherOp => expect_primary = true,
+            }
+        }
+    }
+    Ok(())
+}
+
+fn after_path_separator(prev: Option<&Token<'_>>) -> bool {
+    matches!(
+        prev.map(|token| token.kind),
+        Some(TokenKind::Slash | TokenKind::DoubleSlash | TokenKind::At | TokenKind::ColonColon)
+    )
+}
+
+fn is_operator_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "and"
+            | "or"
+            | "eq"
+            | "ne"
+            | "lt"
+            | "le"
+            | "gt"
+            | "ge"
+            | "is"
+            | "to"
+            | "div"
+            | "idiv"
+            | "mod"
+            | "union"
+            | "intersect"
+            | "except"
+            | "for"
+            | "let"
+            | "some"
+            | "every"
+            | "if"
+            | "then"
+            | "else"
+            | "in"
+            | "return"
+            | "satisfies"
+            | "as"
+            | "of"
+            | "cast"
+            | "castable"
+            | "treat"
+            | "instance"
+            | "at"
+            | "case"
+            | "when"
+            | "default"
+            | "where"
+    )
+}
+
+fn is_type_boundary_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "and"
+            | "or"
+            | "eq"
+            | "ne"
+            | "lt"
+            | "le"
+            | "gt"
+            | "ge"
+            | "is"
+            | "to"
+            | "div"
+            | "idiv"
+            | "mod"
+            | "union"
+            | "intersect"
+            | "except"
+            | "instance"
+            | "cast"
+            | "castable"
+            | "treat"
+            | "in"
+            | "return"
+            | "then"
+            | "else"
+            | "satisfies"
+            | "when"
+            | "case"
+            | "where"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenKind {
+    Name,
+    QName,
+    Variable,
+    Number,
+    String,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+    Colon,
+    ColonColon,
+    Comma,
+    Question,
+    Bang,
+    PipePipe,
+    Arrow,
+    Hash,
+    Star,
+    Slash,
+    DoubleSlash,
+    Dot,
+    DotDot,
+    At,
+    Plus,
+    OtherOp,
+}
+
+#[derive(Debug, Clone)]
+struct Token<'a> {
+    kind: TokenKind,
+    text: &'a str,
+}
+
+fn is_name_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_' || byte >= 0x80
+}
+
+fn is_name_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | 0xb7) || byte >= 0x80
+}
+
+fn tokenize_xpath(expression: &str) -> Vec<Token<'_>> {
+    let bytes = expression.as_bytes();
+    let mut tokens = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_whitespace() {
+            index += 1;
+            continue;
+        }
+        // Nested XPath comment `(: ... :)`.
+        if byte == b'(' && index + 1 < bytes.len() && bytes[index + 1] == b':' {
+            let mut depth = 1usize;
+            index += 2;
+            while index < bytes.len() && depth > 0 {
+                if bytes[index] == b'(' && index + 1 < bytes.len() && bytes[index + 1] == b':' {
+                    depth += 1;
+                    index += 2;
+                } else if bytes[index] == b':'
+                    && index + 1 < bytes.len()
+                    && bytes[index + 1] == b')'
+                {
+                    depth -= 1;
+                    index += 2;
+                } else {
+                    index += 1;
+                }
+            }
+            continue;
+        }
+        if byte == b'\'' || byte == b'"' {
+            let start = index;
+            let quote = byte;
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == quote {
+                    if index + 1 < bytes.len() && bytes[index + 1] == quote {
+                        index += 2;
+                        continue;
+                    }
+                    index += 1;
+                    break;
+                }
+                index += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::String,
+                text: &expression[start..index],
+            });
+            continue;
+        }
+        if byte == b'$' {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && is_name_char(bytes[index]) {
+                index += 1;
+            }
+            if index + 1 < bytes.len()
+                && bytes[index] == b':'
+                && bytes[index + 1] != b':'
+                && is_name_start(bytes[index + 1])
+            {
+                index += 1;
+                while index < bytes.len() && is_name_char(bytes[index]) {
+                    index += 1;
+                }
+            }
+            tokens.push(Token {
+                kind: TokenKind::Variable,
+                text: &expression[start..index],
+            });
+            continue;
+        }
+        if byte.is_ascii_digit()
+            || (byte == b'.' && index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit())
+        {
+            let start = index;
+            if byte == b'.' {
+                index += 1;
+            }
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            if index < bytes.len()
+                && bytes[index] == b'.'
+                && !(index + 1 < bytes.len() && bytes[index + 1] == b'.')
+            {
+                index += 1;
+                while index < bytes.len() && bytes[index].is_ascii_digit() {
+                    index += 1;
+                }
+            }
+            if index < bytes.len() && (bytes[index] == b'e' || bytes[index] == b'E') {
+                let mut probe = index + 1;
+                if probe < bytes.len() && (bytes[probe] == b'+' || bytes[probe] == b'-') {
+                    probe += 1;
+                }
+                if probe < bytes.len() && bytes[probe].is_ascii_digit() {
+                    while probe < bytes.len() && bytes[probe].is_ascii_digit() {
+                        probe += 1;
+                    }
+                    index = probe;
+                }
+            }
+            tokens.push(Token {
+                kind: TokenKind::Number,
+                text: &expression[start..index],
+            });
+            continue;
+        }
+        if byte == b'Q' && index + 1 < bytes.len() && bytes[index + 1] == b'{' {
+            let start = index;
+            index += 2;
+            while index < bytes.len() && bytes[index] != b'}' {
+                index += 1;
+            }
+            if index < bytes.len() {
+                index += 1;
+            }
+            while index < bytes.len() && is_name_char(bytes[index]) {
+                index += 1;
+            }
+            tokens.push(Token {
+                kind: TokenKind::QName,
+                text: &expression[start..index],
+            });
+            continue;
+        }
+        if is_name_start(byte) {
+            let start = index;
+            index += 1;
+            while index < bytes.len() && is_name_char(bytes[index]) {
+                index += 1;
+            }
+            let mut kind = TokenKind::Name;
+            if index + 1 < bytes.len()
+                && bytes[index] == b':'
+                && bytes[index + 1] != b':'
+                && is_name_start(bytes[index + 1])
+            {
+                kind = TokenKind::QName;
+                index += 1;
+                while index < bytes.len() && is_name_char(bytes[index]) {
+                    index += 1;
+                }
+            }
+            tokens.push(Token {
+                kind,
+                text: &expression[start..index],
+            });
+            continue;
+        }
+        let next = if index + 1 < bytes.len() {
+            Some(bytes[index + 1])
+        } else {
+            None
+        };
+        let (kind, len) = match (byte, next) {
+            (b'=', Some(b'>')) => (TokenKind::Arrow, 2),
+            (b':', Some(b':')) => (TokenKind::ColonColon, 2),
+            (b'|', Some(b'|')) => (TokenKind::PipePipe, 2),
+            (b'/', Some(b'/')) => (TokenKind::DoubleSlash, 2),
+            (b'.', Some(b'.')) => (TokenKind::DotDot, 2),
+            (b'!', Some(b'='))
+            | (b'<', Some(b'='))
+            | (b'>', Some(b'='))
+            | (b'<', Some(b'<'))
+            | (b'>', Some(b'>'))
+            | (b':', Some(b'=')) => (TokenKind::OtherOp, 2),
+            _ => match byte {
+                b'(' => (TokenKind::LParen, 1),
+                b')' => (TokenKind::RParen, 1),
+                b'[' => (TokenKind::LBracket, 1),
+                b']' => (TokenKind::RBracket, 1),
+                b'{' => (TokenKind::LBrace, 1),
+                b'}' => (TokenKind::RBrace, 1),
+                b',' => (TokenKind::Comma, 1),
+                b'?' => (TokenKind::Question, 1),
+                b'!' => (TokenKind::Bang, 1),
+                b'#' => (TokenKind::Hash, 1),
+                b'*' => (TokenKind::Star, 1),
+                b'/' => (TokenKind::Slash, 1),
+                b'.' => (TokenKind::Dot, 1),
+                b'@' => (TokenKind::At, 1),
+                b'+' => (TokenKind::Plus, 1),
+                b':' => (TokenKind::Colon, 1),
+                _ => (TokenKind::OtherOp, 1),
+            },
+        };
+        tokens.push(Token {
+            kind,
+            text: &expression[index..index + len],
+        });
+        index += len;
+    }
+    tokens
 }
 
 #[cfg(test)]
@@ -523,11 +1627,11 @@ mod tests {
     #[test]
     fn decodes_flat_and_nested_carriers() {
         // map { 'a': 1, 'b': 'x' }
-        let map = "\u{3}MAP\u{2}a\u{1}1\u{2}b\u{1}x";
+        let map = "\u{3}MAP\u{2}a\u{1}\u{3}N1\u{2}b\u{1}x";
         assert_eq!(
             decode_carrier(map),
             Some(XPath2Item::Map(vec![
-                ("a".into(), XPath2Item::String("1".into())),
+                ("a".into(), XPath2Item::Number(1.0)),
                 ("b".into(), XPath2Item::String("x".into())),
             ]))
         );
@@ -541,13 +1645,230 @@ mod tests {
             )]))
         );
         // array { 1, 2 }
-        let array = "\u{3}LST\u{2}1\u{1}1\u{2}2\u{1}2";
+        let array = "\u{3}LST\u{2}1\u{1}\u{3}N1\u{2}2\u{1}\u{3}N2";
         assert_eq!(
             decode_carrier(array),
             Some(XPath2Item::Array(vec![
-                XPath2Item::String("1".into()),
-                XPath2Item::String("2".into()),
+                XPath2Item::Number(1.0),
+                XPath2Item::Number(2.0),
             ]))
         );
+    }
+
+    #[test]
+    fn decodes_sequence_valued_entries_and_typed_markers() {
+        // map { 'a': () }
+        assert_eq!(
+            decode_carrier("\u{3}MAP\u{2}a\u{1}\u{5}"),
+            Some(XPath2Item::Map(vec![(
+                "a".into(),
+                XPath2Item::Sequence(vec![])
+            )]))
+        );
+        // map { 'a': (1, 'x') }
+        let seq = "\u{3}MAP\u{2}a\u{1}\u{5}\u{b}1\u{c}\u{3}N1\u{b}2\u{c}x";
+        assert_eq!(
+            decode_carrier(seq),
+            Some(XPath2Item::Map(vec![(
+                "a".into(),
+                XPath2Item::Sequence(vec![
+                    XPath2Item::Number(1.0),
+                    XPath2Item::String("x".into()),
+                ])
+            )]))
+        );
+        // array member holding a sequence: [ (1, 2), 3 ]
+        let array =
+            "\u{3}LST\u{2}1\u{1}\u{5}\u{b}1\u{c}\u{3}N1\u{b}2\u{c}\u{3}N2\u{2}2\u{1}\u{3}N3";
+        assert_eq!(
+            decode_carrier(array),
+            Some(XPath2Item::Array(vec![
+                XPath2Item::Sequence(vec![XPath2Item::Number(1.0), XPath2Item::Number(2.0),]),
+                XPath2Item::Number(3.0),
+            ]))
+        );
+        assert_eq!(
+            decode_typed_marker("\u{3}E2020-01-02"),
+            Some(XPath2Item::TypedAtom(XPath2Atom::new(
+                XPath2AtomKind::Date,
+                "2020-01-02"
+            )))
+        );
+        assert_eq!(
+            decode_typed_marker("\u{3}dP1DT2H"),
+            Some(XPath2Item::TypedAtom(XPath2Atom::new(
+                XPath2AtomKind::Duration,
+                "P1DT2H"
+            )))
+        );
+        assert_eq!(
+            decode_typed_marker("\u{3}Zx:y"),
+            Some(XPath2Item::TypedAtom(XPath2Atom::new(
+                XPath2AtomKind::QName,
+                "x:y"
+            )))
+        );
+        assert_eq!(
+            decode_typed_marker("\u{3}OINF"),
+            Some(XPath2Item::Number(f64::INFINITY))
+        );
+    }
+
+    #[test]
+    fn decodes_function_carriers() {
+        let named = decode_function_carrier("\u{3}FRupper-case#1").unwrap();
+        assert_eq!(named.kind(), XPath2FunctionKind::Named);
+        assert_eq!(named.name(), Some("upper-case"));
+        assert_eq!(named.arity(), 1);
+        assert_eq!(named.to_string(), "upper-case#1");
+
+        let inline = decode_function_carrier(
+            "\u{3}FN\u{2}x\u{1}y\u{b}xs:integer\u{d}xs:integer\u{2}deadbeef",
+        )
+        .unwrap();
+        assert_eq!(inline.kind(), XPath2FunctionKind::Inline);
+        assert_eq!(inline.params(), ["x", "y"]);
+        assert_eq!(
+            inline.parameter_types(),
+            [None, Some("xs:integer".to_string())]
+        );
+        assert_eq!(inline.return_type(), Some("xs:integer"));
+        assert_eq!(inline.arity(), 2);
+        assert_eq!(inline.to_string(), "function(x, y)");
+
+        let partial = decode_function_carrier("\u{3}FN\u{2}%1\u{2}deadbeef").unwrap();
+        assert_eq!(partial.kind(), XPath2FunctionKind::Partial);
+        assert_eq!(partial.params(), ["%1"]);
+        assert_eq!(partial.arity(), 1);
+
+        let builtin = decode_function_carrier("\u{3}FB2:payload").unwrap();
+        assert_eq!(builtin.kind(), XPath2FunctionKind::Builtin);
+        assert_eq!(builtin.arity(), 2);
+    }
+
+    #[test]
+    fn version_gate_accepts_xpath_2_constructs_at_v20() {
+        for expression in [
+            "1 to 3",
+            "for $x in 1 to 2 return $x",
+            "let $x := 1 return $x",
+            "let $x := 1, $y := 2 return $x + $y",
+            "if (count(//a) = 3) then 'yes' else 'no'",
+            "every $a in //a satisfies exists($a/@id)",
+            "count(//a[@n eq '20'])",
+            "count(//a[@n = 20])",
+            "(//a)[1] << (//a)[2]",
+            "//a[1]",
+            "//a instance of element()+",
+            "//a instance of xs:integer?",
+            "1 instance of xs:integer?",
+            "'x' castable as xs:integer",
+            "'42' cast as xs:integer?",
+            "1 + 2 * 3",
+            "5 idiv 2",
+            "1 != 2",
+            "//a != //b",
+        ] {
+            validate_version(expression, XPathVersion::V20)
+                .unwrap_or_else(|e| panic!("{expression}: {e}"));
+        }
+    }
+
+    #[test]
+    fn version_gate_rejects_newer_constructs() {
+        for (expression, version, needle) in [
+            ("1 ! (. + 1)", XPathVersion::V20, "XPath 3.0"),
+            ("'a' || 'b'", XPathVersion::V20, "XPath 3.0"),
+            ("function($x) { $x }", XPathVersion::V20, "XPath 3.0"),
+            (
+                "let $f := function($x) { $x } return $f(1)",
+                XPathVersion::V20,
+                "XPath 3.0",
+            ),
+            ("$f(1)", XPathVersion::V20, "XPath 3.0"),
+            (
+                "for $x in (1, 2) for $y in (3, 4) return $x + $y",
+                XPathVersion::V20,
+                "XPath 3.0",
+            ),
+            (
+                "let $x := 1 for $y in (2) return $x + $y",
+                XPathVersion::V20,
+                "XPath 3.0",
+            ),
+            ("upper-case#1", XPathVersion::V20, "XPath 3.0"),
+            ("map { 'a': 1 }", XPathVersion::V20, "XPath 3.1"),
+            ("map { 'a': 1 }", XPathVersion::V30, "XPath 3.1"),
+            ("array { 1 }", XPathVersion::V30, "XPath 3.1"),
+            ("[1, 2]", XPathVersion::V30, "XPath 3.1"),
+            ("'a' => upper-case()", XPathVersion::V30, "XPath 3.1"),
+            ("$x?y", XPathVersion::V30, "XPath 3.1"),
+            ("map (: c :) { 'a': 1 }", XPathVersion::V30, "XPath 3.1"),
+            ("for $x in [1] return $x", XPathVersion::V30, "XPath 3.1"),
+        ] {
+            let error = validate_version(expression, version)
+                .expect_err(&format!("{expression} at {version:?}"));
+            assert!(
+                matches!(error, Error::XPath(ref message) if message.contains(needle)),
+                "{expression} at {version:?}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_gate_ignores_strings_and_comments() {
+        for expression in [
+            "'a => b ! c || d map { e } ?f #1'",
+            "\"map { 'a': ?b } => ! || #\"",
+            "(: nested (: => ! || map { } ? # :) comment :) 1",
+            "'it''s => fine'",
+        ] {
+            validate_version(expression, XPathVersion::V20)
+                .unwrap_or_else(|e| panic!("{expression}: {e}"));
+        }
+    }
+
+    #[test]
+    fn version_gate_allows_xpath_3_constructs_at_v30() {
+        for expression in [
+            "1 ! (. + 1)",
+            "'a' || 'b'",
+            "function($x) { $x }",
+            "function($x as xs:integer?) as xs:integer? { $x }",
+            "let $f := function($x) { $x } return $f(1)",
+            "for $x in (1, 2) for $y in (3, 4) return $x + $y",
+            "upper-case#1",
+            "1 instance of function(xs:integer) as xs:integer?",
+            "//in[1]",
+            "//map[1]",
+            "in[1]",
+            "for[1]",
+            "if[1]",
+            "return[1]",
+            "in/a[1]",
+        ] {
+            validate_version(expression, XPathVersion::V30)
+                .unwrap_or_else(|e| panic!("{expression}: {e}"));
+        }
+    }
+
+    #[test]
+    fn version_gate_catches_tricky_cases() {
+        assert!(validate_version("(//a instance of element()+)[1]", XPathVersion::V30).is_ok());
+        assert!(validate_version("x cast as xs:integer * [1]", XPathVersion::V30).is_err());
+        assert!(validate_version("//a[1]", XPathVersion::V20).is_ok());
+        assert!(validate_version("(1)[1]", XPathVersion::V20).is_ok());
+        assert!(validate_version("if (1) then [2] else [3]", XPathVersion::V30).is_err());
+        assert!(validate_version("map {'a': 'b'}", XPathVersion::V31).is_ok());
+        for expression in [
+            "in[1]",
+            "for[1]",
+            "if[1]",
+            "return[1]",
+            "for $x in in[1] return $x",
+        ] {
+            validate_version(expression, XPathVersion::V20)
+                .unwrap_or_else(|e| panic!("{expression}: {e}"));
+        }
     }
 }

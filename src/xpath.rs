@@ -445,6 +445,34 @@ fn evaluate_inner(
     evaluate_prepared(&ctx, doc, context, expression, namespaces, variables)
 }
 
+/// Engine result before the XPath 1.0 view narrows it. The base lane
+/// reports function items as an error ("unknown XPath result type"),
+/// while the `xpath2` lane decodes the engine's function-item carrier.
+#[derive(Debug)]
+pub(crate) enum XPathEngineValue {
+    Value(XPathValue),
+    /// Raw engine function-item carrier (`\x03FRname#arity`,
+    /// `\x03FN...`, `\x03FP...` or `\x03FB...`).
+    Function(String),
+}
+
+/// Evaluates an expression and returns the engine result with function
+/// items preserved. Used by the `xpath2` lane.
+pub(crate) fn evaluate_raw(
+    doc: &Document,
+    context: Option<NodeId>,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+    variables: &HashMap<String, XPathVariable>,
+    functions: Option<&ExtensionFunctions>,
+) -> Result<XPathEngineValue> {
+    if expression.trim().is_empty() {
+        return Err(Error::XPath("empty expression".into()));
+    }
+    let ctx = build_eval_context(doc, functions)?;
+    evaluate_prepared_raw(&ctx, doc, context, expression, namespaces, variables)
+}
+
 fn evaluate_prepared(
     ctx: &EvaluationContext,
     doc: &Document,
@@ -453,6 +481,20 @@ fn evaluate_prepared(
     namespaces: &HashMap<String, String>,
     variables: &HashMap<String, XPathVariable>,
 ) -> Result<XPathValue> {
+    match evaluate_prepared_raw(ctx, doc, context, expression, namespaces, variables)? {
+        XPathEngineValue::Value(value) => Ok(value),
+        XPathEngineValue::Function(_) => Err(Error::XPath("unknown XPath result type".into())),
+    }
+}
+
+fn evaluate_prepared_raw(
+    ctx: &EvaluationContext,
+    doc: &Document,
+    context: Option<NodeId>,
+    expression: &str,
+    namespaces: &HashMap<String, String>,
+    variables: &HashMap<String, XPathVariable>,
+) -> Result<XPathEngineValue> {
     if expression.trim().is_empty() {
         return Err(Error::XPath("empty expression".into()));
     }
@@ -587,63 +629,93 @@ unsafe fn read_result(
     ctx: &EvaluationContext,
     result: *mut ffi::LeptrisXPathResult,
     doc: &Document,
-) -> Result<XPathValue> {
+) -> Result<XPathEngineValue> {
     let kind = ffi::leptris_xpath_result_type(result);
     Ok(match kind {
         ffi::LEPTRIS_XPATH_NODESET => {
-            let count = ffi::leptris_xpath_result_count(result);
-            let mut nodes = Vec::with_capacity(count);
-            for index in 0..count {
-                let node_ptr = ffi::leptris_xpath_result_get_node(result, index);
-                let raw_kind = ffi::leptris_xpath_result_node_kind(result, index);
-                let kind = match raw_kind {
-                    ffi::LEPTRIS_XPATH_NODE_ELEMENT => XPathNodeKind::Element,
-                    ffi::LEPTRIS_XPATH_NODE_ATTRIBUTE => XPathNodeKind::Attribute,
-                    ffi::LEPTRIS_XPATH_NODE_TEXT => XPathNodeKind::Text,
-                    _ => XPathNodeKind::Other,
-                };
-                let name = ffi::cstr_to_string(ffi::leptris_xpath_result_node_name(result, index));
-                let value =
-                    ffi::cstr_to_string(ffi::leptris_xpath_result_node_value(result, index));
-                let owner = {
-                    let owner_elem = ffi::leptris_xpath_result_node_owner(result, index);
-                    if owner_elem.is_null() {
-                        None
-                    } else {
-                        let owner_node = ffi::leptris_element_as_node(owner_elem);
-                        ctx.raw_to_arena.get(&(owner_node as usize)).copied()
-                    }
-                };
-                let node = if node_ptr.is_null() {
-                    None
-                } else {
-                    ctx.raw_to_arena.get(&(node_ptr as usize)).copied()
-                };
-                let value = value.or_else(|| node.and_then(|id| doc.descendant_text(id).ok()));
-                nodes.push(XPathNode {
-                    kind,
-                    node,
-                    owner,
-                    name,
-                    value,
-                });
-            }
-            XPathValue::NodeSet(nodes)
+            XPathEngineValue::Value(XPathValue::NodeSet(read_nodeset_result(ctx, result, doc)))
         }
-        ffi::LEPTRIS_XPATH_BOOLEAN => {
-            XPathValue::Boolean(ffi::leptris_xpath_result_boolean(result) != 0)
+        ffi::LEPTRIS_XPATH_BOOLEAN => XPathEngineValue::Value(XPathValue::Boolean(
+            ffi::leptris_xpath_result_boolean(result) != 0,
+        )),
+        ffi::LEPTRIS_XPATH_NUMBER => {
+            XPathEngineValue::Value(XPathValue::Number(ffi::leptris_xpath_result_number(result)))
         }
-        ffi::LEPTRIS_XPATH_NUMBER => XPathValue::Number(ffi::leptris_xpath_result_number(result)),
         ffi::LEPTRIS_XPATH_STRING => {
             let ptr = ffi::leptris_xpath_result_string(result);
             let s = ffi::cstr_to_string(ptr).unwrap_or_default();
             if !ptr.is_null() {
                 ffi::leptris_free_string(ptr);
             }
-            XPathValue::String(s)
+            XPathEngineValue::Value(XPathValue::String(s))
+        }
+        ffi::LEPTRIS_XPATH_FUNCTION => {
+            // The engine carries a function item as a one-member
+            // synthetic nodeset. `node_value` keeps the full `\x03FN` /
+            // `\x03FR` carrier but strips the `\x03F` prefix of a
+            // partial-application (`\x03FP`) or builtin (`\x03FB`)
+            // carrier; restore it so the carrier decoder sees the
+            // complete marker.
+            let count = ffi::leptris_xpath_result_count(result);
+            let raw = if count > 0 {
+                ffi::cstr_to_string(ffi::leptris_xpath_result_node_value(result, 0))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let carrier = if raw.as_bytes().first() == Some(&0x03) {
+                raw
+            } else {
+                format!("\u{3}F{raw}")
+            };
+            XPathEngineValue::Function(carrier)
         }
         _ => return Err(Error::XPath("unknown XPath result type".into())),
     })
+}
+
+unsafe fn read_nodeset_result(
+    ctx: &EvaluationContext,
+    result: *mut ffi::LeptrisXPathResult,
+    doc: &Document,
+) -> Vec<XPathNode> {
+    let count = ffi::leptris_xpath_result_count(result);
+    let mut nodes = Vec::with_capacity(count);
+    for index in 0..count {
+        let node_ptr = ffi::leptris_xpath_result_get_node(result, index);
+        let raw_kind = ffi::leptris_xpath_result_node_kind(result, index);
+        let kind = match raw_kind {
+            ffi::LEPTRIS_XPATH_NODE_ELEMENT => XPathNodeKind::Element,
+            ffi::LEPTRIS_XPATH_NODE_ATTRIBUTE => XPathNodeKind::Attribute,
+            ffi::LEPTRIS_XPATH_NODE_TEXT => XPathNodeKind::Text,
+            _ => XPathNodeKind::Other,
+        };
+        let name = ffi::cstr_to_string(ffi::leptris_xpath_result_node_name(result, index));
+        let value = ffi::cstr_to_string(ffi::leptris_xpath_result_node_value(result, index));
+        let owner = {
+            let owner_elem = ffi::leptris_xpath_result_node_owner(result, index);
+            if owner_elem.is_null() {
+                None
+            } else {
+                let owner_node = ffi::leptris_element_as_node(owner_elem);
+                ctx.raw_to_arena.get(&(owner_node as usize)).copied()
+            }
+        };
+        let node = if node_ptr.is_null() {
+            None
+        } else {
+            ctx.raw_to_arena.get(&(node_ptr as usize)).copied()
+        };
+        let value = value.or_else(|| node.and_then(|id| doc.descendant_text(id).ok()));
+        nodes.push(XPathNode {
+            kind,
+            node,
+            owner,
+            name,
+            value,
+        });
+    }
+    nodes
 }
 
 impl Document {

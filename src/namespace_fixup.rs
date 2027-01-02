@@ -117,6 +117,12 @@ pub fn markup(document: &Document, node: NodeId) -> Result<String> {
     markup_with(document, node, None, false)
 }
 
+/// Serialized markup for `node` carrying every in-scope namespace
+/// binding (the `all: true` form used when inlining stylesheet modules).
+pub fn markup_all(document: &Document, node: NodeId) -> Result<String> {
+    markup_with(document, node, None, true)
+}
+
 /// Serialized markup for `node` with namespace fixup aware of the host
 /// parent it will be placed under (`host`/`parent`).
 pub fn markup_for(
@@ -175,7 +181,21 @@ fn inject_declarations(markup: &str, bindings: &[(String, String)]) -> String {
     let Some(insert_at) = start_tag_end(markup) else {
         return markup.to_string();
     };
-    let mut sorted = bindings.to_vec();
+    let existing = existing_namespace_prefixes(&markup[..insert_at]);
+    let already_declared = |prefix: &str| {
+        existing.iter().any(|existing| match existing {
+            None => prefix.is_empty(),
+            Some(candidate) => candidate == prefix,
+        })
+    };
+    let mut sorted: Vec<(String, String)> = bindings
+        .iter()
+        .filter(|(prefix, _)| !already_declared(prefix))
+        .cloned()
+        .collect();
+    if sorted.is_empty() {
+        return markup.to_string();
+    }
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let mut declarations = String::new();
     for (prefix, uri) in sorted {
@@ -198,6 +218,59 @@ fn inject_declarations(markup: &str, bindings: &[(String, String)]) -> String {
         declarations,
         &markup[position..]
     )
+}
+
+/// Namespace prefixes already declared in a start tag (`None` for the
+/// default `xmlns` declaration).
+fn existing_namespace_prefixes(start_tag: &str) -> Vec<Option<String>> {
+    let bytes = start_tag.as_bytes();
+    let mut decls = Vec::new();
+    let mut pos = 1usize;
+    while pos < bytes.len() && !matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>') {
+        pos += 1;
+    }
+    while pos < bytes.len() {
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let name_start = pos;
+        while pos < bytes.len()
+            && bytes[pos] != b'='
+            && !matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n')
+        {
+            pos += 1;
+        }
+        let name = &start_tag[name_start..pos];
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+            pos += 1;
+        }
+        if bytes.get(pos) == Some(&b'=') {
+            pos += 1;
+        }
+        while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+            pos += 1;
+        }
+        if let Some(&quote) = bytes.get(pos) {
+            if quote == b'"' || quote == b'\'' {
+                pos += 1;
+                while pos < bytes.len() && bytes[pos] != quote {
+                    pos += 1;
+                }
+                if pos < bytes.len() {
+                    pos += 1;
+                }
+            }
+        }
+        if name == "xmlns" {
+            decls.push(None);
+        } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+            decls.push(Some(prefix.to_string()));
+        }
+    }
+    decls
 }
 
 /// Index of the closing `>` of the first start tag.

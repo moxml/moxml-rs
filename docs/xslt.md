@@ -230,9 +230,13 @@ let output = sheet.apply_to_string_with_documents(&doc, &mut documents)?;
   content view; the engine-side virtual output remains the upstream gap.
 - **Limitations of the moxml capture layer**: only literal
   `xsl:result-document` instructions in the compiled stylesheet source
-  are captured — instructions in `xsl:include`/`xsl:import` modules keep
-  the engine's native file-writing behaviour and are absent from the
-  map; `cdata-section-elements`, `item-separator`, per-result-document
+  are captured — modules inlined by moxml's catalog/base-URI composition
+  (`CompileOptions::catalog`, `CompileOptions::base_uri`,
+  `compile_file`) become part of that source and are captured, while
+  modules resolved directly by the engine (e.g. plain `compile` with no
+  base URI/catalog) keep the engine's native file-writing behaviour and
+  are absent from the map; `cdata-section-elements`, `item-separator`,
+  per-result-document
   `use-character-maps` overrides (the engine applies the stylesheet's
   character maps during capture), doctype/media-type synthesis, and
   non-UTF-8 body transcoding (encoding appears in the declaration only)
@@ -379,8 +383,13 @@ let out = sheet.apply_to_string(&doc)?;
   `compile_file_with_options(path, &options)` compile a stylesheet that
   already declares `xsl:import-schema` with an explicit base URI, a
   `SchemaResolver` callback (receiving `schema-location` and base URI;
-  returning `None` fails the compile with XTSE0215), and the XSD 1.1
-  dialect flag (`CompileOptions::xsd11(true)`).
+  returning `None` fails the compile with XTSE0215), the XSD 1.1
+  dialect flag (`CompileOptions::xsd11(true)`), and an OASIS XML Catalog
+  resolver (`CompileOptions::catalog(&resolver)`) for `xsl:include` /
+  `xsl:import` hrefs (modules are fetched through the resolver or
+  relative to the base URI / file path and inlined before compilation).
+  `Stylesheet::compile_file(path)` resolves relative module hrefs
+  against the file's path.
 - `Stylesheet::is_schema_aware()` reports whether the compiled
   stylesheet imported at least one schema (or declares `xsl:mode
   typed="yes"`); `Stylesheet::into_schema_aware()` converts a compiled
@@ -489,7 +498,7 @@ leptris are recorded here and are not simulated:
 | Area | Current moxml-rs slice | Upstream blocker |
 |---|---|---|
 | Extension functions | String-valued per-transform `leptris_xpath_register_function` wrapping (`ExtensionFunction` / `TransformOptions`) **and** typed transform-scoped `leptris_xslt_register_function_ex` wrapping (`TypedExtensionFunction`: typed args/returns, node-set/sequence accessors, focus/`current()`, namespace URI resolution, per-transform state, `xsl:try`-catchable coded failures, `XPTY0004` arity errors, RecordStreamer forwarding) | Engine-side remaining items: typed XPath (non-XSLT) registration face; XSLT sequence literals delivered as node-set carriers with opaque atomic nodes; extension-instruction/output-sink registries not exposed as public moxml-rs API (used internally for result-document capture); typed extension functions not in the wasm face; Xalan `nodeset`/EXSLT aliases |
-| Result documents | `apply_to_string_with_documents` / `apply_to_string_with_options_and_documents` (`href => serialized`, AVT href/output attrs, named `xsl:output` formats, method xml/text/html, omit-xml-declaration, indent, declaration version/encoding/standalone; in-memory capture, no file writes) via a rewrite into engine extension instructions | libleptris 1.10.40 `op_result_document` writes a static href file and has no virtual-output/capture API (leptris/leptris#2691); moxml capture limitations: literal instructions in the compiled stylesheet source only (imports/includes not captured), no `cdata-section-elements`/`item-separator`/per-result character-map override/body transcoding |
+| Result documents | `apply_to_string_with_documents` / `apply_to_string_with_options_and_documents` (`href => serialized`, AVT href/output attrs, named `xsl:output` formats, method xml/text/html, omit-xml-declaration, indent, declaration version/encoding/standalone; in-memory capture, no file writes) via a rewrite into engine extension instructions | libleptris 1.10.40 `op_result_document` writes a static href file and has no virtual-output/capture API (leptris/leptris#2691); moxml capture limitations: literal instructions in the compiled source only (modules inlined by catalog/base-URI composition are captured; engine-resolved modules are not), no `cdata-section-elements`/`item-separator`/per-result character-map override/body transcoding |
 | Streaming | `RecordStreamer` bounded-memory record-window streaming (moxml-level, forwards string and typed functions), automatic engine result-tree streaming (`result_streaming: true`) and XSLT 3.0 streaming mode (`apply_stream`/`apply_stream_file`/`apply_to_writer`, `StreamOptions`, `check_streamable`; `streaming_mode: true`) | engine gaps tracked by leptris/leptris#2691: `xsl:stream`/`xsl:source-document`, postfix `copy-of`/`snapshot`, accumulators, engine-side virtual `xsl:result-document` output |
 | Schema-aware XSLT | `schema_aware: true`; `SchemaAwareStylesheet`, `CompileOptions`, `SchemaResolver`, `is_schema_aware`, `validate_source*`, `xsl:validate` instruction, `schema-element()` patterns with substitution groups, `schema-attribute()` XPath node tests, typed `data()`/`instance of`/`cast as`/`castable as`, `xsl:mode typed="strict"` (XTTE0590) | engine follow-ups tracked by leptris/leptris#2692: local element/attribute declaration lookup in `xsl:validate`; `schema-attribute()` template match patterns; `element(name, type)` pattern syntax; wider schema-defined-type atomization/casts |
 | WebAssembly | `moxml::xslt` native-only; model-face wasm bundle (no engine link); wasm XSLT served by the engine bundle (leptris-rs v1.10.42+ wasmface, XSLT 1.0–3.0 compile/apply/params/streaming/string extension functions/schema-aware validation) and bound by moxml-ts (`moxml-ts#88`) | Engine wasmface gaps: record-window streaming native-only; string-only extension callbacks (no typed args/node-set/current()/namespace/state); no result-document capture; schema resolver replaced by `register_file`; `moxml-rs` wasm bundle does not link the engine |

@@ -642,9 +642,15 @@ fn remove_dot_segments(path: &str) -> String {
         } else if input == "." || input == ".." {
             input.clear();
         } else {
-            let end = match input.strip_prefix('/') {
-                Some(rest) => rest.find('/').map(|i| i + 2).unwrap_or(input.len()),
-                None => input.find('/').unwrap_or(input.len()),
+            // Move the first path segment (including any leading '/',
+            // excluding the next '/') from input to output.
+            let end = match input.find('/') {
+                Some(0) => match input[1..].find('/') {
+                    Some(index) => index + 1,
+                    None => input.len(),
+                },
+                Some(index) => index,
+                None => input.len(),
             };
             output.push_str(&input[..end]);
             input = input[end..].to_string();

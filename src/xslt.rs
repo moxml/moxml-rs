@@ -56,10 +56,11 @@
 //!
 //! # WebAssembly
 //!
-//! This module is native-only (`#![cfg(not(target_arch = "wasm32"))]`).
-//! The wasm bundle does not export XSLT; `moxml-ts` exposes the API
-//! surface and reports the capability as unsupported (see
-//! `docs/xslt.md`).
+//! This module is native-only (`#![cfg(not(target_arch = "wasm32"))]`);
+//! the moxml-rs wasm bundle carries the pure-logic model faces only.
+//! Wasm XSLT is served by the engine wasm bundle (leptris-rs wasmface,
+//! bound by moxml-ts) — see `docs/xslt.md` for the lane split and
+//! remaining gaps.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -71,6 +72,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
+use crate::catalog::{Composition, Resolver};
 use crate::document::{
     Document, Error, NodeId, NodeKind, ParserPolicy, QName, Result, SerializeOptions,
 };
@@ -158,12 +160,14 @@ pub fn schema_aware_supported() -> bool {
 pub type SchemaResolver<'a> = dyn Fn(&str, Option<&str>) -> Option<Vec<u8>> + 'a;
 
 /// Compile options for [`Stylesheet::compile_with_options`] and
-/// [`Stylesheet::compile_file_with_options`] (schema-aware XSLT 3.0).
+/// [`Stylesheet::compile_file_with_options`] (schema-aware XSLT 3.0 and
+/// catalog-driven `xsl:include` / `xsl:import` resolution).
 #[derive(Default)]
 pub struct CompileOptions<'a> {
     base_uri: Option<&'a str>,
     xsd11: bool,
     schema_resolver: Option<&'a SchemaResolver<'a>>,
+    catalog: Option<&'a Resolver>,
 }
 
 impl<'a> CompileOptions<'a> {
@@ -190,6 +194,17 @@ impl<'a> CompileOptions<'a> {
     /// URI).
     pub fn schema_resolver(mut self, resolver: &'a SchemaResolver<'a>) -> CompileOptions<'a> {
         self.schema_resolver = Some(resolver);
+        self
+    }
+
+    /// Supply the OASIS XML Catalog resolver used to resolve
+    /// `xsl:include` / `xsl:import` hrefs. When a catalog or a base URI
+    /// is given, included/imported stylesheet modules are fetched
+    /// through the resolver (or relative to the base URI) and inlined
+    /// before compilation, mirroring moxml-ruby's
+    /// `Context#xslt(..., catalog:)`.
+    pub fn catalog(mut self, catalog: &'a Resolver) -> CompileOptions<'a> {
+        self.catalog = Some(catalog);
         self
     }
 }
@@ -1351,20 +1366,23 @@ impl Stylesheet {
         })
     }
 
-    /// Compiles a stylesheet from a file path.
+    /// Compiles a stylesheet from a file path. The file's path is the
+    /// base URI, so relative `xsl:include` / `xsl:import` hrefs resolve
+    /// against the stylesheet's directory (mirroring moxml-ruby's
+    /// `Context#xslt_file`).
     pub fn compile_file(path: &str) -> Result<Stylesheet> {
         let source = std::fs::read_to_string(path)
             .map_err(|e| Error::Xslt(format!("cannot read stylesheet {path}: {e}")))?;
-        Stylesheet::compile(&source)
+        Stylesheet::compile_source_with_options(&source, &CompileOptions::new(), Some(path))
     }
 
     /// Compiles a stylesheet with compile options: `xsl:import-schema`
     /// support (inline schemas or a [`SchemaResolver`]), a base URI for
-    /// relative `schema-location` resolution and the XSD 1.1 dialect
-    /// flag.
+    /// relative `schema-location` resolution and `xsl:include` /
+    /// `xsl:import` composition, the XSD 1.1 dialect flag, and an OASIS
+    /// XML Catalog resolver for stylesheet module hrefs.
     pub fn compile_with_options(source: &str, options: &CompileOptions) -> Result<Stylesheet> {
-        validate_stylesheet_xml(source)?;
-        Stylesheet::compile_with_options_inner(source, options, None)
+        Stylesheet::compile_source_with_options(source, options, None)
     }
 
     /// Compiles a stylesheet from a file path with compile options. The
@@ -1373,8 +1391,34 @@ impl Stylesheet {
     pub fn compile_file_with_options(path: &str, options: &CompileOptions) -> Result<Stylesheet> {
         let source = std::fs::read_to_string(path)
             .map_err(|e| Error::Xslt(format!("cannot read stylesheet {path}: {e}")))?;
-        validate_stylesheet_xml(&source)?;
-        Stylesheet::compile_with_options_inner(&source, options, Some(path))
+        Stylesheet::compile_source_with_options(&source, options, Some(path))
+    }
+
+    fn compile_source_with_options(
+        source: &str,
+        options: &CompileOptions,
+        default_base_uri: Option<&str>,
+    ) -> Result<Stylesheet> {
+        let effective_base = options.base_uri.or(default_base_uri);
+        let prepared_owned: Option<String>;
+        let source_to_compile = if options.catalog.is_some() || effective_base.is_some() {
+            let resolver = options
+                .catalog
+                .cloned()
+                .unwrap_or_else(|| Resolver::with_catalogs(Vec::<String>::new()));
+            let composition = Composition::new(resolver);
+            let prepared = composition.prepare_xslt(source, effective_base)?;
+            if prepared != source {
+                prepared_owned = Some(prepared);
+                prepared_owned.as_deref().unwrap_or(source)
+            } else {
+                source
+            }
+        } else {
+            source
+        };
+        validate_stylesheet_xml(source_to_compile)?;
+        Stylesheet::compile_with_options_inner(source_to_compile, options, default_base_uri)
     }
 
     fn compile_with_options_inner(

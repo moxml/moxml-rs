@@ -116,6 +116,8 @@ impl ToolError {
             DocError::RelaxNg(_) => ("relaxng_error", error.to_string()),
             DocError::Schematron(_) => ("schematron_error", error.to_string()),
             DocError::Engine(_) => ("engine_error", error.to_string()),
+            DocError::Catalog(_) => ("catalog_error", error.to_string()),
+            DocError::XInclude(_) => ("xinclude_error", error.to_string()),
         };
         let mut tool_error = ToolError::new(code, message);
         if let (Some(at), Some(source)) = (error.offset(), source) {

@@ -5,7 +5,6 @@
 //! `xsl:output` formats, text method, indentation and XML declarations.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use moxml::document::{Document, Error};
 use moxml::extension::{ExtensionError, FunctionValue, TypedExtensionFunction};
@@ -254,5 +253,39 @@ fn capture_handle_does_not_change_source_or_schema_compiles() {
         .unwrap();
     assert!(output.contains("<out>ok"), "{output}");
     assert_eq!(documents.get("extra.xml").map(String::as_str), Some("<e/>"));
-    let _ = Arc::new(());
+}
+
+#[test]
+fn result_documents_in_inlined_include_modules_are_captured() {
+    let dir = std::env::temp_dir().join(format!("moxml-xslt-rd-include-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let included = dir.join("inc.xsl");
+    let main = dir.join("main.xsl");
+    std::fs::write(
+    &included,
+    r#"<xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+      <xsl:template match="/"><out/><xsl:result-document href="included.xml" omit-xml-declaration="yes"><from-include/></xsl:result-document></xsl:template>
+    </xsl:stylesheet>"#,
+)
+.unwrap();
+    std::fs::write(
+        &main,
+        r#"<xsl:stylesheet version="2.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+      <xsl:include href="inc.xsl"/>
+    </xsl:stylesheet>"#,
+    )
+    .unwrap();
+    let style = Stylesheet::compile_file(&main.to_string_lossy()).unwrap();
+    let doc = Document::parse(b"<r/>").unwrap();
+    let mut documents = HashMap::new();
+    let output = style
+        .apply_to_string_with_documents(&doc, &mut documents)
+        .unwrap();
+    assert!(output.contains("<out"), "{output}");
+    assert_eq!(
+        documents.get("included.xml").map(String::as_str),
+        Some("<from-include/>"),
+        "{documents:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
