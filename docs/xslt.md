@@ -246,6 +246,73 @@ let output = sheet.apply_to_string_with_documents(&doc, &mut documents)?;
   builds a second capture handle, so a `CompileOptions` schema resolver
   is consulted once per handle.
 
+## Stylesheet base URIs, modules and `document()`
+
+`CompileOptions::base_uri` (a filesystem path or `file://` URI) is the
+stylesheet's base URI. Relative `xsl:include` / `xsl:import` hrefs and
+`xsl:import-schema` `schema-location`s resolve against it; with
+`CompileOptions::catalog(&resolver)` module hrefs resolve through the OASIS
+XML Catalog first, and stylesheet modules are inlined before compilation
+by `catalog::Composition` (see `docs/catalog-xinclude.md`).
+`Stylesheet::compile_file(path)` / `compile_file_with_options(path,
+&options)` use the file's path as the default base URI. Templates from
+included/imported modules can call typed extension functions normally:
+typed functions are registered by expanded name for the transform, so a
+module does not need to register anything.
+
+```rust
+use moxml::xslt::{
+    CompileOptions, FunctionValue, Stylesheet, TypedExtensionFunction,
+    TypedExtensionFunctions,
+};
+
+// The base URI (path or file:// URI) resolves relative xsl:include /
+// xsl:import modules and xsl:import-schema schema-locations.
+let options = CompileOptions::new().base_uri("/work/styles/main.xsl");
+let sheet = Stylesheet::compile_with_options(&source, &options)?;
+let functions = TypedExtensionFunctions::new().with(
+    TypedExtensionFunction::new("urn:arrolio:ext", "upper", |call| {
+        Ok(FunctionValue::string(
+            call.arg_string(0).unwrap_or_default().to_uppercase(),
+        ))
+    }),
+);
+let output = sheet.apply_to_string_with_typed_functions(&doc, &functions)?;
+```
+
+### `document()` is engine-limited (libleptris 1.10.40)
+
+`CompileOptions::base_uri`, `CompileOptions::catalog` and
+`Stylesheet::compile_file` cover `xsl:include`, `xsl:import` and
+`xsl:import-schema` resolution, **not** transform-time calls to the XSLT
+`document()` function. libleptris's `document()` passes the evaluated href
+directly to `leptris_parse_file(href)`:
+
+- `document('')` returns the compiled stylesheet document (works).
+- `document('/absolute/path/file.xml')` reads that filesystem path
+  (works); typed extension callbacks receive node-sets from such
+  documents normally.
+- Relative hrefs (`document('values.xml')`,
+  `document('../data/values.xml')`) resolve against the **process working
+  directory**, not the stylesheet base URI. When the file is not found
+  there, the engine silently yields an empty node-set (no error), even if
+  the file exists relative to `base_uri`.
+- `document()` does not consult `CompileOptions::base_uri`, the catalog
+  `Resolver` (including its host resource loader), or decode `file://`
+  URIs (`document('file:///...')` yields an empty node-set).
+
+This is an upstream engine limitation: libleptris 1.10.40 exposes no
+`document()` loader hook (no base-URI join and no callback/resolver
+plumbing). moxml-rs pins the behaviour in
+`tests/xslt_base_uri_document.rs` rather than simulating resolution; a
+relative-`document()` workaround would need an engine loader callback or
+base-URI-aware `document()` (rewriting only static literals would be
+partial). Callers needing external documents should pass absolute
+filesystem paths (or arrange the file relative to the process working
+directory), while using `CompileOptions::base_uri` / `catalog` for
+`xsl:include` / `xsl:import` / `xsl:import-schema` and
+`CompileOptions::schema_resolver` for schemas.
+
 ## Streaming
 
 ### Result-tree streaming (engine-automatic)

@@ -176,7 +176,15 @@ impl<'a> CompileOptions<'a> {
         CompileOptions::default()
     }
 
-    /// Base URI for relative `schema-location` resolution.
+    /// Base URI (a filesystem path or `file://` URI) for relative
+    /// `schema-location` resolution and catalog-style stylesheet module
+    /// (`xsl:include` / `xsl:import`) resolution.
+    ///
+    /// This base URI does **not** resolve transform-time `document()`
+    /// calls: libleptris passes `document()` hrefs literally to
+    /// `leptris_parse_file` (relative to the process working directory;
+    /// absolute paths work, `document('')` returns the stylesheet
+    /// document). See `docs/xslt.md`.
     pub fn base_uri(mut self, base_uri: &'a str) -> CompileOptions<'a> {
         self.base_uri = Some(base_uri);
         self
@@ -202,7 +210,9 @@ impl<'a> CompileOptions<'a> {
     /// is given, included/imported stylesheet modules are fetched
     /// through the resolver (or relative to the base URI) and inlined
     /// before compilation, mirroring moxml-ruby's
-    /// `Context#xslt(..., catalog:)`.
+    /// `Context#xslt(..., catalog:)`. Transform-time `document()` calls
+    /// are not routed through this catalog (engine limitation; see
+    /// [`CompileOptions::base_uri`] and `docs/xslt.md`).
     pub fn catalog(mut self, catalog: &'a Resolver) -> CompileOptions<'a> {
         self.catalog = Some(catalog);
         self
@@ -1369,7 +1379,9 @@ impl Stylesheet {
     /// Compiles a stylesheet from a file path. The file's path is the
     /// base URI, so relative `xsl:include` / `xsl:import` hrefs resolve
     /// against the stylesheet's directory (mirroring moxml-ruby's
-    /// `Context#xslt_file`).
+    /// `Context#xslt_file`). Transform-time `document()` calls do not
+    /// use this base URI (engine limitation; see
+    /// [`CompileOptions::base_uri`]).
     pub fn compile_file(path: &str) -> Result<Stylesheet> {
         let source = std::fs::read_to_string(path)
             .map_err(|e| Error::Xslt(format!("cannot read stylesheet {path}: {e}")))?;
